@@ -132,10 +132,13 @@ pub const Kernel = struct {
         var work: Step = .init(kernel, arena, input.now, input.entropy);
 
         switch (input.what) {
-            .opened => |opened| try kernel.connections.put(kernel.gpa, opened.connection, .{
-                .role = opened.role,
-                .stage = .greeting,
-            }),
+            .opened => |opened| {
+                const entry = try kernel.connections.getOrPut(kernel.gpa, opened.connection);
+
+                // A connection keeps the role it was opened with, so an id
+                // that the runtime layer repeats grants nothing.
+                if (!entry.found_existing) entry.value_ptr.* = .{ .role = opened.role, .stage = .greeting };
+            },
             .closed => |connection| {
                 _ = kernel.connections.orderedRemove(connection);
             },

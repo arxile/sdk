@@ -506,6 +506,24 @@ test "a tree is hidden from a participant of another tree" {
     try testing.expectEqual(@as(usize, 1), received(said, cy_side, .@"node.added"));
 }
 
+test "a connection opened twice keeps its role" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    _ = try Scene.set(&bench);
+
+    const before = bench.kernel.fingerprint();
+
+    _ = try bench.feed(.{ .opened = .{ .connection = ann_side, .role = .operator } });
+
+    try testing.expectEqual(before, bench.kernel.fingerprint());
+
+    // A connection opened anew would be greeted here, as an operator.
+    const greeted = try bench.refusal(ann_side, .{ .hello = .{ .versions = &.{protocol.version} } });
+
+    try testing.expectEqual(.forbidden, greeted.code);
+}
+
 test "a generation that produced no text adds no node" {
     var bench: Bench = .init();
     defer bench.deinit();
