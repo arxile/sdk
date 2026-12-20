@@ -2,3 +2,60 @@
 
 //! The contract between the kernel and what surrounds it: the types of the
 //! effects it requests and of the results it takes back.
+
+const std = @import("std");
+const protocol = @import("protocol");
+
+pub const format = @import("format.zig");
+
+const GenerationId = protocol.id.GenerationId;
+const ParticipantId = protocol.id.ParticipantId;
+
+/// What the kernel asks the runtime layer to do.
+pub const Request = union(enum) {
+    generate: Generate,
+    cancel: Cancel,
+
+    pub const Generate = struct {
+        generation: GenerationId,
+        /// The participant that speaks.
+        speaker: ParticipantId,
+        /// The path from the root to the head, projected for the speaker.
+        transcript: []const Turn,
+    };
+
+    pub const Turn = struct {
+        author: ParticipantId,
+        name: []const u8,
+        parts: []const protocol.model.Part,
+    };
+
+    pub const Cancel = struct {
+        generation: GenerationId,
+    };
+};
+
+/// What the runtime layer reports about a generation it was asked for.
+pub const Result = struct {
+    generation: GenerationId,
+    item: Item,
+};
+
+pub const Item = union(enum) {
+    delta: Delta,
+    finished,
+    failed: protocol.event.Body.GenerationFailed.Category,
+
+    /// Text added to one part of the node being generated.
+    pub const Delta = struct {
+        /// The index of the part; parts appear in order.
+        part: u32,
+        /// A hidden part is seen by the speaker alone.
+        hidden: bool,
+        text: []const u8,
+    };
+};
+
+test {
+    std.testing.refAllDecls(@This());
+}

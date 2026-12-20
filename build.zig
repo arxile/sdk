@@ -24,6 +24,9 @@ const Pure = struct {
             .root_source_file = b.path("share/effects/root.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{
+                .{ .name = "protocol", .module = protocol },
+            },
         });
 
         const kernel = b.createModule(.{
