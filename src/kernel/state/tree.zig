@@ -128,7 +128,93 @@ pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.E
     return projected;
 }
 
+/// The parts of a node in memory that a tree owns.
+pub const Copy = struct {
+    parts: []const model.Part,
+    /// The bytes of text in the parts.
+    size: usize,
+    /// The one allocation the parts and all they point to lie in.
+    block: []u8,
+};
+
+/// Copies the parts and everything they point to into one allocation. A
+/// node that never joins its tree is then given back whole, because an
+/// arena takes back only the allocation it made last.
+pub fn copyParts(owned: Allocator, parts: []const model.Part) Allocator.Error!Copy {
+    // The array of the parts lies first and may need padding to its
+    // alignment. What follows it is bytes and needs none.
+    comptime std.debug.assert(@alignOf(ParticipantId) == 1);
+
+    var len: usize = @alignOf(model.Part) - 1 + parts.len * @sizeOf(model.Part);
+    var size: usize = 0;
+
+    for (parts) |part| {
+        switch (part.visibility) {
+            .all => {},
+            .only => |allowed| len += allowed.len * @sizeOf(ParticipantId),
+        }
+
+        switch (part.content) {
+            .text => |text| {
+                len += text.len;
+                size += text.len;
+            },
+        }
+    }
+
+    const block = try owned.alloc(u8, len);
+    errdefer owned.free(block);
+
+    var carved: std.heap.FixedBufferAllocator = .init(block);
+
+    const within = carved.allocator();
+    const copies = try within.alloc(model.Part, parts.len);
+
+    for (parts, copies) |part, *copy| {
+        copy.* = .{
+            .visibility = switch (part.visibility) {
+                .all => .all,
+                .only => |allowed| .{ .only = try within.dupe(ParticipantId, allowed) },
+            },
+            .content = switch (part.content) {
+                .text => |text| .{ .text = try within.dupe(u8, text) },
+            },
+        };
+    }
+
+    return .{ .parts = copies, .size = size, .block = block };
+}
+
 const testing = std.testing;
+
+test "the parts of a node are copied into one allocation, which an arena takes back" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const author: ParticipantId = .{ .bytes = @splat(1) };
+
+    const parts = [_]model.Part{
+        .{ .visibility = .{ .only = &.{author} }, .content = .{ .text = "a thought" } },
+        .{ .visibility = .all, .content = .{ .text = "Hello." } },
+    };
+
+    const first = try copyParts(arena.allocator(), &parts);
+
+    try testing.expectEqual(@as(usize, 15), first.size);
+    try testing.expectEqualStrings("a thought", first.parts[0].content.text);
+    try testing.expect(first.parts[0].visibility.only[0].eql(author));
+    try testing.expectEqualStrings("Hello.", first.parts[1].content.text);
+
+    // The copy shares nothing with its source.
+    try testing.expect(first.parts[0].content.text.ptr != parts[0].content.text.ptr);
+
+    arena.allocator().free(first.block);
+
+    // The next copy lies where the one given back lay.
+    const second = try copyParts(arena.allocator(), &parts);
+
+    try testing.expectEqual(first.block.ptr, second.block.ptr);
+}
 
 test "a participant sees the open parts and the parts that name it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

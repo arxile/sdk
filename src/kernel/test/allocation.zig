@@ -24,7 +24,11 @@ const operator: ConnectionId = @fromBackingInt(1);
 const ann_side: ConnectionId = @fromBackingInt(2);
 
 /// Which allocator the failures are placed in.
-const Sweep = enum { step, state };
+const Sweep = enum { none, step, state };
+
+/// A text long enough that a copy of it left behind shows in the size of
+/// an arena.
+const long: [1 << 16]u8 = @splat('a');
 
 const Rig = struct {
     /// The kernel allocates its state from this one.
@@ -111,7 +115,8 @@ const Rig = struct {
     }
 };
 
-fn scenario(sweep: Sweep) !void {
+/// Runs the scenario and returns the capacity of the arena of its tree.
+fn scenario(sweep: Sweep) !usize {
     var rig: Rig = undefined;
 
     rig.setUp(sweep);
@@ -141,7 +146,7 @@ fn scenario(sweep: Sweep) !void {
         .chat = chat,
         .expect = rig.head,
         .author = ann,
-        .parts = &.{.{ .visibility = .all, .content = .{ .text = "Hello." } }},
+        .parts = &.{.{ .visibility = .all, .content = .{ .text = &long } }},
     } });
 
     _ = try rig.command(operator, .{ .@"chat.read" = .{ .chat = chat, .limit = 10 } });
@@ -155,7 +160,7 @@ fn scenario(sweep: Sweep) !void {
 
     try rig.report(finished, .{ .delta = .{ .part = 0, .hidden = true, .text = "She is early." } });
     try rig.report(finished, .{ .delta = .{ .part = 1, .hidden = false, .text = "Good " } });
-    try rig.report(finished, .{ .delta = .{ .part = 1, .hidden = false, .text = "morning." } });
+    try rig.report(finished, .{ .delta = .{ .part = 1, .hidden = false, .text = &long } });
     try rig.report(finished, .finished);
 
     const canceled = (try rig.command(operator, .{ .@"generation.start" = .{
@@ -179,12 +184,21 @@ fn scenario(sweep: Sweep) !void {
 
     _ = try rig.command(operator, .{ .@"chat.move" = .{ .chat = chat, .expect = rig.head, .to = created.root } });
     _ = try rig.settle(.{ .closed = ann_side });
+
+    return rig.kernel.trees.values()[0].arena.queryCapacity();
 }
 
 test "a failure among the allocations of a step leaves the state as it was" {
-    try scenario(.step);
+    _ = try scenario(.step);
 }
 
 test "a failure among the allocations of the state leaves it as it was" {
-    try scenario(.state);
+    _ = try scenario(.state);
+}
+
+test "a step that fails leaves nothing behind in the arena of its tree" {
+    const untroubled = try scenario(.none);
+
+    try testing.expectEqual(untroubled, try scenario(.step));
+    try testing.expectEqual(untroubled, try scenario(.state));
 }

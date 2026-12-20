@@ -45,6 +45,42 @@ pub const Located = struct {
     chat: *Tree.Chat,
 };
 
+/// What a node is made of. The parts are borrowed, and the node takes a
+/// copy of them.
+pub const Draft = struct {
+    author: protocol.id.ParticipantId,
+    parts: []const protocol.model.Part,
+    incomplete: bool,
+};
+
+/// A node composed at the head of a chat, with the events that tell of
+/// it, and not yet part of its tree. A step either attaches it or, when it
+/// fails after composing, discards it.
+pub const Composed = struct {
+    located: Located,
+    node: protocol.model.Node,
+    /// The bytes of text in the node.
+    size: usize,
+    /// The one allocation that holds what the node points to.
+    block: []u8,
+
+    /// Makes the node part of its tree and moves the head to it. It
+    /// cannot fail, since `compose` reserved the room.
+    pub fn attach(composed: Composed) void {
+        const tree = composed.located.tree;
+
+        tree.nodes.putAssumeCapacityNoClobber(composed.node.id, composed.node);
+        tree.size += composed.size;
+        composed.located.chat.chat.head = composed.node.id;
+    }
+
+    /// Gives the node back, so that the arena of the tree holds nothing
+    /// of a node that never joined it.
+    pub fn discard(composed: Composed) void {
+        composed.located.tree.arena.allocator().free(composed.block);
+    }
+};
+
 /// How a delta is numbered for a receiver that does not see the hidden
 /// parts of the speaker.
 pub const DeltaView = struct {
@@ -151,6 +187,37 @@ pub const Step = struct {
 
             return error.Conflict;
         }
+    }
+
+    /// Composes a node at the head of a chat: its copy of the parts, room
+    /// for it among the nodes, and the events that tell of it and of the
+    /// head moving to it. The tree changes only when the node is attached.
+    pub fn compose(step: *Step, located: Located, draft: Draft) Allocator.Error!Composed {
+        const tree = located.tree;
+        const owned = tree.arena.allocator();
+
+        try tree.nodes.ensureUnusedCapacity(tree.gpa, 1);
+
+        // Nothing else is taken from the arena of the tree until the node
+        // is attached, so the copy stays the allocation made last and can
+        // be given back.
+        const copy = try tree_zig.copyParts(owned, draft.parts);
+        errdefer owned.free(copy.block);
+
+        const node: protocol.model.Node = .{
+            .id = step.fresh(protocol.id.NodeId, tree.nodes),
+            .parent = located.chat.chat.head,
+            .author = draft.author,
+            .parts = copy.parts,
+            .created = step.now,
+            .origin = .plain,
+            .incomplete = draft.incomplete,
+        };
+
+        try step.emit(tree, .{ .@"node.added" = .{ .node = node } }, .durable);
+        try step.emit(tree, .{ .@"chat.moved" = .{ .chat = located.chat.chat.id, .head = node.id } }, .durable);
+
+        return .{ .located = located, .node = node, .size = copy.size, .block = copy.block };
     }
 
     /// Composes an event of `tree` for every connection that may see it.

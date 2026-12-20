@@ -166,28 +166,16 @@ pub fn nodeAppend(step: *Step, role: Role, params: Command.NodeAppend) HandleErr
 
     if (tree.nodes.count() >= limits.nodes or size > limits.tree_len -| tree.size) return error.Full;
 
-    const owned = tree.arena.allocator();
-
-    const node: model.Node = .{
-        .id = step.fresh(NodeId, tree.nodes),
-        .parent = located.chat.chat.head,
+    const composed = try step.compose(located, .{
         .author = params.author,
-        .parts = try copyParts(owned, params.parts),
-        .created = step.now,
-        .origin = .plain,
+        .parts = params.parts,
         .incomplete = false,
-    };
+    });
 
-    try tree.nodes.ensureUnusedCapacity(tree.gpa, 1);
-    try step.emit(tree, .{ .@"node.added" = .{ .node = node } }, .durable);
-    try step.emit(tree, .{ .@"chat.moved" = .{ .chat = params.chat, .head = node.id } }, .durable);
-
-    tree.nodes.putAssumeCapacityNoClobber(node.id, node);
-    tree.size += size;
-    located.chat.chat.head = node.id;
+    composed.attach();
     step.commit(tree);
 
-    return .{ .node = node.id };
+    return .{ .node = composed.node.id };
 }
 
 fn validName(limits: Limits, name: []const u8) bool {
@@ -226,24 +214,4 @@ fn measure(limits: Limits, tree: *const Tree, parts: []const model.Part) ?usize 
     }
 
     return size;
-}
-
-/// Copies the parts and everything they point to, so that the node owns
-/// what it holds.
-fn copyParts(owned: std.mem.Allocator, parts: []const model.Part) std.mem.Allocator.Error![]const model.Part {
-    const copies = try owned.alloc(model.Part, parts.len);
-
-    for (parts, copies) |part, *copy| {
-        copy.* = .{
-            .visibility = switch (part.visibility) {
-                .all => .all,
-                .only => |allowed| .{ .only = try owned.dupe(ParticipantId, allowed) },
-            },
-            .content = switch (part.content) {
-                .text => |text| .{ .text = try owned.dupe(u8, text) },
-            },
-        };
-    }
-
-    return copies;
 }

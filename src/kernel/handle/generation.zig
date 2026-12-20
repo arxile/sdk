@@ -165,25 +165,15 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
     const kernel = step.kernel;
     const tree = running.tree;
     const chat = tree.chat(running.chat).?;
-    const owned = tree.arena.allocator();
 
-    const added: ?model.Node = if (running.size != 0) .{
-        .id = step.fresh(NodeId, tree.nodes),
-        .parent = chat.chat.head,
+    const added: ?step_zig.Composed = if (running.size != 0) try step.compose(.{ .tree = tree, .chat = chat }, .{
         .author = running.speaker,
-        .parts = try collect(owned, running),
-        .created = step.now,
-        .origin = .plain,
+        .parts = try borrow(step.arena, running),
         .incomplete = outcome != .finished,
-    } else null;
+    }) else null;
+    errdefer if (added) |composed| composed.discard();
 
-    const node_id: ?NodeId = if (added) |node| node.id else null;
-
-    if (added) |node| {
-        try tree.nodes.ensureUnusedCapacity(tree.gpa, 1);
-        try step.emit(tree, .{ .@"node.added" = .{ .node = node } }, .durable);
-        try step.emit(tree, .{ .@"chat.moved" = .{ .chat = running.chat, .head = node.id } }, .durable);
-    }
+    const node_id: ?NodeId = if (added) |composed| composed.node.id else null;
 
     try step.emit(tree, switch (outcome) {
         .finished => .{ .@"generation.finished" = .{ .generation = running.id, .node = node_id } },
@@ -195,11 +185,7 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
         } },
     }, .transient);
 
-    if (added) |node| {
-        tree.nodes.putAssumeCapacityNoClobber(node.id, node);
-        tree.size += running.size;
-        chat.chat.head = node.id;
-    }
+    if (added) |composed| composed.attach();
 
     chat.state = .idle;
     _ = kernel.generations.orderedRemove(running.id);
@@ -207,15 +193,16 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
     running.destroy(kernel.gpa);
 }
 
-/// The parts of the node that a generation adds, owned by the tree. Every
-/// part holds text, because a delta is never empty.
-fn collect(owned: Allocator, running: *const Generation) Allocator.Error![]const model.Part {
-    const parts = try owned.alloc(model.Part, running.parts.items.len);
+/// The parts of a generation as a node holds them. The texts stay where
+/// the generation keeps them, and the node takes its copy. Every part
+/// holds text, because a delta is never empty.
+fn borrow(arena: Allocator, running: *const Generation) Allocator.Error![]const model.Part {
+    const parts = try arena.alloc(model.Part, running.parts.items.len);
 
-    for (running.parts.items, parts) |part, *collected| {
-        collected.* = .{
-            .visibility = try visibility(owned, part.hidden, running.speaker),
-            .content = .{ .text = try owned.dupe(u8, part.text.items) },
+    for (running.parts.items, parts) |part, *borrowed| {
+        borrowed.* = .{
+            .visibility = try visibility(arena, part.hidden, running.speaker),
+            .content = .{ .text = part.text.items },
         };
     }
 
