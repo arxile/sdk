@@ -469,6 +469,7 @@ test "a refused command leaves the state as it was" {
         } }, .invalid_params },
         .{ ann_side, .{ .@"generation.start" = .{ .chat = scene.chat, .expect = said, .as = scene.bo } }, .forbidden },
         .{ operator, .{ .@"generation.start" = .{ .chat = scene.chat, .expect = said, .as = scene.ann } }, .invalid_params },
+        .{ ann_side, .{ .@"generation.cancel" = .{ .generation = .{ .bytes = @splat(0xee) } } }, .forbidden },
         .{ operator, .{ .@"generation.cancel" = .{ .generation = .{ .bytes = @splat(0xee) } } }, .not_found },
     };
 

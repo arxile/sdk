@@ -31,9 +31,7 @@ pub fn hello(step: *Step, connection: *kernel_zig.Connection, params: Command.He
     return .{ .version = protocol.version, .role = connection.role };
 }
 
-pub fn treeCreate(step: *Step, role: Role, params: Command.TreeCreate) HandleError!Reply.TreeCreate {
-    try step_zig.requireOperator(role);
-
+pub fn treeCreate(step: *Step, params: Command.TreeCreate) HandleError!Reply.TreeCreate {
     const kernel = step.kernel;
     const limits = kernel.limits;
 
@@ -98,9 +96,7 @@ pub fn treeCreate(step: *Step, role: Role, params: Command.TreeCreate) HandleErr
 }
 
 pub fn treeRead(step: *Step, role: Role, params: Command.TreeRead) HandleError!Reply.TreeRead {
-    const tree = step.kernel.trees.get(params.tree) orelse return error.NotFound;
-
-    if (!tree.admits(role)) return error.NotFound;
+    const tree = try step.find(role, params.tree);
 
     const chats = try step.arena.alloc(model.Chat, tree.chats.items.len);
 
@@ -128,8 +124,6 @@ pub fn chatRead(step: *Step, role: Role, params: Command.ChatRead) HandleError!R
 }
 
 pub fn chatMove(step: *Step, role: Role, params: Command.ChatMove) HandleError!Reply.Empty {
-    try step_zig.requireOperator(role);
-
     const located = try step.locate(role, params.chat);
 
     if (!located.tree.nodes.contains(params.to)) return error.NotFound;

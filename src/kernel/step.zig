@@ -148,15 +148,20 @@ pub const Step = struct {
         // A connection settles the version before anything else, and once.
         if ((state.stage == .greeting) != (command == .hello)) return error.Forbidden;
 
+        switch (sender(command)) {
+            .anyone => {},
+            .operator => if (role != .operator) return error.Forbidden,
+        }
+
         return switch (command) {
             .hello => |params| .{ .hello = try session.hello(step, state, params) },
-            .@"tree.create" => |params| .{ .@"tree.create" = try session.treeCreate(step, role, params) },
+            .@"tree.create" => |params| .{ .@"tree.create" = try session.treeCreate(step, params) },
             .@"tree.read" => |params| .{ .@"tree.read" = try session.treeRead(step, role, params) },
             .@"chat.read" => |params| .{ .@"chat.read" = try session.chatRead(step, role, params) },
             .@"chat.move" => |params| .{ .@"chat.move" = try session.chatMove(step, role, params) },
             .@"node.append" => |params| .{ .@"node.append" = try session.nodeAppend(step, role, params) },
             .@"generation.start" => |params| .{ .@"generation.start" = try generation.start(step, role, params) },
-            .@"generation.cancel" => |params| .{ .@"generation.cancel" = try generation.cancel(step, role, params) },
+            .@"generation.cancel" => |params| .{ .@"generation.cancel" = try generation.cancel(step, params) },
         };
     }
 
@@ -171,12 +176,14 @@ pub const Step = struct {
         }
     }
 
-    /// Finds a chat for `role`. A tree that does not admit the role looks
-    /// as if it did not exist.
-    pub fn locate(step: *Step, role: Role, id: protocol.id.ChatId) Refusal!Located {
-        const tree = step.kernel.chats.get(id) orelse return error.NotFound;
+    /// Finds a tree for `role`.
+    pub fn find(step: *Step, role: Role, id: protocol.id.TreeId) Refusal!*Tree {
+        return admitted(step.kernel.trees.get(id), role);
+    }
 
-        if (!tree.admits(role)) return error.NotFound;
+    /// Finds a chat for `role`.
+    pub fn locate(step: *Step, role: Role, id: protocol.id.ChatId) Refusal!Located {
+        const tree = try admitted(step.kernel.chats.get(id), role);
 
         return .{ .tree = tree, .chat = tree.chat(id).? };
     }
@@ -319,6 +326,36 @@ fn receives(tree: *const Tree, connection: kernel_zig.Connection) bool {
     return connection.stage == .ready and tree.admits(connection.role);
 }
 
-pub fn requireOperator(role: Role) Refusal!void {
-    if (role != .operator) return error.Forbidden;
+/// Who may send a command.
+const Sender = enum {
+    /// Any connection. What it may touch is checked where the thing is
+    /// found, and what it may write, where the handler knows the author.
+    anyone,
+    operator,
+};
+
+/// The one place that says who may send each command.
+fn sender(name: protocol.command.Name) Sender {
+    return switch (name) {
+        .hello,
+        .@"tree.read",
+        .@"chat.read",
+        .@"node.append",
+        => .anyone,
+        .@"tree.create",
+        .@"chat.move",
+        .@"generation.start",
+        .@"generation.cancel",
+        => .operator,
+    };
+}
+
+/// The tree as `role` may find it. A tree that does not admit the role
+/// looks as if it did not exist, so that its ids tell nothing.
+fn admitted(found: ?*Tree, role: Role) Refusal!*Tree {
+    const tree = found orelse return error.NotFound;
+
+    if (!tree.admits(role)) return error.NotFound;
+
+    return tree;
 }

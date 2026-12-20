@@ -30,8 +30,6 @@ const Outcome = union(enum) {
 };
 
 pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleError!Reply.GenerationStart {
-    try step_zig.requireOperator(role);
-
     const kernel = step.kernel;
     const located = try step.locate(role, params.chat);
     const tree = located.tree;
@@ -75,9 +73,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
     return .{ .generation = running.id };
 }
 
-pub fn cancel(step: *Step, role: Role, params: Command.GenerationCancel) HandleError!Reply.Empty {
-    try step_zig.requireOperator(role);
-
+pub fn cancel(step: *Step, params: Command.GenerationCancel) HandleError!Reply.Empty {
     const running = step.kernel.generations.get(params.generation) orelse return error.NotFound;
 
     try step.requests.append(step.arena, .{ .cancel = .{ .generation = running.id } });
