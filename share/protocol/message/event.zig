@@ -92,7 +92,10 @@ pub const Body = union(Name) {
             refused,
             context_overflow,
             unavailable,
+            /// The provider refused the request as malformed.
             invalid_request,
+            /// The provider answered with what the core cannot take.
+            invalid_response,
         };
     };
 };

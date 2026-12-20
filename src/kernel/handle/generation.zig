@@ -104,8 +104,8 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
     const parts = running.parts.items;
 
     // The parts arrive in order, a part does not change whether it is
-    // hidden, and a delta carries text. Anything else is a fault of the
-    // format, and the generation ends on it.
+    // hidden, and a delta carries text within the bound. Anything else is
+    // an answer the kernel cannot take, and the generation ends on it.
     const continues = parts.len != 0 and delta.part == parts.len - 1 and delta.hidden == parts[parts.len - 1].hidden;
     const opens = delta.part == parts.len and parts.len < limits.parts;
 
@@ -117,7 +117,7 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
     if (!acceptable) {
         try step.requests.append(step.arena, .{ .cancel = .{ .generation = running.id } });
 
-        return finish(step, running, .{ .failed = .invalid_request });
+        return finish(step, running, .{ .failed = .invalid_response });
     }
 
     if (opens) {

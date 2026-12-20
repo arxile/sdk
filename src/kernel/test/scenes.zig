@@ -402,7 +402,7 @@ test "a format that breaks the order of the parts ends the generation" {
     const broken = try bench.report(generation, delta(3, false, "out of order"));
     const told = (try first(broken, operator, .@"generation.failed")).@"generation.failed";
 
-    try testing.expectEqual(.invalid_request, told.category);
+    try testing.expectEqual(.invalid_response, told.category);
     try testing.expectEqual(null, told.node);
     try testing.expect(broken.effects[0].cancel.generation.eql(generation));
     try testing.expect((try bench.head(scene)).eql(scene.root));
@@ -550,7 +550,7 @@ test "a delta without text is a fault of the format" {
     const empty = try bench.report(generation, delta(0, false, ""));
     const told = (try first(empty, operator, .@"generation.failed")).@"generation.failed";
 
-    try testing.expectEqual(.invalid_request, told.category);
+    try testing.expectEqual(.invalid_response, told.category);
     try testing.expectEqual(null, told.node);
 }
 
