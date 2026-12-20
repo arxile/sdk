@@ -2,6 +2,16 @@
 
 const std = @import("std");
 
+/// Where the root of each module lies. A name is written once, here.
+const source = struct {
+    const protocol = "share/protocol/root.zig";
+    const effects = "share/effects/root.zig";
+    const kernel = "src/kernel/root.zig";
+    const extensions = "src/extensions/root.zig";
+    const runtime = "src/runtime/root.zig";
+    const cli = "apps/cli/main.zig";
+};
+
 /// The modules that perform no input or output, built for one target.
 const Pure = struct {
     protocol: *std.Build.Module,
@@ -9,19 +19,15 @@ const Pure = struct {
     kernel: *std.Build.Module,
     extensions: *std.Build.Module,
 
-    fn create(
-        b: *std.Build,
-        target: std.Build.ResolvedTarget,
-        optimize: std.builtin.Optimize,
-    ) Pure {
+    fn create(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) Pure {
         const protocol = b.createModule(.{
-            .root_source_file = b.path("share/protocol/root.zig"),
+            .root_source_file = b.path(source.protocol),
             .target = target,
             .optimize = optimize,
         });
 
         const effects = b.createModule(.{
-            .root_source_file = b.path("share/effects/root.zig"),
+            .root_source_file = b.path(source.effects),
             .target = target,
             .optimize = optimize,
             .imports = &.{
@@ -30,7 +36,7 @@ const Pure = struct {
         });
 
         const kernel = b.createModule(.{
-            .root_source_file = b.path("src/kernel/root.zig"),
+            .root_source_file = b.path(source.kernel),
             .target = target,
             .optimize = optimize,
             .imports = &.{
@@ -40,7 +46,7 @@ const Pure = struct {
         });
 
         const extensions = b.createModule(.{
-            .root_source_file = b.path("src/extensions/root.zig"),
+            .root_source_file = b.path(source.extensions),
             .target = target,
             .optimize = optimize,
             .imports = &.{
@@ -69,17 +75,24 @@ const Pure = struct {
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
 
-    // What ships keeps its safety checks, so the default is not a debug build.
-    const optimize = b.option(
-        std.builtin.Optimize,
-        "optimize",
-        "Prioritize performance, safety, or binary size (default: safe)",
-    ) orelse .safe;
+    // A plain build is a debug build; `--release` builds what ships, with
+    // its safety checks kept.
+    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
+
+    const filters = b.option(
+        []const []const u8,
+        "test-filter",
+        "Run only the tests whose name contains one of these",
+    ) orelse &.{};
+
+    // What another package may import. It names neither a target nor an
+    // optimization mode, so that it takes those of its importer.
+    _ = b.addModule("protocol", .{ .root_source_file = b.path(source.protocol) });
 
     const native: Pure = .create(b, target, optimize);
 
     const runtime = b.createModule(.{
-        .root_source_file = b.path("src/runtime/root.zig"),
+        .root_source_file = b.path(source.runtime),
         .target = target,
         .optimize = optimize,
         .imports = &native.imports(),
@@ -88,7 +101,7 @@ pub fn build(b: *std.Build) void {
     const cli = b.addExecutable(.{
         .name = "arxile",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("apps/cli/main.zig"),
+            .root_source_file = b.path(source.cli),
             .target = target,
             .optimize = optimize,
             .imports = &.{
@@ -100,30 +113,49 @@ pub fn build(b: *std.Build) void {
 
     b.installArtifact(cli);
 
-    const test_step = b.step("test", "Run the tests and the purity check");
+    const test_step = b.step("test", "Run the tests, the purity check, and the format check");
+    const check_step = b.step("check", "Compile everything without running or installing it");
 
-    const tested = [_]*std.Build.Module{
-        native.protocol,
-        native.effects,
-        native.kernel,
-        native.extensions,
-        runtime,
-        cli.root_module,
+    const Tested = struct { name: []const u8, module: *std.Build.Module };
+
+    const tested = [_]Tested{
+        .{ .name = "protocol", .module = native.protocol },
+        .{ .name = "effects", .module = native.effects },
+        .{ .name = "kernel", .module = native.kernel },
+        .{ .name = "extensions", .module = native.extensions },
+        .{ .name = "runtime", .module = runtime },
+        .{ .name = "cli", .module = cli.root_module },
     };
 
-    for (tested) |module| {
-        const run = b.addRunArtifact(b.addTest(.{ .root_module = module }));
+    for (tested) |entry| {
+        const tests = b.addTest(.{ .name = entry.name, .root_module = entry.module, .filters = filters });
 
-        test_step.dependOn(&run.step);
+        test_step.dependOn(&b.addRunArtifact(tests).step);
+        check_step.dependOn(&tests.step);
     }
 
-    // A target without an operating system: code that constructs input or
-    // output, spawns a thread, or prints does not compile for it.
-    const bare_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    check_step.dependOn(&cli.step);
 
+    const format = b.addFmt(.{
+        .paths = b.pathList(&.{ "build.zig", "build.zig.zon", "apps", "share", "src", "tests" }),
+        .check = true,
+    });
+
+    test_step.dependOn(&format.step);
+
+    addPurityCheck(b, test_step, check_step);
+}
+
+/// Links the modules that must be pure into a WebAssembly module for a
+/// target without an operating system, and fails when that module asks its
+/// host for anything. Code that constructs input or output, spawns a thread,
+/// or prints does not compile for the target; an external function, which
+/// does compile, becomes an import and is caught there.
+fn addPurityCheck(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Build.Step) void {
+    const bare_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
     const bare: Pure = .create(b, bare_target, .safe);
 
-    const purity = b.addObject(.{
+    const linked = b.addExecutable(.{
         .name = "purity",
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/purity.zig"),
@@ -133,5 +165,28 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
-    test_step.dependOn(&purity.step);
+    // The module has no entry point: its one export keeps the functions of
+    // the modules in it.
+    linked.entry = .disabled;
+    linked.rdynamic = true;
+
+    const imports = b.addExecutable(.{
+        .name = "imports",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/imports.zig"),
+            .target = b.graph.host,
+            .optimize = .debug,
+        }),
+    });
+
+    const run = b.addRunArtifact(imports);
+
+    run.addArtifactArg(linked);
+    run.expectExitCode(0);
+
+    const imports_tests = b.addTest(.{ .name = "imports", .root_module = imports.root_module });
+
+    test_step.dependOn(&run.step);
+    test_step.dependOn(&b.addRunArtifact(imports_tests).step);
+    check_step.dependOn(&linked.step);
 }

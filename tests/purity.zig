@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The check that the kernel and the extensions perform no input or output.
-//! It is compiled for a target without an operating system and references
-//! every public declaration, so that the compiler analyzes each of them
-//! there. A generic function is analyzed only where the modules themselves
-//! instantiate it.
+//! It is linked for a target without an operating system and keeps every
+//! public function of the modules, so that each is compiled there and what
+//! it refers to must resolve. At compile time it rejects a signature or a
+//! public type that mentions a `std.Io`.
+//!
+//! Two things are out of its reach. A generic function is compiled only
+//! where the modules themselves instantiate it. And code under a condition
+//! on the target is not compiled for this one at all, so a pure module
+//! takes no such condition.
 //!
 //! The walk cannot tell a module's own type from a public alias of a type
 //! of the standard library, so it follows both. A pure module therefore
@@ -32,52 +37,78 @@ comptime {
     }
 }
 
-/// `path` names the namespace from its module down, for the error message.
-/// `ancestors` are the namespaces being walked above this one; a namespace
-/// that names one of them, as `@This()` does, is not entered again.
-fn walk(comptime path: []const u8, comptime Namespace: type, comptime ancestors: []const type) void {
-    if (ancestors.len == max_depth) return;
-    if (std.mem.indexOfScalar(type, ancestors, Namespace) != null) return;
+/// Keeps every public function of the modules in the linked module. It is
+/// never called.
+export fn roots() void {
+    @setEvalBranchQuota(eval_branch_quota);
 
-    const names = switch (@typeInfo(Namespace)) {
+    inline for (@typeInfo(@TypeOf(modules)).@"struct".field_names) |name| {
+        keep(@field(modules, name), &.{});
+    }
+}
+
+fn declNames(comptime Namespace: type) ?[]const [:0]const u8 {
+    return switch (@typeInfo(Namespace)) {
         .@"struct" => |info| info.decl_names,
         .@"enum" => |info| info.decl_names,
         .@"union" => |info| info.decl_names,
         .@"opaque" => |info| info.decl_names,
-        else => return,
+        else => null,
     };
+}
+
+/// A namespace that names one above it, as `@This()` does, is not entered
+/// again.
+fn entered(comptime Namespace: type, comptime ancestors: []const type) bool {
+    return ancestors.len == max_depth or std.mem.findScalar(type, ancestors, Namespace) != null;
+}
+
+/// `path` names the namespace from its module down, for the error message.
+fn walk(comptime path: []const u8, comptime Namespace: type, comptime ancestors: []const type) void {
+    if (entered(Namespace, ancestors)) return;
+
+    const names = declNames(Namespace) orelse return;
 
     for (names) |name| {
-        const value = &@field(Namespace, name);
-        const Value = @TypeOf(value.*);
+        const Value = @TypeOf(@field(Namespace, name));
+        const here = path ++ "." ++ name;
 
         if (Value == type) {
-            walk(path ++ "." ++ name, value.*, ancestors ++ .{Namespace});
+            const Declared = @field(Namespace, name);
+
+            if (mentionsIo(Declared, 0)) @compileError("`" ++ here ++ "` holds a `std.Io`");
+
+            walk(here, Declared, ancestors ++ .{Namespace});
         } else if (@typeInfo(Value) == .@"fn") {
-            rejectIo(path ++ "." ++ name, Value);
+            // An `Io` handed in compiles for any target, so the signature
+            // is what keeps it out.
+            if (mentionsIo(Value, 0)) @compileError("`" ++ here ++ "` takes or returns a `std.Io`");
         }
     }
 }
 
-/// An `Io` handed in compiles for any target, so the signature is what
-/// keeps it out.
-fn rejectIo(comptime path: []const u8, comptime Fn: type) void {
-    const info = @typeInfo(Fn).@"fn";
-    const message = "`" ++ path ++ "` takes or returns a `std.Io`";
+fn keep(comptime Namespace: type, comptime ancestors: []const type) void {
+    if (comptime entered(Namespace, ancestors)) return;
 
-    for (info.param_types) |param_type| {
-        const Param = param_type orelse continue;
+    const names = comptime declNames(Namespace) orelse &.{};
 
-        if (mentionsIo(Param, 0)) @compileError(message);
+    inline for (names) |name| {
+        const Value = @TypeOf(@field(Namespace, name));
+
+        if (Value == type) {
+            keep(@field(Namespace, name), ancestors ++ .{Namespace});
+        } else if (@typeInfo(Value) == .@"fn" and !@typeInfo(Value).@"fn".is_generic) {
+            std.mem.doNotOptimizeAway(&@field(Namespace, name));
+        }
     }
-
-    const Return = info.return_type orelse return;
-
-    if (mentionsIo(Return, 0)) @compileError(message);
 }
 
 fn mentionsIo(comptime T: type, comptime depth: usize) bool {
     if (T == std.Io) return true;
+
+    // The interfaces of a reader and a writer perform nothing by
+    // themselves, although the types their functions name reach an `Io`.
+    if (T == std.Io.Writer or T == std.Io.Reader) return false;
     if (depth == max_depth) return false;
 
     const children: []const type = switch (@typeInfo(T)) {
@@ -87,6 +118,17 @@ fn mentionsIo(comptime T: type, comptime depth: usize) bool {
         .error_union => |info| &.{info.payload},
         .@"struct" => |info| info.field_types,
         .@"union" => |info| info.field_types,
+        .@"fn" => |info| {
+            for (info.param_types) |param_type| {
+                const Param = param_type orelse continue;
+
+                if (mentionsIo(Param, depth + 1)) return true;
+            }
+
+            const Return = info.return_type orelse return false;
+
+            return mentionsIo(Return, depth + 1);
+        },
         else => return false,
     };
 

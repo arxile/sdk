@@ -31,12 +31,25 @@
 
           # Zig installs into `zig-out` and caches in `.zig-cache` unless a
           # flag says otherwise, and no setting of the build changes that.
-          # This command keeps everything that is built under `build`.
+          # This command keeps everything that is built under `build` at
+          # the root of the package. Zig resolves both flags against the
+          # current directory, so the command finds the root first.
           build = pkgs.writeShellApplication {
             name = "build";
             runtimeInputs = [ pkgs.zig_0_17 ];
             text = ''
-              exec zig build --prefix build --cache-dir build/cache "$@"
+              root=$PWD
+
+              until [ -f "$root/build.zig.zon" ]; do
+                if [ -z "$root" ]; then
+                  echo "build: no build.zig.zon in $PWD or above it" >&2
+                  exit 1
+                fi
+
+                root=''${root%/*}
+              done
+
+              exec zig build --build-file "$root/build.zig" --prefix "$root/build" --cache-dir "$root/build/cache" "$@"
             '';
           };
         in
