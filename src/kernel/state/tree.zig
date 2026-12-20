@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A tree in memory: its participants, its nodes, and its chats. A node
-//! does not change once it is added. The arena of the tree owns everything
-//! in it and frees it at once.
+//! does not change once it is added. The arena of the tree owns what the
+//! nodes, the participants, and the chats hold, and frees it at once. The
+//! containers themselves grow, and an arena gives back nothing that was
+//! outgrown, so they take their memory from the allocator of the kernel.
 
 const std = @import("std");
 const protocol = @import("protocol");
@@ -16,6 +18,9 @@ const ParticipantId = protocol.id.ParticipantId;
 const TreeId = protocol.id.TreeId;
 
 pub const Tree = struct {
+    /// For the containers.
+    gpa: Allocator,
+    /// For what the containers' elements point to.
     arena: std.heap.ArenaAllocator,
     id: TreeId,
     root: NodeId,
@@ -24,7 +29,7 @@ pub const Tree = struct {
     /// The bytes of text in the nodes.
     size: usize = 0,
     participants: std.ArrayList(model.Participant) = .empty,
-    nodes: std.AutoArrayHashMapUnmanaged(NodeId, model.Node) = .empty,
+    nodes: std.array_hash_map.Auto(NodeId, model.Node) = .empty,
     chats: std.ArrayList(Chat) = .empty,
 
     pub const Chat = struct {
@@ -39,17 +44,23 @@ pub const Tree = struct {
         };
     };
 
-    /// The arena keeps a pointer to itself in its allocator, so the tree
-    /// lives on the heap and never moves.
+    /// The kernel and the generations point at the tree, and the allocator
+    /// of its arena points into it, so the tree lives on the heap and never
+    /// moves.
     pub fn create(gpa: Allocator, id: TreeId, root: NodeId) Allocator.Error!*Tree {
         const tree = try gpa.create(Tree);
 
-        tree.* = .{ .arena = .init(gpa), .id = id, .root = root };
+        tree.* = .{ .gpa = gpa, .arena = .init(gpa), .id = id, .root = root };
 
         return tree;
     }
 
-    pub fn destroy(tree: *Tree, gpa: Allocator) void {
+    pub fn destroy(tree: *Tree) void {
+        const gpa = tree.gpa;
+
+        tree.chats.deinit(gpa);
+        tree.nodes.deinit(gpa);
+        tree.participants.deinit(gpa);
         tree.arena.deinit();
         gpa.destroy(tree);
     }

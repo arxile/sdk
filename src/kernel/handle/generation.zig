@@ -180,7 +180,7 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
     const node_id: ?NodeId = if (added) |node| node.id else null;
 
     if (added) |node| {
-        try tree.nodes.ensureUnusedCapacity(owned, 1);
+        try tree.nodes.ensureUnusedCapacity(tree.gpa, 1);
         try step.emit(tree, .{ .@"node.added" = .{ .node = node } }, .durable);
         try step.emit(tree, .{ .@"chat.moved" = .{ .chat = running.chat, .head = node.id } }, .durable);
     }

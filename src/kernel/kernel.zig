@@ -104,12 +104,12 @@ pub const Output = struct {
 pub const Kernel = struct {
     gpa: Allocator,
     limits: Limits,
-    connections: std.AutoArrayHashMapUnmanaged(ConnectionId, Connection) = .empty,
-    trees: std.AutoArrayHashMapUnmanaged(protocol.id.TreeId, *Tree) = .empty,
+    connections: std.array_hash_map.Auto(ConnectionId, Connection) = .empty,
+    trees: std.array_hash_map.Auto(protocol.id.TreeId, *Tree) = .empty,
     /// The tree of each chat and of each participant.
-    chats: std.AutoArrayHashMapUnmanaged(protocol.id.ChatId, *Tree) = .empty,
-    participants: std.AutoArrayHashMapUnmanaged(protocol.id.ParticipantId, *Tree) = .empty,
-    generations: std.AutoArrayHashMapUnmanaged(protocol.id.GenerationId, *Generation) = .empty,
+    chats: std.array_hash_map.Auto(protocol.id.ChatId, *Tree) = .empty,
+    participants: std.array_hash_map.Auto(protocol.id.ParticipantId, *Tree) = .empty,
+    generations: std.array_hash_map.Auto(protocol.id.GenerationId, *Generation) = .empty,
 
     pub fn init(gpa: Allocator, limits: Limits) Kernel {
         return .{ .gpa = gpa, .limits = limits };
@@ -117,7 +117,7 @@ pub const Kernel = struct {
 
     pub fn deinit(kernel: *Kernel) void {
         for (kernel.generations.values()) |running| running.destroy(kernel.gpa);
-        for (kernel.trees.values()) |tree| tree.destroy(kernel.gpa);
+        for (kernel.trees.values()) |tree| tree.destroy();
 
         kernel.generations.deinit(kernel.gpa);
         kernel.participants.deinit(kernel.gpa);
@@ -154,7 +154,7 @@ pub const Kernel = struct {
         for (kernel.connections.keys(), kernel.connections.values()) |connection, state| {
             mix(&hasher, @backingInt(connection));
             mix(&hasher, @backingInt(state.stage));
-            mixRole(&hasher, state.role);
+            mixDeep(&hasher, state.role);
         }
 
         for (kernel.trees.values()) |tree| mixTree(&hasher, tree);
@@ -196,14 +196,10 @@ fn mixText(hasher: *std.hash.Wyhash, text: []const u8) void {
     hasher.update(text);
 }
 
-fn mixRole(hasher: *std.hash.Wyhash, role: protocol.model.Role) void {
-    switch (role) {
-        .operator => mix(hasher, @as(u8, 1)),
-        .participant => |id| {
-            mix(hasher, @as(u8, 2));
-            hasher.update(&id.bytes);
-        },
-    }
+/// Hashes a value of the protocol through every slice and union in it, so
+/// that a field added to one later enters the fingerprint by itself.
+fn mixDeep(hasher: *std.hash.Wyhash, value: anytype) void {
+    std.hash.autoHashStrat(hasher, value, .DeepRecursive);
 }
 
 fn mixTree(hasher: *std.hash.Wyhash, tree: *const Tree) void {
@@ -212,53 +208,12 @@ fn mixTree(hasher: *std.hash.Wyhash, tree: *const Tree) void {
     mix(hasher, tree.seq);
     mix(hasher, tree.size);
 
-    for (tree.participants.items) |participant| {
-        hasher.update(&participant.id.bytes);
-        mix(hasher, @backingInt(participant.kind));
-        mixText(hasher, participant.name);
-    }
+    for (tree.participants.items) |participant| mixDeep(hasher, participant);
 
     for (tree.chats.items) |chat| {
-        hasher.update(&chat.chat.id.bytes);
-        hasher.update(&chat.chat.head.bytes);
-        mixText(hasher, chat.chat.name);
-
-        switch (chat.state) {
-            .idle => mix(hasher, @as(u8, 0)),
-            .generating => |id| hasher.update(&id.bytes),
-        }
+        mixDeep(hasher, chat.chat);
+        mixDeep(hasher, chat.state);
     }
 
-    for (tree.nodes.values()) |node| {
-        hasher.update(&node.id.bytes);
-
-        if (node.parent) |parent| hasher.update(&parent.bytes);
-        if (node.author) |author| hasher.update(&author.bytes);
-
-        mix(hasher, node.created);
-        mix(hasher, node.incomplete);
-
-        switch (node.origin) {
-            .plain => mix(hasher, @as(u8, 0)),
-            .edit_of, .copy_of => |source| {
-                mix(hasher, @backingInt(node.origin));
-                hasher.update(&source.bytes);
-            },
-        }
-
-        for (node.parts) |part| {
-            switch (part.visibility) {
-                .all => mix(hasher, @as(u8, 0)),
-                .only => |allowed| {
-                    mix(hasher, allowed.len);
-
-                    for (allowed) |id| hasher.update(&id.bytes);
-                },
-            }
-
-            switch (part.content) {
-                .text => |text| mixText(hasher, text),
-            }
-        }
-    }
+    for (tree.nodes.values()) |node| mixDeep(hasher, node);
 }

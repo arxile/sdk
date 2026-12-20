@@ -24,7 +24,7 @@ const model = protocol.model;
 pub fn hello(step: *Step, connection: *kernel_zig.Connection, params: Command.Hello) HandleError!Reply.Hello {
     _ = step;
 
-    if (std.mem.indexOfScalar(u32, params.versions, protocol.version) == null) return error.InvalidParams;
+    if (std.mem.findScalar(u32, params.versions, protocol.version) == null) return error.InvalidParams;
 
     connection.stage = .ready;
 
@@ -45,11 +45,11 @@ pub fn treeCreate(step: *Step, role: Role, params: Command.TreeCreate) HandleErr
     }
 
     const tree = try Tree.create(kernel.gpa, step.fresh(protocol.id.TreeId, kernel.trees), step.ids.next(NodeId));
-    errdefer tree.destroy(kernel.gpa);
+    errdefer tree.destroy();
 
     const owned = tree.arena.allocator();
 
-    try tree.participants.ensureTotalCapacity(owned, params.participants.len);
+    try tree.participants.ensureTotalCapacity(tree.gpa, params.participants.len);
 
     const created = try step.arena.alloc(ParticipantId, params.participants.len);
 
@@ -79,8 +79,8 @@ pub fn treeCreate(step: *Step, role: Role, params: Command.TreeCreate) HandleErr
         .head = tree.root,
     };
 
-    try tree.nodes.put(owned, tree.root, root);
-    try tree.chats.append(owned, .{ .chat = chat });
+    try tree.nodes.put(tree.gpa, tree.root, root);
+    try tree.chats.append(tree.gpa, .{ .chat = chat });
     try kernel.trees.ensureUnusedCapacity(kernel.gpa, 1);
     try kernel.chats.ensureUnusedCapacity(kernel.gpa, 1);
     try kernel.participants.ensureUnusedCapacity(kernel.gpa, created.len);
@@ -178,7 +178,7 @@ pub fn nodeAppend(step: *Step, role: Role, params: Command.NodeAppend) HandleErr
         .incomplete = false,
     };
 
-    try tree.nodes.ensureUnusedCapacity(owned, 1);
+    try tree.nodes.ensureUnusedCapacity(tree.gpa, 1);
     try step.emit(tree, .{ .@"node.added" = .{ .node = node } }, .durable);
     try step.emit(tree, .{ .@"chat.moved" = .{ .chat = params.chat, .head = node.id } }, .durable);
 

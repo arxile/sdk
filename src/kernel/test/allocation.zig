@@ -20,8 +20,8 @@ const Output = kernel_zig.Output;
 
 const never = std.math.maxInt(usize);
 
-const operator: ConnectionId = @fromBackingInt(@intCast(1));
-const ann_side: ConnectionId = @fromBackingInt(@intCast(2));
+const operator: ConnectionId = @fromBackingInt(1);
+const ann_side: ConnectionId = @fromBackingInt(2);
 
 /// Which allocator the failures are placed in.
 const Sweep = enum { step, state };

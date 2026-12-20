@@ -22,9 +22,9 @@ const ParticipantId = protocol.id.ParticipantId;
 const Reply = protocol.command.Reply;
 const model = protocol.model;
 
-const operator: ConnectionId = @fromBackingInt(@intCast(1));
-const ann_side: ConnectionId = @fromBackingInt(@intCast(2));
-const cy_side: ConnectionId = @fromBackingInt(@intCast(3));
+const operator: ConnectionId = @fromBackingInt(1);
+const ann_side: ConnectionId = @fromBackingInt(2);
+const cy_side: ConnectionId = @fromBackingInt(3);
 
 const Bench = struct {
     kernel: kernel_zig.Kernel,
@@ -438,7 +438,7 @@ test "a refused command leaves the state as it was" {
 
     const scene = try Scene.set(&bench);
     const said = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, "Hello."))).@"node.append".node;
-    const stranger: ConnectionId = @fromBackingInt(@intCast(9));
+    const stranger: ConnectionId = @fromBackingInt(9);
     const unknown: NodeId = .{ .bytes = @splat(0xee) };
 
     _ = try bench.feed(.{ .opened = .{ .connection = stranger, .role = .operator } });
