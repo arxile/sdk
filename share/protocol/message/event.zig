@@ -96,6 +96,8 @@ pub const Body = union(Name) {
             invalid_request,
             /// The provider answered with what the core cannot take.
             invalid_response,
+            /// The core could not carry the generation on, on its own account.
+            internal,
         };
     };
 };

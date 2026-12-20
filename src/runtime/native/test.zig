@@ -87,8 +87,8 @@ const Client = struct {
         try client.bench.runtime.receive(client.connection, line);
     }
 
-    /// Sends a command and returns the lines it brought. The last of them
-    /// is its response, and its events come before it.
+    /// Sends a command and returns the lines it brought: its events, then
+    /// its response, then what its effects brought right away.
     fn call(client: *Client, method: []const u8, params: anytype) ![]const Value {
         try client.send(method, params);
 
@@ -179,18 +179,23 @@ fn get(value: Value, path: []const []const u8) !Value {
     return at;
 }
 
-/// The result of the response that ends `lines`.
-fn result(lines: []const Value) !Value {
-    try testing.expect(lines.len != 0);
+/// The response among `lines`: the one line that carries the id of a request.
+fn response(lines: []const Value) !Value {
+    for (lines) |line| {
+        if (line.object.get("id") != null) return line;
+    }
 
-    return get(lines[lines.len - 1], &.{"result"});
+    return error.TestExpectedEqual;
 }
 
-/// The code of the failure that ends `lines`.
-fn code(lines: []const Value) ![]const u8 {
-    try testing.expect(lines.len != 0);
+/// The result of the response among `lines`.
+fn result(lines: []const Value) !Value {
+    return get(try response(lines), &.{"result"});
+}
 
-    return (try get(lines[lines.len - 1], &.{ "error", "data", "code" })).string;
+/// The code of the failure among `lines`.
+fn code(lines: []const Value) ![]const u8 {
+    return (try get(try response(lines), &.{ "error", "data", "code" })).string;
 }
 
 /// The data of each event of one name among `lines`, in their order.
@@ -552,69 +557,91 @@ test "a command that meets a failed allocation is refused, and the state is as i
     _ = try result(try operator.call("tree.create", create));
 }
 
-/// Fails one allocation, the one that comes after `countdown` others, and
-/// no other.
-const FailingOnce = struct {
+/// Fails `run` allocations in a row, the ones that come after `countdown`
+/// others, and no other. A run of one is met by a second try; a run of two
+/// defeats the second try as well.
+const FailingRun = struct {
     child: Allocator,
+    run: usize = 1,
     countdown: ?usize = null,
     failed: bool = false,
 
-    fn allocator(once: *FailingOnce) Allocator {
-        return .{ .ptr = once, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    fn allocator(faults: *FailingRun) Allocator {
+        return .{ .ptr = faults, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
     }
 
     fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
-        const once: *FailingOnce = @ptrCast(@alignCast(context));
+        const faults: *FailingRun = @ptrCast(@alignCast(context));
 
-        if (once.countdown) |left| {
+        if (faults.countdown) |left| {
             if (left == 0) {
-                once.countdown = null;
-                once.failed = true;
+                faults.failed = true;
+                faults.run -= 1;
+
+                if (faults.run == 0) faults.countdown = null;
 
                 return null;
             }
 
-            once.countdown = left - 1;
+            faults.countdown = left - 1;
         }
 
-        return once.child.rawAlloc(len, alignment, ret_addr);
+        return faults.child.rawAlloc(len, alignment, ret_addr);
     }
 
     fn resize(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
-        const once: *FailingOnce = @ptrCast(@alignCast(context));
+        const faults: *FailingRun = @ptrCast(@alignCast(context));
 
-        return once.child.rawResize(memory, alignment, new_len, ret_addr);
+        return faults.child.rawResize(memory, alignment, new_len, ret_addr);
     }
 
     fn remap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
-        const once: *FailingOnce = @ptrCast(@alignCast(context));
+        const faults: *FailingRun = @ptrCast(@alignCast(context));
 
-        return once.child.rawRemap(memory, alignment, new_len, ret_addr);
+        return faults.child.rawRemap(memory, alignment, new_len, ret_addr);
     }
 
     fn free(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
-        const once: *FailingOnce = @ptrCast(@alignCast(context));
+        const faults: *FailingRun = @ptrCast(@alignCast(context));
 
-        once.child.rawFree(memory, alignment, ret_addr);
+        faults.child.rawFree(memory, alignment, ret_addr);
     }
 };
 
-test "an answer that meets a failed allocation is taken whole or stops the runtime layer" {
+/// The text of the first part of the node that `added` tells of.
+fn firstText(added: Value) ![]const u8 {
+    const parts = (try get(added, &.{ "node", "parts" })).array.items;
+
+    return (try get(parts[0], &.{ "content", "text" })).string;
+}
+
+/// How the answers of a sweep ended.
+const Tally = struct {
+    /// Taken whole although an allocation failed.
+    survived: usize = 0,
+    /// Ended as an internal failure.
+    abandoned: usize = 0,
+};
+
+/// Streams one answer again and again, with `run` failed allocations placed
+/// one allocation later each time, until the answer goes through without
+/// meeting them.
+fn sweepAnswer(run: usize) !Tally {
+    const whole = "Good morning.";
+
     const script = [_]transport.Answer{&.{
         delta(0, false, "Good "),
         delta(0, false, "morning."),
         .{ .chunk = "{\"finished\":{}}\n" },
     }};
 
-    var survived: usize = 0;
+    var tally: Tally = .{};
     var countdown: usize = 0;
 
-    // The failure is placed one allocation later each time, until the
-    // answer goes through without meeting it.
     while (true) : (countdown += 1) {
-        var once: FailingOnce = .{ .child = testing.allocator };
+        var faults: FailingRun = .{ .child = testing.allocator, .run = run };
 
-        var bench: Bench = .init(once.allocator(), &script);
+        var bench: Bench = .init(faults.allocator(), &script);
         defer bench.deinit();
 
         const arena = bench.arena.allocator();
@@ -629,30 +656,116 @@ test "an answer that meets a failed allocation is taken whole or stops the runti
             .as = scene.bo,
         }));
 
-        once.countdown = countdown;
+        faults.countdown = countdown;
 
+        // Only the storage that does not take a change stops the runtime layer.
         bench.runtime.pump() catch |err| {
             try testing.expectEqual(error.OutOfMemory, err);
-            try testing.expect(once.failed);
+            try testing.expect(faults.failed);
 
             continue;
         };
 
+        const followed = try operator.lines();
+        const added = try events(arena, followed, "node.added");
+        const failed = try events(arena, followed, "generation.failed");
+
+        try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
+        try testing.expectEqual(@as(usize, 0), bench.runtime.kernel.generations.count());
+
+        if (failed.len == 1) {
+            // The generation was given up, and what it had received stays.
+            try testing.expect(faults.failed);
+            try testing.expectEqualStrings("internal", (try get(failed[0], &.{"category"})).string);
+            try testing.expectEqual(@as(usize, 0), (try events(arena, followed, "generation.finished")).len);
+
+            if (added.len == 1) {
+                try testing.expect((try get(added[0], &.{ "node", "incomplete" })).bool);
+                try testing.expectStringStartsWith(whole, try firstText(added[0]));
+            }
+
+            tally.abandoned += 1;
+
+            continue;
+        }
+
         // No delta was lost and none was taken twice.
-        const added = try events(arena, try operator.lines(), "node.added");
-
         try testing.expectEqual(@as(usize, 1), added.len);
+        try testing.expectEqualStrings(whole, try firstText(added[0]));
+        try testing.expectEqual(@as(usize, 1), (try events(arena, followed, "generation.finished")).len);
 
-        try testing.expectEqualStrings(
-            "Good morning.",
-            (try get(added[0], &.{ "node", "parts" })).array.items[0].object.get("content").?.object.get("text").?.string,
-        );
+        if (!faults.failed) return tally;
 
-        if (!once.failed) break;
+        tally.survived += 1;
+    }
+}
 
-        survived += 1;
+test "an answer that meets a failed allocation is taken whole or ends as an internal failure" {
+    // One failure falls in a step of the kernel, which is tried again.
+    try testing.expect((try sweepAnswer(1)).survived != 0);
+
+    // Two in a row defeat the second try, and the generation is given up.
+    try testing.expect((try sweepAnswer(2)).abandoned != 0);
+}
+
+test "a generation whose call cannot begin ends as an internal failure" {
+    const script = [_]transport.Answer{&.{.hold}};
+
+    var stillborn: usize = 0;
+    var countdown: usize = 0;
+
+    // The failure is placed one allocation later each time, until the
+    // command goes through without meeting it.
+    while (true) : (countdown += 1) {
+        var faults: FailingRun = .{ .child = testing.allocator };
+
+        var bench: Bench = .init(faults.allocator(), &script);
+        defer bench.deinit();
+
+        const arena = bench.arena.allocator();
+
+        var operator: Client = try .open(&bench, .operator);
+
+        const scene = try Scene.set(&operator);
+
+        faults.countdown = countdown;
+
+        const followed = try operator.call("generation.start", .{
+            .chat = scene.chat,
+            .expect = scene.root,
+            .as = scene.bo,
+        });
+
+        faults.countdown = null;
+
+        // The failure fell before or in the step: the command is refused.
+        if ((try response(followed)).object.get("error") != null) {
+            try testing.expectEqualStrings("failed", try code(followed));
+            try testing.expectEqual(@as(usize, 0), bench.runtime.kernel.generations.count());
+
+            continue;
+        }
+
+        const failed = try events(arena, followed, "generation.failed");
+
+        if (failed.len == 1) {
+            // The generation began in the kernel, and its call did not.
+            try testing.expectEqualStrings("internal", (try get(failed[0], &.{"category"})).string);
+            try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
+            try testing.expectEqual(@as(usize, 0), bench.runtime.kernel.generations.count());
+
+            // The chat is free again.
+            _ = try result(try operator.call("chat.move", .{ .chat = scene.chat, .expect = scene.root, .to = scene.root }));
+
+            stillborn += 1;
+
+            continue;
+        }
+
+        try testing.expectEqual(@as(usize, 1), bench.runtime.calls.count());
+
+        if (!faults.failed) break;
     }
 
-    // Some failures fall in a step of the kernel, which is tried again.
-    try testing.expect(survived != 0);
+    try testing.expect(stillborn != 0);
 }

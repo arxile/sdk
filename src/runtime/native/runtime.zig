@@ -49,10 +49,9 @@ pub const Ports = struct {
 };
 
 /// A failure that leaves a step half carried out: the storage did not take
-/// its changes, or memory ran out past the point where the kernel could
-/// still refuse. The state of the kernel is whole, but the storage, the
-/// clients, or the transport no longer agree with it, so the host stops
-/// the runtime layer.
+/// its changes, or memory ran out where not even the end of a generation
+/// could be told. The state of the kernel is whole, but the storage or the
+/// clients no longer agree with it, so the host stops the runtime layer.
 pub const Error = Memory.Error;
 
 /// What the step arena keeps between steps, so that one large command does
@@ -269,7 +268,20 @@ pub const Runtime = struct {
             }
         }
 
-        for (output.effects) |request| try runtime.execute(request);
+        // A step starts one generation at most. One whose call cannot
+        // begin ends after the loop, because its end is a step of its own,
+        // and a step takes back the memory `output` lies in.
+        var stillborn: ?GenerationId = null;
+
+        for (output.effects) |request| {
+            runtime.execute(request) catch {
+                std.debug.assert(stillborn == null);
+
+                stillborn = request.generate.generation;
+            };
+        }
+
+        if (stillborn) |generation| try runtime.abandon(generation);
     }
 
     fn execute(runtime: *Runtime, request: effects.Request) Allocator.Error!void {
@@ -316,7 +328,7 @@ pub const Runtime = struct {
         const pending = runtime.calls.getPtr(generation).?.pending.items;
 
         const decoded = runtime.format.decode(runtime.scratch.allocator(), pending, bytes) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
+            error.OutOfMemory => return runtime.abandon(generation),
             error.Malformed => return runtime.fail(generation, .invalid_response),
         };
 
@@ -337,7 +349,7 @@ pub const Runtime = struct {
         // A step may have moved the calls, so the call is found again.
         const call = runtime.calls.getPtr(generation).?;
 
-        try call.pending.ensureTotalCapacity(runtime.gpa, decoded.pending.len);
+        call.pending.ensureTotalCapacity(runtime.gpa, decoded.pending.len) catch return runtime.abandon(generation);
 
         call.pending.clearRetainingCapacity();
         call.pending.appendSliceAssumeCapacity(decoded.pending);
@@ -356,11 +368,24 @@ pub const Runtime = struct {
         const output = runtime.step(what) catch retried: {
             // The failed step left the state as it was. The arena gives
             // back all it held, and the step is tried once more before the
-            // failure leaves the runtime layer.
+            // generation is given up.
             _ = runtime.step_arena.reset(.free_all);
 
-            break :retried try runtime.step(what);
+            break :retried runtime.step(what) catch return runtime.abandon(generation);
         };
+
+        try runtime.settle(null, output);
+    }
+
+    /// Ends a generation that the runtime layer cannot carry on for want
+    /// of memory. The text received so far stays, as after any failure.
+    /// When even this step fails, the failure leaves the runtime layer.
+    fn abandon(runtime: *Runtime, generation: GenerationId) Error!void {
+        runtime.drop(generation);
+
+        _ = runtime.step_arena.reset(.free_all);
+
+        const output = try runtime.step(.{ .effect = .{ .generation = generation, .item = .{ .failed = .internal } } });
 
         try runtime.settle(null, output);
     }
