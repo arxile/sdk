@@ -52,6 +52,7 @@ pub const Item = union(enum) {
         part: u32,
         /// A hidden part is seen by the speaker alone.
         hidden: bool,
+        /// Never empty, and whole characters of UTF-8.
         text: []const u8,
     };
 };

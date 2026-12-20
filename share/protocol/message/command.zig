@@ -27,11 +27,11 @@ pub const Command = union(Name) {
     @"generation.start": GenerationStart,
     @"generation.cancel": GenerationCancel,
 
-    /// Opens a connection: settles the version of the protocol and the role.
+    /// Opens a connection: settles the version of the protocol. A client
+    /// does not choose its role; the reply tells the one it was given.
     pub const Hello = struct {
         /// The versions of the protocol the client speaks.
         versions: []const u32,
-        role: model.Role,
     };
 
     pub const TreeCreate = struct {

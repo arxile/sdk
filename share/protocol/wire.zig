@@ -160,6 +160,7 @@ fn numericCode(code: failure.Code) i32 {
         .not_found => -32002,
         .conflict => -32003,
         .busy => -32004,
+        .full => -32005,
     };
 }
 

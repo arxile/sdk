@@ -20,7 +20,9 @@ pub const Name = enum {
 
 pub const Event = struct {
     tree: id.TreeId,
-    /// Counts the events of the tree from one. A client that sees a gap
+    /// Counts the events that change the tree, from one. An event that
+    /// only tells the course of a generation carries the number of the
+    /// last change before it. A client that sees a gap between two changes
     /// reads the state again.
     seq: u64,
     body: Body,
@@ -33,7 +35,7 @@ pub const Body = union(Name) {
     @"node.added": NodeAdded,
     @"generation.started": GenerationStarted,
     @"generation.delta": GenerationDelta,
-    @"generation.finished": GenerationFinished,
+    @"generation.finished": GenerationStopped,
     @"generation.canceled": GenerationStopped,
     @"generation.failed": GenerationFailed,
 
@@ -64,21 +66,16 @@ pub const Body = union(Name) {
 
     pub const GenerationDelta = struct {
         generation: id.GenerationId,
-        /// The index of the part in the node being generated.
+        /// The index of the part in the node as the receiver will see it.
         part: u32,
         visibility: model.Visibility,
-        /// The text added to the part.
+        /// The text added to the part; never empty.
         text: []const u8,
-    };
-
-    pub const GenerationFinished = struct {
-        generation: id.GenerationId,
-        node: id.NodeId,
     };
 
     pub const GenerationStopped = struct {
         generation: id.GenerationId,
-        /// The node that keeps the text received so far; null when none arrived.
+        /// The node that holds the text received; null when none arrived.
         node: ?id.NodeId,
     };
 

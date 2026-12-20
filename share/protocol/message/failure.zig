@@ -19,6 +19,8 @@ pub const Code = enum {
     conflict,
     /// The chat is generating.
     busy,
+    /// The tree holds as much as it may.
+    full,
 };
 
 pub const Failure = struct {
