@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! A tree in memory: its participants, its nodes, and its chats. A node
+//! does not change once it is added. The arena of the tree owns everything
+//! in it and frees it at once.
+
+const std = @import("std");
+const protocol = @import("protocol");
+
+const Allocator = std.mem.Allocator;
+const model = protocol.model;
+const ChatId = protocol.id.ChatId;
+const GenerationId = protocol.id.GenerationId;
+const NodeId = protocol.id.NodeId;
+const ParticipantId = protocol.id.ParticipantId;
+const TreeId = protocol.id.TreeId;
+
+pub const Tree = struct {
+    arena: std.heap.ArenaAllocator,
+    id: TreeId,
+    root: NodeId,
+    /// The number of the last event that changed the tree.
+    seq: u64 = 0,
+    /// The bytes of text in the nodes.
+    size: usize = 0,
+    participants: std.ArrayList(model.Participant) = .empty,
+    nodes: std.AutoArrayHashMapUnmanaged(NodeId, model.Node) = .empty,
+    chats: std.ArrayList(Chat) = .empty,
+
+    pub const Chat = struct {
+        chat: model.Chat,
+        state: State = .idle,
+
+        pub const State = union(enum) {
+            idle,
+            /// A generation holds the chat, which refuses every change
+            /// until the generation ends.
+            generating: GenerationId,
+        };
+    };
+
+    /// The arena keeps a pointer to itself in its allocator, so the tree
+    /// lives on the heap and never moves.
+    pub fn create(gpa: Allocator, id: TreeId, root: NodeId) Allocator.Error!*Tree {
+        const tree = try gpa.create(Tree);
+
+        tree.* = .{ .arena = .init(gpa), .id = id, .root = root };
+
+        return tree;
+    }
+
+    pub fn destroy(tree: *Tree, gpa: Allocator) void {
+        tree.arena.deinit();
+        gpa.destroy(tree);
+    }
+
+    pub fn participant(tree: *const Tree, id: ParticipantId) ?model.Participant {
+        for (tree.participants.items) |candidate| {
+            if (candidate.id.eql(id)) return candidate;
+        }
+
+        return null;
+    }
+
+    /// `id` comes from the tree itself: a head or the parent of a node.
+    pub fn node(tree: *const Tree, id: NodeId) model.Node {
+        return tree.nodes.get(id).?;
+    }
+
+    pub fn chat(tree: *Tree, id: ChatId) ?*Chat {
+        for (tree.chats.items) |*candidate| {
+            if (candidate.chat.id.eql(id)) return candidate;
+        }
+
+        return null;
+    }
+
+    /// An operator sees every tree; a participant sees the tree it is in.
+    pub fn admits(tree: *const Tree, role: model.Role) bool {
+        return switch (role) {
+            .operator => true,
+            .participant => |id| tree.participant(id) != null,
+        };
+    }
+};
+
+pub fn sees(role: model.Role, visibility: model.Visibility) bool {
+    const viewer = switch (role) {
+        .operator => return true,
+        .participant => |id| id,
+    };
+
+    return switch (visibility) {
+        .all => true,
+        .only => |allowed| for (allowed) |id| {
+            if (id.eql(viewer)) break true;
+        } else false,
+    };
+}
+
+/// The node as `role` sees it. The result shares memory with `node`. A
+/// node keeps its place in the tree even when the receiver sees none of
+/// its parts, because the path runs through it.
+pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.Error!model.Node {
+    if (role == .operator) return node;
+
+    var visible: std.ArrayList(model.Part) = .empty;
+
+    for (node.parts) |part| {
+        if (sees(role, part.visibility)) try visible.append(arena, part);
+    }
+
+    var projected = node;
+
+    projected.parts = visible.items;
+
+    return projected;
+}
+
+const testing = std.testing;
+
+test "a participant sees the open parts and the parts that name it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const author: ParticipantId = .{ .bytes = @splat(1) };
+    const other: ParticipantId = .{ .bytes = @splat(2) };
+
+    const node: model.Node = .{
+        .id = .{ .bytes = @splat(9) },
+        .parent = null,
+        .author = author,
+        .parts = &.{
+            .{ .visibility = .{ .only = &.{author} }, .content = .{ .text = "a thought" } },
+            .{ .visibility = .all, .content = .{ .text = "Hello." } },
+        },
+        .created = 0,
+        .origin = .plain,
+        .incomplete = false,
+    };
+
+    const for_operator = try project(arena.allocator(), node, .operator);
+    const for_author = try project(arena.allocator(), node, .{ .participant = author });
+    const for_other = try project(arena.allocator(), node, .{ .participant = other });
+
+    try testing.expectEqual(@as(usize, 2), for_operator.parts.len);
+    try testing.expectEqual(@as(usize, 2), for_author.parts.len);
+    try testing.expectEqual(@as(usize, 1), for_other.parts.len);
+    try testing.expectEqualStrings("Hello.", for_other.parts[0].content.text);
+}

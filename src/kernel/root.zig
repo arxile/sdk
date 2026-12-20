@@ -3,3 +3,26 @@
 //! The kernel: a deterministic automaton that takes commands and the results
 //! of effects and yields results, events, and requests for effects. It
 //! performs no input or output.
+
+const std = @import("std");
+
+const kernel = @import("kernel.zig");
+
+pub const Answer = kernel.Answer;
+pub const ConnectionId = kernel.ConnectionId;
+pub const Delivery = kernel.Delivery;
+pub const Input = kernel.Input;
+pub const Kernel = kernel.Kernel;
+pub const Limits = kernel.Limits;
+pub const Output = kernel.Output;
+
+pub const entropy_len = @import("ids.zig").entropy_len;
+
+test {
+    std.testing.refAllDecls(@This());
+
+    _ = @import("ids.zig");
+    _ = @import("state/tree.zig");
+    _ = @import("test/scenes.zig");
+    _ = @import("test/allocation.zig");
+}

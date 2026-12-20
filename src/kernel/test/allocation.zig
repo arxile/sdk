@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! A step that fails leaves the state as it was. The test places a failure
+//! at every allocation of every step in turn, first among the allocations
+//! of the step and then among those of the state.
+
+const std = @import("std");
+const protocol = @import("protocol");
+const effects = @import("effects");
+
+const kernel_zig = @import("../kernel.zig");
+
+const testing = std.testing;
+const Command = protocol.command.Command;
+const ConnectionId = kernel_zig.ConnectionId;
+const GenerationId = protocol.id.GenerationId;
+const Input = kernel_zig.Input;
+const NodeId = protocol.id.NodeId;
+const Output = kernel_zig.Output;
+
+const never = std.math.maxInt(usize);
+
+const operator: ConnectionId = @fromBackingInt(@intCast(1));
+const ann_side: ConnectionId = @fromBackingInt(@intCast(2));
+
+/// Which allocator the failures are placed in.
+const Sweep = enum { step, state };
+
+const Rig = struct {
+    /// The kernel allocates its state from this one.
+    state: testing.FailingAllocator,
+    kernel: kernel_zig.Kernel,
+    arena: std.heap.ArenaAllocator,
+    sweep: Sweep,
+    now: i64 = 1_700_000_000_000,
+    tick: u8 = 0,
+    head: NodeId = undefined,
+
+    /// The kernel keeps a pointer to `state`, so the rig is set up where
+    /// it stands.
+    fn setUp(rig: *Rig, sweep: Sweep) void {
+        rig.* = .{
+            .state = .init(testing.allocator, .{}),
+            .kernel = undefined,
+            .arena = .init(testing.allocator),
+            .sweep = sweep,
+        };
+
+        rig.kernel = .init(rig.state.allocator(), .{});
+    }
+
+    fn tearDown(rig: *Rig) void {
+        rig.kernel.deinit();
+        rig.arena.deinit();
+    }
+
+    /// Feeds one input again and again, with the failure one allocation
+    /// later each time, until the input goes through.
+    fn settle(rig: *Rig, what: Input.What) !Output {
+        rig.now += 1;
+        rig.tick +%= 1;
+
+        var index: usize = 0;
+
+        while (true) : (index += 1) {
+            _ = rig.arena.reset(.retain_capacity);
+
+            var for_step: testing.FailingAllocator = .init(rig.arena.allocator(), .{
+                .fail_index = if (rig.sweep == .step) index else never,
+            });
+
+            rig.state.alloc_index = 0;
+            rig.state.has_induced_failure = false;
+            rig.state.fail_index = if (rig.sweep == .state) index else never;
+
+            const before = rig.kernel.fingerprint();
+
+            const output = rig.kernel.step(for_step.allocator(), .{
+                .now = rig.now,
+                .entropy = @splat(rig.tick),
+                .what = what,
+            }) catch |err| {
+                try testing.expectEqual(error.OutOfMemory, err);
+                try testing.expectEqual(before, rig.kernel.fingerprint());
+
+                continue;
+            };
+
+            // A step that went through met no failure, so none was swallowed.
+            try testing.expect(!for_step.has_induced_failure);
+            try testing.expect(!rig.state.has_induced_failure);
+
+            rig.state.fail_index = never;
+
+            for (output.records) |record| {
+                if (record.body == .@"chat.moved") rig.head = record.body.@"chat.moved".head;
+            }
+
+            return output;
+        }
+    }
+
+    fn command(rig: *Rig, connection: ConnectionId, sent: Command) !protocol.command.Reply {
+        const output = try rig.settle(.{ .command = .{ .connection = connection, .command = sent } });
+
+        return output.answer.?.reply;
+    }
+
+    fn report(rig: *Rig, generation: GenerationId, item: effects.Item) !void {
+        _ = try rig.settle(.{ .effect = .{ .generation = generation, .item = item } });
+    }
+};
+
+fn scenario(sweep: Sweep) !void {
+    var rig: Rig = undefined;
+
+    rig.setUp(sweep);
+    defer rig.tearDown();
+
+    _ = try rig.settle(.{ .opened = .{ .connection = operator, .role = .operator } });
+    _ = try rig.command(operator, .{ .hello = .{ .versions = &.{protocol.version} } });
+
+    const created = (try rig.command(operator, .{ .@"tree.create" = .{
+        .participants = &.{
+            .{ .kind = .human, .name = "Ann" },
+            .{ .kind = .character, .name = "Bo" },
+        },
+        .chat = "main",
+    } })).@"tree.create";
+
+    const chat = created.chat;
+    const ann = created.participants[0];
+    const bo = created.participants[1];
+
+    rig.head = created.root;
+
+    _ = try rig.settle(.{ .opened = .{ .connection = ann_side, .role = .{ .participant = ann } } });
+    _ = try rig.command(ann_side, .{ .hello = .{ .versions = &.{protocol.version} } });
+
+    _ = try rig.command(ann_side, .{ .@"node.append" = .{
+        .chat = chat,
+        .expect = rig.head,
+        .author = ann,
+        .parts = &.{.{ .visibility = .all, .content = .{ .text = "Hello." } }},
+    } });
+
+    _ = try rig.command(operator, .{ .@"chat.read" = .{ .chat = chat, .limit = 10 } });
+    _ = try rig.command(operator, .{ .@"tree.read" = .{ .tree = created.tree } });
+
+    const finished = (try rig.command(operator, .{ .@"generation.start" = .{
+        .chat = chat,
+        .expect = rig.head,
+        .as = bo,
+    } })).@"generation.start".generation;
+
+    try rig.report(finished, .{ .delta = .{ .part = 0, .hidden = true, .text = "She is early." } });
+    try rig.report(finished, .{ .delta = .{ .part = 1, .hidden = false, .text = "Good " } });
+    try rig.report(finished, .{ .delta = .{ .part = 1, .hidden = false, .text = "morning." } });
+    try rig.report(finished, .finished);
+
+    const canceled = (try rig.command(operator, .{ .@"generation.start" = .{
+        .chat = chat,
+        .expect = rig.head,
+        .as = bo,
+    } })).@"generation.start".generation;
+
+    try rig.report(canceled, .{ .delta = .{ .part = 0, .hidden = false, .text = "And " } });
+
+    _ = try rig.command(operator, .{ .@"generation.cancel" = .{ .generation = canceled } });
+
+    const failed = (try rig.command(operator, .{ .@"generation.start" = .{
+        .chat = chat,
+        .expect = rig.head,
+        .as = bo,
+    } })).@"generation.start".generation;
+
+    try rig.report(failed, .{ .delta = .{ .part = 0, .hidden = false, .text = "So " } });
+    try rig.report(failed, .{ .failed = .unavailable });
+
+    _ = try rig.command(operator, .{ .@"chat.move" = .{ .chat = chat, .expect = rig.head, .to = created.root } });
+    _ = try rig.settle(.{ .closed = ann_side });
+}
+
+test "a failure among the allocations of a step leaves the state as it was" {
+    try scenario(.step);
+}
+
+test "a failure among the allocations of the state leaves it as it was" {
+    try scenario(.state);
+}
