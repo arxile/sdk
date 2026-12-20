@@ -21,6 +21,8 @@ pub const Code = enum {
     busy,
     /// The tree holds as much as it may.
     full,
+    /// The core failed on its own account, and the state is as it was.
+    failed,
 };
 
 pub const Failure = struct {

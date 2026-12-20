@@ -1,0 +1,8 @@
+[
+  [
+    {"send": {"delta": {"part": 0, "hidden": true, "text": "She is early."}}},
+    {"send": {"delta": {"part": 1, "hidden": false, "text": "Good "}}},
+    {"send": {"delta": {"part": 1, "hidden": false, "text": "morning."}}},
+    {"send": {"finished": {}}}
+  ]
+]

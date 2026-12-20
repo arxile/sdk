@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! The native runtime layer. It feeds the kernel what the clients send and
+//! what the transport brings, and carries out what each step yields: the
+//! storage takes the changes first, the clients hear of them after, and
+//! the effects run last.
+//!
+//! It runs on one thread and never waits: a host calls it whenever a client
+//! sent a message, and calls `pump` to carry the calls forward.
+
+const std = @import("std");
+const protocol = @import("protocol");
+const effects = @import("effects");
+const extensions = @import("extensions");
+const kernel_zig = @import("kernel");
+
+const transport_zig = @import("port/transport.zig");
+const Clock = @import("port/clock.zig").Clock;
+const Entropy = @import("port/entropy.zig").Entropy;
+const Memory = @import("port/storage.zig").Memory;
+
+const Allocator = std.mem.Allocator;
+const Category = protocol.event.Body.GenerationFailed.Category;
+const ConnectionId = kernel_zig.ConnectionId;
+const Failure = protocol.failure.Failure;
+const GenerationId = protocol.id.GenerationId;
+const Input = kernel_zig.Input;
+const Output = kernel_zig.Output;
+const Role = protocol.model.Role;
+const Writer = std.Io.Writer;
+const wire = protocol.wire;
+
+/// The bounds of what the runtime layer takes from outside, beside those
+/// of the kernel. The host sets them for the memory it has.
+pub const Options = struct {
+    limits: kernel_zig.Limits = .{},
+    /// The bytes of one message of a client.
+    line_len: usize = 4 << 20,
+    /// The bytes of an answer that do not yet form an item.
+    pending_len: usize = 1 << 20,
+};
+
+/// What the runtime layer reaches the outside through. It owns them.
+pub const Ports = struct {
+    clock: Clock,
+    entropy: Entropy,
+    storage: Memory,
+    transport: transport_zig.Scripted,
+};
+
+/// A failure that leaves a step half carried out: the storage did not take
+/// its changes, or memory ran out past the point where the kernel could
+/// still refuse. The state of the kernel is whole, but the storage, the
+/// clients, or the transport no longer agree with it, so the host stops
+/// the runtime layer.
+pub const Error = Memory.Error;
+
+/// What the step arena keeps between steps, so that one large command does
+/// not hold its memory for good.
+const retained_len = 1 << 20;
+
+const Sink = struct {
+    writer: *Writer,
+    /// Set when a write failed. The client is gone, and the connection
+    /// closes before the call of the host in hand returns.
+    broken: bool = false,
+
+    fn send(sink: *Sink, message: Message) void {
+        if (sink.broken) return;
+
+        message.write(sink.writer) catch {
+            sink.broken = true;
+        };
+    }
+};
+
+/// One line to a client.
+const Message = union(enum) {
+    event: protocol.event.Event,
+    reply: struct { id: wire.RequestId, accepted: protocol.command.Reply },
+    /// The id is null when the request was too malformed to have one.
+    failure: struct { id: ?wire.RequestId, refused: Failure },
+
+    fn write(message: Message, writer: *Writer) Writer.Error!void {
+        switch (message) {
+            .event => |event| try wire.encodeEvent(writer, event),
+            .reply => |reply| try wire.encodeReply(writer, reply.id, reply.accepted),
+            .failure => |failure| try wire.encodeFailure(writer, failure.id, failure.refused),
+        }
+
+        try writer.writeByte('\n');
+    }
+};
+
+/// A call to a provider that is in progress.
+const Call = struct {
+    /// The end of the answer that does not yet form an item.
+    pending: std.ArrayList(u8) = .empty,
+};
+
+/// The command a step answers.
+const Asked = struct {
+    connection: ConnectionId,
+    id: wire.RequestId,
+};
+
+pub const Runtime = struct {
+    gpa: Allocator,
+    options: Options,
+    ports: Ports,
+    format: effects.format.Format = extensions.scripted.format,
+    kernel: kernel_zig.Kernel,
+    /// Holds what one step of the kernel yields, until the next step.
+    step_arena: std.heap.ArenaAllocator,
+    /// Holds what one message or one chunk of an answer decodes into.
+    scratch: std.heap.ArenaAllocator,
+    sinks: std.array_hash_map.Auto(ConnectionId, Sink) = .empty,
+    calls: std.array_hash_map.Auto(GenerationId, Call) = .empty,
+    /// The number the last connection took.
+    last_connection: u32 = 0,
+
+    pub fn init(gpa: Allocator, options: Options, ports: Ports) Runtime {
+        return .{
+            .gpa = gpa,
+            .options = options,
+            .ports = ports,
+            .kernel = .init(gpa, options.limits),
+            .step_arena = .init(gpa),
+            .scratch = .init(gpa),
+        };
+    }
+
+    pub fn deinit(runtime: *Runtime) void {
+        for (runtime.calls.values()) |*call| call.pending.deinit(runtime.gpa);
+
+        runtime.calls.deinit(runtime.gpa);
+        runtime.sinks.deinit(runtime.gpa);
+        runtime.scratch.deinit();
+        runtime.step_arena.deinit();
+        runtime.kernel.deinit();
+        runtime.ports.transport.deinit();
+        runtime.ports.storage.deinit();
+    }
+
+    /// Opens a connection in the role the host established for it. The
+    /// lines for the client go to `sink`, which outlives the connection.
+    pub fn open(runtime: *Runtime, role: Role, sink: *Writer) Error!ConnectionId {
+        try runtime.sinks.ensureUnusedCapacity(runtime.gpa, 1);
+
+        const connection = runtime.freshConnection();
+        const output = try runtime.step(.{ .opened = .{ .connection = connection, .role = role } });
+
+        runtime.sinks.putAssumeCapacityNoClobber(connection, .{ .writer = sink });
+
+        try runtime.settle(null, output);
+        try runtime.finish();
+
+        return connection;
+    }
+
+    /// Closes a connection. One that is closed already is passed over.
+    pub fn close(runtime: *Runtime, connection: ConnectionId) Error!void {
+        if (!runtime.sinks.orderedRemove(connection)) return;
+
+        const output = try runtime.step(.{ .closed = connection });
+
+        try runtime.settle(null, output);
+        try runtime.finish();
+    }
+
+    pub fn connected(runtime: *const Runtime, connection: ConnectionId) bool {
+        return runtime.sinks.contains(connection);
+    }
+
+    /// Takes one message of a client: a line without its end.
+    pub fn receive(runtime: *Runtime, connection: ConnectionId, line: []const u8) Error!void {
+        if (line.len > runtime.options.line_len) return runtime.refuseOverlong(connection);
+
+        _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
+
+        var diagnostics: wire.Diagnostics = .{};
+
+        const request = wire.decode(runtime.scratch.allocator(), line, &diagnostics) catch |err| {
+            const refused: Failure = switch (err) {
+                error.OutOfMemory => .{ .code = .failed },
+                else => |malformed| wire.refusal(malformed),
+            };
+
+            return runtime.refuse(connection, diagnostics.id, refused);
+        };
+
+        // A step that fails leaves the state as it was, so the command is
+        // refused and nothing else follows from it.
+        const output = runtime.step(.{ .command = .{ .connection = connection, .command = request.command } }) catch
+            return runtime.refuse(connection, request.id, .{ .code = .failed });
+
+        try runtime.settle(.{ .connection = connection, .id = request.id }, output);
+        try runtime.finish();
+    }
+
+    /// Refuses a message that was too long to be read as a line.
+    pub fn refuseOverlong(runtime: *Runtime, connection: ConnectionId) Error!void {
+        return runtime.refuse(connection, null, .{ .code = .invalid_request });
+    }
+
+    /// Carries the calls in progress forward until each one waits or has
+    /// ended.
+    pub fn pump(runtime: *Runtime) Error!void {
+        const transport = &runtime.ports.transport;
+
+        transport.release();
+
+        while (transport.next()) |event| try runtime.take(event);
+
+        try runtime.finish();
+    }
+
+    fn refuse(runtime: *Runtime, connection: ConnectionId, id: ?wire.RequestId, refused: Failure) Error!void {
+        if (runtime.sinks.getPtr(connection)) |sink| sink.send(.{ .failure = .{ .id = id, .refused = refused } });
+
+        try runtime.finish();
+    }
+
+    fn freshConnection(runtime: *Runtime) ConnectionId {
+        while (true) {
+            runtime.last_connection +%= 1;
+
+            const connection: ConnectionId = @fromBackingInt(runtime.last_connection);
+
+            if (!runtime.sinks.contains(connection)) return connection;
+        }
+    }
+
+    /// One step of the kernel, with the time and the entropy of the ports.
+    /// What it yields holds until the next step.
+    fn step(runtime: *Runtime, what: Input.What) Allocator.Error!Output {
+        _ = runtime.step_arena.reset(.{ .retain_with_limit = retained_len });
+
+        var entropy: [kernel_zig.entropy_len]u8 = undefined;
+
+        runtime.ports.entropy.fill(&entropy);
+
+        return runtime.kernel.step(runtime.step_arena.allocator(), .{
+            .now = runtime.ports.clock.now(),
+            .entropy = entropy,
+            .what = what,
+        });
+    }
+
+    /// Carries out what a step yielded.
+    fn settle(runtime: *Runtime, asked: ?Asked, output: Output) Error!void {
+        // The storage takes the changes before anyone hears of them.
+        try runtime.ports.storage.append(runtime.step_arena.allocator(), output.records);
+
+        for (output.deliveries) |delivery| {
+            if (runtime.sinks.getPtr(delivery.connection)) |sink| sink.send(.{ .event = delivery.event });
+        }
+
+        // The answer comes after the events of its command, so that a
+        // client that has it has seen everything the command changed.
+        if (output.answer) |answer| {
+            const command = asked.?;
+
+            if (runtime.sinks.getPtr(command.connection)) |sink| {
+                sink.send(switch (answer) {
+                    .reply => |accepted| .{ .reply = .{ .id = command.id, .accepted = accepted } },
+                    .refused => |refused| .{ .failure = .{ .id = command.id, .refused = refused } },
+                });
+            }
+        }
+
+        for (output.effects) |request| try runtime.execute(request);
+    }
+
+    fn execute(runtime: *Runtime, request: effects.Request) Allocator.Error!void {
+        switch (request) {
+            .generate => |generate| {
+                const body = try runtime.format.encode(runtime.step_arena.allocator(), generate);
+
+                try runtime.calls.ensureUnusedCapacity(runtime.gpa, 1);
+                try runtime.ports.transport.start(generate.generation, body);
+
+                runtime.calls.putAssumeCapacityNoClobber(generate.generation, .{});
+            },
+            .cancel => |cancel| runtime.drop(cancel.generation),
+        }
+    }
+
+    /// Ends a call on this side. One that has ended is passed over.
+    fn drop(runtime: *Runtime, generation: GenerationId) void {
+        runtime.ports.transport.cancel(generation);
+
+        var entry = runtime.calls.fetchOrderedRemove(generation) orelse return;
+
+        entry.value.pending.deinit(runtime.gpa);
+    }
+
+    /// Takes what the transport brought for one call.
+    fn take(runtime: *Runtime, event: transport_zig.Event) Error!void {
+        const generation = event.generation;
+
+        // The call was dropped while its event was on the way.
+        if (!runtime.calls.contains(generation)) return;
+
+        switch (event.what) {
+            .chunk => |bytes| try runtime.decode(generation, bytes),
+            // An answer says how it ended; one that only stops was cut.
+            .ended => try runtime.fail(generation, .invalid_response),
+            .failed => |category| try runtime.fail(generation, category),
+        }
+    }
+
+    fn decode(runtime: *Runtime, generation: GenerationId, bytes: []const u8) Error!void {
+        _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
+
+        const pending = runtime.calls.getPtr(generation).?.pending.items;
+
+        const decoded = runtime.format.decode(runtime.scratch.allocator(), pending, bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Malformed => return runtime.fail(generation, .invalid_response),
+        };
+
+        // The items go first, so that the text before a fault is kept
+        // whatever the fault is.
+        for (decoded.items) |item| {
+            if (item != .delta) runtime.drop(generation);
+
+            try runtime.report(generation, item);
+
+            // The item ended the generation, or the kernel ended it on an
+            // item it could not take. What follows in the chunk is late.
+            if (!runtime.calls.contains(generation)) return;
+        }
+
+        if (decoded.pending.len > runtime.options.pending_len) return runtime.fail(generation, .invalid_response);
+
+        // A step may have moved the calls, so the call is found again.
+        const call = runtime.calls.getPtr(generation).?;
+
+        try call.pending.ensureTotalCapacity(runtime.gpa, decoded.pending.len);
+
+        call.pending.clearRetainingCapacity();
+        call.pending.appendSliceAssumeCapacity(decoded.pending);
+    }
+
+    fn fail(runtime: *Runtime, generation: GenerationId, category: Category) Error!void {
+        runtime.drop(generation);
+
+        try runtime.report(generation, .{ .failed = category });
+    }
+
+    /// Tells the kernel what a call brought.
+    fn report(runtime: *Runtime, generation: GenerationId, item: effects.Item) Error!void {
+        const what: Input.What = .{ .effect = .{ .generation = generation, .item = item } };
+
+        const output = runtime.step(what) catch retried: {
+            // The failed step left the state as it was. The arena gives
+            // back all it held, and the step is tried once more before the
+            // failure leaves the runtime layer.
+            _ = runtime.step_arena.reset(.free_all);
+
+            break :retried try runtime.step(what);
+        };
+
+        try runtime.settle(null, output);
+    }
+
+    /// Ends an entry of the host: what was written goes out, and the
+    /// connections whose clients are gone close.
+    fn finish(runtime: *Runtime) Error!void {
+        for (runtime.sinks.values()) |*sink| {
+            if (sink.broken) continue;
+
+            sink.writer.flush() catch {
+                sink.broken = true;
+            };
+        }
+
+        var index: usize = 0;
+
+        while (index < runtime.sinks.count()) {
+            if (runtime.sinks.values()[index].broken) {
+                try runtime.close(runtime.sinks.keys()[index]);
+            } else {
+                index += 1;
+            }
+        }
+    }
+};

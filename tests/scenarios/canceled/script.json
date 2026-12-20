@@ -1,0 +1,11 @@
+[
+  [
+    {"send": {"delta": {"part": 0, "hidden": false, "text": "And "}}},
+    {"hold": {}},
+    {"hold": {}},
+    {"send": {"delta": {"part": 0, "hidden": false, "text": "more"}}}
+  ],
+  [
+    {"hold": {}}
+  ]
+]

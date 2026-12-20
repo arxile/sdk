@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! The runtime layer for a native host, and the ports it reaches the
+//! outside through.
+
+const std = @import("std");
+
+const runtime = @import("runtime.zig");
+
+pub const Error = runtime.Error;
+pub const Options = runtime.Options;
+pub const Ports = runtime.Ports;
+pub const Runtime = runtime.Runtime;
+
+pub const serve = @import("serve.zig").serve;
+pub const ServeError = @import("serve.zig").Error;
+pub const line_end_len = @import("serve.zig").line_end_len;
+
+pub const Clock = @import("port/clock.zig").Clock;
+pub const Entropy = @import("port/entropy.zig").Entropy;
+pub const Memory = @import("port/storage.zig").Memory;
+pub const transport = @import("port/transport.zig");
+
+test {
+    std.testing.refAllDecls(@This());
+
+    _ = @import("test.zig");
+}

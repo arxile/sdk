@@ -228,7 +228,7 @@ pub fn encodeFailure(writer: *std.Io.Writer, request_id: ?RequestId, refused: Fa
     try jw.endObject();
 }
 
-/// The specification reserves the first four numbers for these meanings
+/// The specification reserves the first five numbers for these meanings
 /// and the range from -32000 to -32099 for the server's own.
 fn numericCode(code: failure.Code) i32 {
     return switch (code) {
@@ -236,6 +236,7 @@ fn numericCode(code: failure.Code) i32 {
         .invalid_request => -32600,
         .unknown_command => -32601,
         .invalid_params => -32602,
+        .failed => -32603,
         .forbidden => -32001,
         .not_found => -32002,
         .conflict => -32003,
