@@ -8,6 +8,7 @@ const protocol = @import("protocol");
 const effects = @import("effects");
 
 const kernel_zig = @import("../kernel.zig");
+const step_zig = @import("../step.zig");
 
 const testing = std.testing;
 const Body = protocol.event.Body;
@@ -523,6 +524,34 @@ test "a connection opened twice keeps its role" {
     const greeted = try bench.refusal(ann_side, .{ .hello = .{ .versions = &.{protocol.version} } });
 
     try testing.expectEqual(.forbidden, greeted.code);
+}
+
+test "a composed node that is discarded leaves the arena of its tree where it was" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+
+    var work: step_zig.Step = .init(&bench.kernel, bench.arena.allocator(), bench.now, @splat(0));
+
+    const located = try work.locate(.operator, scene.chat);
+
+    const draft: step_zig.Draft = .{
+        .author = scene.ann,
+        .parts = &.{.{ .visibility = .all, .content = .{ .text = "Hello." } }},
+        .incomplete = false,
+    };
+
+    const discarded = try work.compose(located, draft);
+
+    discarded.discard();
+
+    const next = try work.compose(located, draft);
+    defer next.discard();
+
+    // The next copy lies where the discarded one lay, so nothing of it
+    // stayed behind.
+    try testing.expectEqual(discarded.block.ptr, next.block.ptr);
 }
 
 test "a generation that produced no text adds no node" {
