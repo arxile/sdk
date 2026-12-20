@@ -43,14 +43,24 @@ pub const Diagnostics = struct {
     id: ?RequestId = null,
 };
 
+/// How deep the values of a request may nest. The deepest request of the
+/// protocol nests six levels.
+pub const max_depth = 16;
+
 /// Decodes one request. The result lives in `arena` and keeps no pointer
-/// into `line`. Unknown members of the parameters are refused, so that a
-/// misspelled one is an error and not a silent default.
+/// into `line`. A request is taken only in the form the protocol writes:
+/// an unknown member, a member given twice, and a value of another JSON
+/// type than its field are refused, so that no client comes to rely on a
+/// form that a later version could not keep.
 pub fn decode(arena: std.mem.Allocator, line: []const u8, diagnostics: *Diagnostics) DecodeError!Request {
+    try checkDepth(arena, line);
+
     const value = std.json.parseFromSliceLeaky(std.json.Value, arena, line, .{
         .allocate = .alloc_always,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
+        // The text is JSON, and what it says is not a request.
+        error.DuplicateField => return error.InvalidRequest,
         else => return error.ParseError,
     };
 
@@ -81,6 +91,8 @@ pub fn decode(arena: std.mem.Allocator, line: []const u8, diagnostics: *Diagnost
         inline else => |tag| {
             const Params = @FieldType(Command, @tagName(tag));
 
+            if (!canonical(Params, params)) return error.InvalidParams;
+
             const parsed = std.json.parseFromValueLeaky(Params, arena, params, .{}) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return error.InvalidParams,
@@ -88,6 +100,74 @@ pub fn decode(arena: std.mem.Allocator, line: []const u8, diagnostics: *Diagnost
 
             return .{ .id = request_id, .command = @unionInit(Command, @tagName(tag), parsed) };
         },
+    }
+}
+
+/// The parser of the standard library keeps a stack for the whole depth of
+/// a value and has no bound for it, so that a short line of brackets takes
+/// hundreds of times its size in memory. This reads the line once more
+/// first and refuses one that nests too deep.
+fn checkDepth(arena: std.mem.Allocator, line: []const u8) DecodeError!void {
+    var scanner: std.json.Scanner = .initCompleteInput(arena, line);
+    defer scanner.deinit();
+
+    while (true) {
+        const token = scanner.next() catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.ParseError,
+        };
+
+        if (scanner.stackHeight() > max_depth) return error.InvalidRequest;
+        if (token == .end_of_document) return;
+    }
+}
+
+/// Whether `value` has the form the protocol writes for `T`. The parser of
+/// the standard library takes more: an integer from a string or from a
+/// whole float, an enum from its index, and a string from an array of
+/// numbers. Members that are missing or unknown are left to that parser.
+fn canonical(comptime T: type, value: std.json.Value) bool {
+    // Such a type reads its own form and refuses any other.
+    if (std.meta.hasFn(T, "jsonParseFromValue")) return true;
+
+    switch (@typeInfo(T)) {
+        .bool => return value == .bool,
+        .int => return value == .integer,
+        .@"enum" => return value == .string,
+        .void => return value == .object and value.object.count() == 0,
+        .optional => |info| return value == .null or canonical(info.child, value),
+        .pointer => |info| {
+            if (info.size != .slice) @compileError("the protocol has no form for " ++ @typeName(T));
+            if (info.child == u8) return value == .string;
+            if (value != .array) return false;
+
+            for (value.array.items) |item| {
+                if (!canonical(info.child, item)) return false;
+            }
+
+            return true;
+        },
+        .@"struct" => |info| {
+            if (value != .object) return false;
+
+            inline for (info.field_names, info.field_types) |name, Field| {
+                if (value.object.get(name)) |member| {
+                    if (!canonical(Field, member)) return false;
+                }
+            }
+
+            return true;
+        },
+        .@"union" => |info| {
+            if (value != .object or value.object.count() != 1) return false;
+
+            inline for (info.field_names, info.field_types) |name, Field| {
+                if (value.object.get(name)) |member| return canonical(Field, member);
+            }
+
+            return false;
+        },
+        else => @compileError("the protocol has no form for " ++ @typeName(T)),
     }
 }
 
@@ -273,6 +353,41 @@ test "parameters with an unknown member or a malformed id are refused" {
     );
 }
 
+test "a value of another JSON type than its field is refused" {
+    const read = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"chat.read\",\"params\":{\"chat\":\"" ++ chat_text ++ "\",\"limit\":";
+
+    // The integer written as a string and as a float.
+    _ = try expectMalformed(error.InvalidParams, read ++ "\"5\"}}");
+    _ = try expectMalformed(error.InvalidParams, read ++ "5.0}}");
+
+    const create = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tree.create\",\"params\":{\"chat\":\"main\",\"participants\":";
+
+    // The enum written as its index, and the string as an array of bytes.
+    _ = try expectMalformed(error.InvalidParams, create ++ "[{\"kind\":1,\"name\":\"Ann\"}]}}");
+    _ = try expectMalformed(error.InvalidParams, create ++ "[{\"kind\":\"human\",\"name\":[65,110,110]}]}}");
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    var diagnostics: Diagnostics = .{};
+
+    const request = try decode(arena.allocator(), create ++ "[{\"kind\":\"human\",\"name\":\"Ann\"}]}}", &diagnostics);
+
+    try testing.expectEqualStrings("Ann", request.command.@"tree.create".participants[0].name);
+}
+
+test "a request that nests too deep or names a member twice is not a request" {
+    const open: [max_depth + 1]u8 = @splat('[');
+    const close: [max_depth + 1]u8 = @splat(']');
+    const deep = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{\"versions\":" ++ open ++ close ++ "}}";
+
+    _ = try expectMalformed(error.InvalidRequest, deep);
+
+    _ = try expectMalformed(error.InvalidRequest,
+        \\{"jsonrpc":"2.0","id":1,"id":2,"method":"hello","params":{"versions":[0]}}
+    );
+}
+
 test "a reply is a response with a result" {
     var buffer: [256]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
@@ -324,7 +439,14 @@ test "an event is a notification" {
 }
 
 test "decoding arbitrary bytes does not crash" {
-    try testing.fuzz({}, fuzzDecode, .{});
+    // Random bytes seldom pass for JSON, so the search starts from requests.
+    try testing.fuzz({}, fuzzDecode, .{ .corpus = &.{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{\"versions\":[0]}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"chat.read\",\"params\":{\"chat\":\"" ++ chat_text ++ "\",\"limit\":5}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"node.append\",\"params\":{\"chat\":\"" ++ chat_text ++
+            "\",\"expect\":\"" ++ node_text ++ "\",\"author\":\"" ++ author_text ++
+            "\",\"parts\":[{\"visibility\":{\"only\":[\"" ++ author_text ++ "\"]},\"content\":{\"text\":\"a\"}}]}}",
+    } });
 }
 
 fn fuzzDecode(context: void, smith: *testing.Smith) !void {

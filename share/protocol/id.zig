@@ -35,7 +35,7 @@ pub fn Id(comptime id_kind: Kind) type {
             var at: usize = 0;
 
             for (id.bytes) |byte| {
-                if (std.mem.indexOfScalar(usize, &hyphens, at) != null) {
+                if (std.mem.findScalar(usize, &hyphens, at) != null) {
                     text[at] = '-';
                     at += 1;
                 }
@@ -55,7 +55,7 @@ pub fn Id(comptime id_kind: Kind) type {
             var at: usize = 0;
 
             for (&id.bytes) |*byte| {
-                if (std.mem.indexOfScalar(usize, &hyphens, at) != null) {
+                if (std.mem.findScalar(usize, &hyphens, at) != null) {
                     if (text[at] != '-') return error.InvalidId;
 
                     at += 1;
@@ -64,7 +64,7 @@ pub fn Id(comptime id_kind: Kind) type {
                 const high = std.fmt.charToDigit(text[at], 16) catch return error.InvalidId;
                 const low = std.fmt.charToDigit(text[at + 1], 16) catch return error.InvalidId;
 
-                byte.* = @as(u8, high) << 4 | low;
+                byte.* = high << 4 | low;
                 at += 2;
             }
 
@@ -75,6 +75,21 @@ pub fn Id(comptime id_kind: Kind) type {
             const text = id.toText();
 
             try jw.write(@as([]const u8, &text));
+        }
+
+        /// Without this, a parse from text would take the id as a struct
+        /// of bytes and refuse its canonical form.
+        pub fn jsonParse(
+            allocator: std.mem.Allocator,
+            source: anytype,
+            options: std.json.ParseOptions,
+        ) std.json.ParseError(@TypeOf(source.*))!Self {
+            _ = options;
+
+            return switch (try source.nextAlloc(allocator, .alloc_if_needed)) {
+                .string, .allocated_string => |text| fromText(text) catch error.UnexpectedToken,
+                else => error.UnexpectedToken,
+            };
         }
 
         pub fn jsonParseFromValue(
@@ -128,4 +143,22 @@ test "malformed text is not an id" {
 
 test "ids of different kinds are different types" {
     try std.testing.expect(NodeId != ChatId);
+}
+
+test "an id parses from JSON text in its canonical form only" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const Holder = struct { node: NodeId };
+    const canonical = "{\"node\":\"0193a5c0-7e11-7a2b-8f00-deadbeef1234\"}";
+    const as_bytes = "{\"node\":{\"bytes\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]}}";
+
+    const parsed = try std.json.parseFromSliceLeaky(Holder, arena.allocator(), canonical, .{});
+
+    try std.testing.expectEqual(0x01, parsed.node.bytes[0]);
+
+    try std.testing.expectError(
+        error.UnexpectedToken,
+        std.json.parseFromSliceLeaky(Holder, arena.allocator(), as_bytes, .{}),
+    );
 }
