@@ -44,12 +44,11 @@
           default = pkgs.mkShellNoCC {
             packages = [
               build
+              pkgs.nixfmt
               pkgs.zig_0_17
             ];
           };
         }
       );
-
-      formatter = lib.genAttrs systems (system: nixpkgs.legacyPackages.${system}.nixfmt-tree);
     };
 }
