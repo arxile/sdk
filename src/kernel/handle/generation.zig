@@ -139,15 +139,13 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
         if (!part.hidden) open_before += 1;
     }
 
-    step.delta = .{ .speaker = running.speaker, .open_index = open_before };
-    defer step.delta = null;
-
-    try step.emit(running.tree, .{ .@"generation.delta" = .{
+    try step.emitDelta(running.tree, .{
         .generation = running.id,
+        .speaker = running.speaker,
         .part = delta.part,
-        .visibility = try visibility(step.arena, delta.hidden, running.speaker),
+        .open = if (delta.hidden) null else open_before,
         .text = delta.text,
-    } }, .transient);
+    });
 
     if (opens) {
         running.parts.appendAssumeCapacity(.{ .hidden = delta.hidden, .text = first });

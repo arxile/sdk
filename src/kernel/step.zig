@@ -81,12 +81,18 @@ pub const Composed = struct {
     }
 };
 
-/// How a delta is numbered for a receiver that does not see the hidden
-/// parts of the speaker.
-pub const DeltaView = struct {
+/// Text added to one part of a generation, as the kernel knows it. Where a
+/// receiver finds the part depends on what the receiver sees, so a delta
+/// becomes a body of the protocol for each receiver and not before.
+pub const Delta = struct {
+    generation: protocol.id.GenerationId,
     speaker: protocol.id.ParticipantId,
-    /// The index of the part among the open parts.
-    open_index: u32,
+    /// The index of the part among all the parts of the node.
+    part: u32,
+    /// The index of the part among the open parts; null for a hidden
+    /// part, which the speaker and the operators alone see.
+    open: ?u32,
+    text: []const u8,
 };
 
 pub const Step = struct {
@@ -97,8 +103,6 @@ pub const Step = struct {
     answer: ?Answer = null,
     /// The head that a `Conflict` reports.
     conflict_head: ?protocol.id.NodeId = null,
-    /// Set while a delta is emitted.
-    delta: ?DeltaView = null,
     /// The changes composed for the tree this step touches. The tree
     /// counts them at `commit`.
     emitted: u64 = 0,
@@ -225,6 +229,9 @@ pub const Step = struct {
     /// receives every durable event, so that a receiver sees no gap where
     /// something was hidden from it.
     pub fn emit(step: *Step, tree: *const Tree, body: Body, durability: Durability) Allocator.Error!void {
+        // A delta is numbered for each receiver, which `emitDelta` does.
+        std.debug.assert(body != .@"generation.delta");
+
         const seq = tree.seq + step.emitted + @intFromBool(durability == .durable);
 
         if (durability == .durable) {
@@ -232,21 +239,51 @@ pub const Step = struct {
         }
 
         for (step.kernel.connections.keys(), step.kernel.connections.values()) |connection, state| {
-            if (state.stage != .ready or !tree.admits(state.role)) continue;
-
-            const projected = (try step.projectBody(body, state.role)) orelse {
-                std.debug.assert(durability == .transient);
-
-                continue;
-            };
+            if (!receives(tree, state)) continue;
 
             try step.deliveries.append(step.arena, .{
                 .connection = connection,
-                .event = .{ .tree = tree.id, .seq = seq, .body = projected },
+                .event = .{ .tree = tree.id, .seq = seq, .body = try step.projectBody(body, state.role) },
             });
         }
 
         if (durability == .durable) step.emitted += 1;
+    }
+
+    /// Composes a delta of a generation in `tree` for every connection
+    /// that may see its part. It changes nothing, so it takes no number
+    /// and goes under that of the last change.
+    pub fn emitDelta(step: *Step, tree: *const Tree, delta: Delta) Allocator.Error!void {
+        const seq = tree.seq + step.emitted;
+
+        const visibility: protocol.model.Visibility = if (delta.open == null)
+            .{ .only = try step.arena.dupe(protocol.id.ParticipantId, &.{delta.speaker}) }
+        else
+            .all;
+
+        for (step.kernel.connections.keys(), step.kernel.connections.values()) |connection, state| {
+            if (!receives(tree, state)) continue;
+
+            const sees_hidden = switch (state.role) {
+                .operator => true,
+                .participant => |id| id.eql(delta.speaker),
+            };
+
+            // A receiver that sees the hidden parts counts every part.
+            // Another counts the open ones, as it will find them in the
+            // node, and hears nothing of a hidden part.
+            const part = if (sees_hidden) delta.part else delta.open orelse continue;
+
+            try step.deliveries.append(step.arena, .{
+                .connection = connection,
+                .event = .{ .tree = tree.id, .seq = seq, .body = .{ .@"generation.delta" = .{
+                    .generation = delta.generation,
+                    .part = part,
+                    .visibility = visibility,
+                    .text = delta.text,
+                } } },
+            });
+        }
     }
 
     /// Counts the composed changes in the tree. Nothing after it may fail.
@@ -255,30 +292,15 @@ pub const Step = struct {
         step.emitted = 0;
     }
 
-    /// The event as `role` may see it, or null when it may not see it.
-    fn projectBody(step: *const Step, body: Body, role: Role) Allocator.Error!?Body {
+    /// The event as `role` sees it. Every admitted connection receives
+    /// every event that goes through `emit`, so none is ever withheld.
+    fn projectBody(step: *const Step, body: Body, role: Role) Allocator.Error!Body {
         switch (body) {
             .@"node.added" => |added| {
                 return .{ .@"node.added" = .{ .node = try tree_zig.project(step.arena, added.node, role) } };
             },
-            .@"generation.delta" => |delta| {
-                if (!tree_zig.sees(role, delta.visibility)) return null;
-
-                const view = step.delta.?;
-
-                const sees_hidden = switch (role) {
-                    .operator => true,
-                    .participant => |id| id.eql(view.speaker),
-                };
-
-                if (sees_hidden) return body;
-
-                var renumbered = delta;
-
-                renumbered.part = view.open_index;
-
-                return .{ .@"generation.delta" = renumbered };
-            },
+            // `emit` takes no delta.
+            .@"generation.delta" => unreachable,
             .@"tree.created",
             .@"chat.created",
             .@"chat.moved",
@@ -290,6 +312,12 @@ pub const Step = struct {
         }
     }
 };
+
+/// Whether a connection hears of what happens in `tree`: it has greeted,
+/// and the tree admits its role.
+fn receives(tree: *const Tree, connection: kernel_zig.Connection) bool {
+    return connection.stage == .ready and tree.admits(connection.role);
+}
 
 pub fn requireOperator(role: Role) Refusal!void {
     if (role != .operator) return error.Forbidden;
