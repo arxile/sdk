@@ -15,7 +15,7 @@ pub const Role = enum { speaker, other };
 
 pub const Message = struct {
     role: Role,
-    /// The texts of its parts, none of them empty.
+    /// The texts of its parts, none of them blank.
     texts: []const []const u8,
 };
 
@@ -58,12 +58,33 @@ fn carried(speaker: effects.ParticipantId, turn: Turn, part: effects.Part) ?[]co
     };
 }
 
-/// The bytes of text that a call by `speaker` carries of a turn.
+/// Whether a text is of whitespace alone. A provider refuses a message
+/// that holds no other text, and the set is the one the Messages API was
+/// seen to count as whitespace.
+fn blank(text: []const u8) bool {
+    const view = std.unicode.Utf8View.init(text) catch return false;
+
+    var codepoints = view.iterator();
+
+    while (codepoints.nextCodepoint()) |codepoint| {
+        switch (codepoint) {
+            0x09...0x0d, 0x1c...0x20, 0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 => {},
+            else => return false,
+        }
+    }
+
+    return true;
+}
+
+/// The bytes of text that a call by `speaker` carries of a turn, a blank
+/// text counted as none.
 fn textLen(speaker: effects.ParticipantId, turn: Turn) usize {
     var len: usize = 0;
 
     for (turn.parts) |part| {
-        if (carried(speaker, turn, part)) |text| len += text.len;
+        const text = carried(speaker, turn, part) orelse continue;
+
+        if (!blank(text)) len += text.len;
     }
 
     return len;
@@ -105,6 +126,7 @@ fn estimate(len: usize) u32 {
 
 /// The messages of a request. Consecutive turns of one role form one
 /// message, and a turn of which the call carries nothing forms none. A
+/// blank text is passed over, unless it goes on in a reply cut short. A
 /// turn that continues a reply cut short begins where that reply stopped,
 /// in the same text. A request that would end with a reply of the speaker
 /// is closed with a message of its own, unless the endpoint continues a
@@ -129,16 +151,19 @@ pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Er
         for (turn.parts) |part| {
             const text = carried(request.speaker, turn, part) orelse continue;
 
-            spoke = index;
-
             if (continues) {
                 const cut = &texts.items[texts.items.len - 1];
 
                 cut.* = try std.mem.concat(arena, u8, &.{ cut.*, text });
+                spoke = index;
                 continues = false;
 
                 continue;
             }
+
+            if (blank(text)) continue;
+
+            spoke = index;
 
             if (current) |before| {
                 if (before != of) try list.append(arena, .{ .role = before, .texts = try texts.toOwnedSlice(arena) });
@@ -319,6 +344,48 @@ test "a request that would hold no message is opened with one" {
             try testing.expectEqualDeep(@as([]const []const u8, &.{opening}), made[0].texts);
         }
     }
+}
+
+test "a blank text forms no message, and goes on in a reply cut short" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const spaced: Turn = .{ .author = ann, .name = "Ann", .parts = &.{
+        .{ .visibility = .all, .content = .{ .text = " \t\r\n" } },
+        .{ .visibility = .all, .content = .{ .text = "Bo?" } },
+        .{ .visibility = .all, .content = .{ .text = "\u{a0}\u{3000}\u{2028}\u{85}\x1f" } },
+    } };
+
+    // A reply of whitespace alone stands between two turns of Ann, which
+    // form one message without it.
+    const made = try messages(arena.allocator(), true, asked(bo, &.{ said(ann, "Hello."), said(bo, "\n\n"), spaced }));
+
+    try testing.expectEqual(@as(usize, 1), made.len);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hello.", "Bo?" }), made[0].texts);
+    try testing.expectEqual(@as(usize, 3), textLen(bo, spaced));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, cost(bo, said(bo, "\n\n")));
+
+    // A request of blank turns alone holds no message.
+    const opened = try messages(arena.allocator(), false, asked(bo, &.{said(ann, " ")}));
+
+    try testing.expectEqualDeep(@as([]const []const u8, &.{opening}), opened[0].texts);
+
+    // A zero-width space and a byte order mark are no whitespace to a
+    // provider, and bytes that are no text are not judged.
+    for ([_][]const u8{ "\u{200b}", "\u{feff}", "\u{180e}", "\xff", " a " }) |text| try testing.expect(!blank(text));
+
+    // Between two pieces of one reply a blank text is what parts them.
+    var cut = said(bo, "Good");
+
+    cut.incomplete = true;
+
+    var gap = said(bo, " ");
+
+    gap.incomplete = true;
+
+    const joined = try messages(arena.allocator(), true, asked(bo, &.{ cut, gap, said(bo, "morning.") }));
+
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"Good morning."}), joined[0].texts);
 }
 
 test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply" {
