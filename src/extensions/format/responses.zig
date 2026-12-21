@@ -42,14 +42,28 @@ const Body = struct {
     /// The provider keeps nothing of the conversation, which the request
     /// carries whole.
     store: bool = false,
-    input: []const chat.Message,
+    input: []const Entry,
+};
+
+/// A message of the history as an item of the input. The API reads a
+/// message that names no type; a server that speaks it may read a reply
+/// only by its type.
+const Entry = struct {
+    type: enum { message } = .message,
+    role: @FieldType(chat.Message, "role"),
+    content: []const u8,
 };
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
+    const messages = try chat.written(arena, target, request);
+    const input = try arena.alloc(Entry, messages.len);
+
+    for (messages, input) |message, *entry| entry.* = .{ .role = message.role, .content = message.content };
+
     const body = try std.json.Stringify.valueAlloc(arena, Body{
         .model = target.model,
         .max_output_tokens = request.reply,
-        .input = try chat.written(arena, target, request),
+        .input = input,
     }, .{});
 
     return .{
@@ -206,9 +220,9 @@ test "a request becomes the body of a call that stores nothing at the provider" 
 
     try testing.expectEqualStrings(
         "{\"model\":\"a-model\",\"max_output_tokens\":512,\"stream\":true,\"store\":false,\"input\":[" ++
-            "{\"role\":\"user\",\"content\":\"Hello.\"}," ++
-            "{\"role\":\"assistant\",\"content\":\"Good \\\"morning\\\".\"}," ++
-            "{\"role\":\"user\",\"content\":\"You are early.\"}]}",
+            "{\"type\":\"message\",\"role\":\"user\",\"content\":\"Hello.\"}," ++
+            "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"Good \\\"morning\\\".\"}," ++
+            "{\"type\":\"message\",\"role\":\"user\",\"content\":\"You are early.\"}]}",
         call.body,
     );
 }
