@@ -23,6 +23,7 @@ pub const format: effects.format.Format = .{
     .encode = encode,
     .frame = sse.frame,
     .decode = sse.Reader(State).decode,
+    .end = sse.Reader(State).end,
     .refuse = refuse,
 };
 
@@ -88,6 +89,13 @@ const State = struct {
     parts: answer_zig.Parts = .{},
     /// Why the answer stops, which it says before the event that ends it.
     stop: Stop = .none,
+
+    /// An answer says when it ends; one that only stops was cut.
+    pub fn cut(state: State) Item {
+        _ = state;
+
+        return .{ .failed = .invalid_response };
+    }
 
     pub fn take(state: *State, arena: Allocator, items: *std.ArrayList(Item), event: sse.Event) DecodeError!?Item {
         const data = event.data;
@@ -457,6 +465,18 @@ test "an answer says its input once it counts any, and nothing after its end" {
 
     try testing.expectEqual(@as(usize, 2), ended.len);
     try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
+}
+
+test "an answer whose stream stops before the event that ends it was cut" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const whole = comptime stopping("\"end_turn\"");
+    const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{whole[0 .. whole.len - 2]});
+
+    try testing.expectEqual(@as(usize, 2), stopped.len);
+    try testing.expectEqualStrings("Good mor", stopped[0].delta.text);
+    try testing.expectEqual(Category.invalid_response, stopped[1].failed);
 }
 
 test "a fault ends an answer by its type, in the stream and in place of it" {

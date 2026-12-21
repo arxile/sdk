@@ -102,6 +102,11 @@ pub const Format = struct {
         frames: []const u8,
     ) DecodeError!Decoded,
 
+    /// Says how an answer ends whose stream ended before an item ended it:
+    /// the item is one that ends an answer. `state` is what the last call
+    /// of `decode` returned, and a frame that the end cut short is lost.
+    end: *const fn (arena: Allocator, state: []const u8) DecodeError!effects.Item,
+
     /// Reads an answer that is no success into the kind of its fault. A
     /// body that the format cannot read leaves the status to say it, so
     /// `arena` running out is no error.
@@ -197,6 +202,24 @@ pub const Stream = struct {
         return .{ .items = decoded.items };
     }
 
+    /// The stream of the answer ended. Returns the item that ends the
+    /// answer, or null when an item ended it before.
+    pub fn end(stream: *Stream, arena: Allocator, format: Format) DecodeError!?effects.Item {
+        if (stream.closed) return null;
+
+        const last = try format.end(arena, stream.state.items);
+
+        switch (last) {
+            // The format broke its word, and the answer is left to end.
+            .delta, .input => return error.Malformed,
+            .finished, .truncated, .failed => {},
+        }
+
+        stream.closed = true;
+
+        return last;
+    }
+
     fn fail(stream: *Stream, items: []const effects.Item, fault: Fault) Next {
         stream.closed = true;
 
@@ -228,9 +251,19 @@ pub const Stream = struct {
 /// What the tests of the formats share. Outside a test it is nothing,
 /// because `std.testing` compiles in a test alone.
 pub const check = if (@import("builtin").is_test) struct {
-    /// Reads an answer that arrives in `chunks`, as a call does. The items
-    /// live in `arena` and in the chunks.
+    /// Reads an answer that arrives in `chunks`, as a call does, and whose
+    /// stream goes on after them. The items live in `arena` and in the
+    /// chunks.
     pub fn read(arena: Allocator, format: Format, chunks: []const []const u8) DecodeError![]const effects.Item {
+        return take(arena, format, chunks, false);
+    }
+
+    /// As `read`, for an answer whose stream ends after `chunks`.
+    pub fn readAll(arena: Allocator, format: Format, chunks: []const []const u8) DecodeError![]const effects.Item {
+        return take(arena, format, chunks, true);
+    }
+
+    fn take(arena: Allocator, format: Format, chunks: []const []const u8, ended: bool) DecodeError![]const effects.Item {
         var stream: Stream = .{};
         defer stream.deinit(testing.allocator);
 
@@ -242,6 +275,10 @@ pub const check = if (@import("builtin").is_test) struct {
             try items.appendSlice(arena, next.items);
 
             if (next.fault != null) return error.OutOfMemory;
+        }
+
+        if (ended) {
+            if (try stream.end(arena, format)) |last| try items.append(arena, last);
         }
 
         return items.items;
@@ -281,9 +318,9 @@ pub const check = if (@import("builtin").is_test) struct {
 
         _ = format.refuse(arena.allocator(), 400, bytes[0..len]);
 
-        const whole = read(arena.allocator(), format, &.{bytes[0..len]}) catch return;
-        const halved = try read(arena.allocator(), format, &.{ bytes[0..cut], bytes[cut..len] });
-        const single = try read(arena.allocator(), format, singles[0..len]);
+        const whole = readAll(arena.allocator(), format, &.{bytes[0..len]}) catch return;
+        const halved = try readAll(arena.allocator(), format, &.{ bytes[0..cut], bytes[cut..len] });
+        const single = try readAll(arena.allocator(), format, singles[0..len]);
 
         try testing.expectEqualDeep(whole, halved);
         try testing.expectEqualDeep(whole, single);
@@ -298,7 +335,21 @@ const Lines = struct {
     var scanned: usize = 0;
     var decoded: usize = 0;
 
-    const format: Format = .{ .measure = undefined, .encode = undefined, .frame = frame, .decode = decode, .refuse = undefined };
+    const format: Format = .{
+        .measure = undefined,
+        .encode = undefined,
+        .frame = frame,
+        .decode = decode,
+        .end = end,
+        .refuse = undefined,
+    };
+
+    fn end(arena: Allocator, state: []const u8) DecodeError!effects.Item {
+        _ = arena;
+        _ = state;
+
+        return .truncated;
+    }
 
     fn frame(scan: Scan, chunk: []const u8) error{Malformed}!Framed {
         scanned += chunk.len;
@@ -337,6 +388,27 @@ test "a stream joins a frame once it is whole, and hands out nothing after the e
     try testing.expectEqualStrings("two", items[1].delta.text);
     try testing.expectEqualStrings("three", items[2].delta.text);
     try testing.expectEqual(.finished, std.meta.activeTag(items[3]));
+}
+
+test "the end of a stream ends an answer that no item ended, and loses the frame it cut short" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const cut = try check.readAll(arena.allocator(), Lines.format, &.{"one\ntw"});
+
+    try testing.expectEqual(@as(usize, 2), cut.len);
+    try testing.expectEqualStrings("one", cut[0].delta.text);
+    try testing.expectEqual(.truncated, std.meta.activeTag(cut[1]));
+
+    const ended = try check.readAll(arena.allocator(), Lines.format, &.{"one\nend\n"});
+
+    try testing.expectEqual(@as(usize, 2), ended.len);
+    try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
+
+    const none = try check.readAll(arena.allocator(), Lines.format, &.{});
+
+    try testing.expectEqual(@as(usize, 1), none.len);
+    try testing.expectEqual(.truncated, std.meta.activeTag(none[0]));
 }
 
 test "a frame that does not end costs the work of its bytes once, and stops at the limit" {

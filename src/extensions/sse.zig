@@ -118,9 +118,17 @@ pub fn parse(arena: Allocator, text: []const u8) Allocator.Error![]const Event {
 /// `take(*State, Allocator, *std.ArrayList(Item), Event) DecodeError!?Item`,
 /// which adds what an event tells to the items and returns the item that
 /// ends the answer, when the event ends it. What follows that end tells
-/// nothing, and the format is not asked about it.
+/// nothing, and the format is not asked about it. A second method,
+/// `cut(State) Item`, says how an answer ends whose stream ended before an
+/// event ended it.
 pub fn Reader(comptime State: type) type {
     return struct {
+        pub fn end(arena: Allocator, state: []const u8) DecodeError!Item {
+            const kept: State = if (state.len == 0) .{} else try json(State, arena, state, .{ .allocate = .alloc_always });
+
+            return kept.cut();
+        }
+
         pub fn decode(arena: Allocator, state: []const u8, frames: []const u8) DecodeError!effects.format.Decoded {
             // Nothing is remembered before the first event, and there the
             // mark may stand, whole: a stream that began with a part of it
@@ -242,12 +250,20 @@ const echo: effects.format.Format = .{
     .encode = undefined,
     .frame = frame,
     .decode = Reader(Echo).decode,
+    .end = Reader(Echo).end,
     .refuse = refuseNothing,
 };
 
 const Echo = struct {
+    /// The events that the answer held.
+    count: u32 = 0,
+
+    pub fn cut(state: Echo) Item {
+        return if (state.count == 0) .{ .failed = .invalid_response } else .truncated;
+    }
+
     pub fn take(state: *Echo, arena: Allocator, items: *std.ArrayList(Item), event: Event) DecodeError!?Item {
-        _ = state;
+        state.count += 1;
 
         if (std.mem.eql(u8, event.name, "end")) return .finished;
 
@@ -421,6 +437,24 @@ test "nothing is read after the event that ends an answer" {
     try testing.expectEqual(@as(usize, 2), items.len);
     try testing.expectEqualStrings("a", items[0].delta.text);
     try testing.expectEqual(.finished, std.meta.activeTag(items[1]));
+}
+
+test "the end of a stream ends an answer by what the format remembers, and drops an event it cut short" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const none = try check.readAll(arena.allocator(), echo, &.{"data: a\n"});
+
+    try testing.expectEqual(@as(usize, 1), none.len);
+    try testing.expectEqual(effects.Category.invalid_response, none[0].failed);
+
+    const some = try check.readAll(arena.allocator(), echo, &.{ "data: a\n\ndata: ", "b\n" });
+
+    try testing.expectEqual(@as(usize, 2), some.len);
+    try testing.expectEqualStrings("a", some[0].delta.text);
+    try testing.expectEqual(.truncated, std.meta.activeTag(some[1]));
+
+    try testing.expectError(error.Malformed, echo.end(arena.allocator(), "not a state"));
 }
 
 test "what a reader carries is its own, and anything else is not it" {

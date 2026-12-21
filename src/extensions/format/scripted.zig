@@ -19,6 +19,7 @@ pub const format: effects.format.Format = .{
     .encode = encode,
     .frame = frame,
     .decode = decode,
+    .end = end,
     .refuse = refuse,
 };
 
@@ -84,8 +85,8 @@ fn decode(arena: Allocator, state: []const u8, frames: []const u8) DecodeError!D
     var items: std.ArrayList(effects.Item) = .empty;
     var rest = frames;
 
-    while (std.mem.findScalar(u8, rest, '\n')) |end| {
-        const item = std.json.parseFromSliceLeaky(effects.Item, arena, rest[0..end], .{}) catch |err| switch (err) {
+    while (std.mem.findScalar(u8, rest, '\n')) |len| {
+        const item = std.json.parseFromSliceLeaky(effects.Item, arena, rest[0..len], .{}) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.Malformed,
         };
@@ -98,10 +99,19 @@ fn decode(arena: Allocator, state: []const u8, frames: []const u8) DecodeError!D
             .finished, .truncated, .failed => break,
         }
 
-        rest = rest[end + 1 ..];
+        rest = rest[len + 1 ..];
     }
 
     return .{ .items = items.items, .state = state };
+}
+
+/// A script says how its answer ends; one whose steps run out before
+/// that was cut.
+fn end(arena: Allocator, state: []const u8) DecodeError!effects.Item {
+    _ = arena;
+    _ = state;
+
+    return .{ .failed = .invalid_response };
 }
 
 const testing = std.testing;
@@ -218,9 +228,17 @@ test "a line that is not an item is malformed" {
     }
 }
 
-test "a line without its end waits for the rest" {
+test "a line without its end waits for the rest, and an answer that only stops was cut" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
     try testing.expectEqual(@as(usize, 0), (try format.frame(.start, "not JSON")).done);
     try testing.expectEqual(@as(usize, 6), (try format.frame(.start, "{}\n{}\nnot JSON")).done);
+
+    const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{"{\"input\":12}\n{\"finished\":{}}"});
+
+    try testing.expectEqual(@as(usize, 2), stopped.len);
+    try testing.expectEqual(effects.Category.invalid_response, stopped[1].failed);
 }
 
 test "decoding arbitrary bytes does not crash, and a cut does not change the items" {

@@ -384,8 +384,7 @@ pub const Runtime = struct {
 
         switch (event.what) {
             .chunk => |bytes| try runtime.decode(generation, bytes),
-            // An answer says how it ended; one that only stops was cut.
-            .ended => try runtime.fail(generation, .invalid_response),
+            .ended => try runtime.end(generation),
             .failed => |category| try runtime.fail(generation, category),
             .refused => |refused| {
                 _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
@@ -431,6 +430,29 @@ pub const Runtime = struct {
             .overlong => return runtime.fail(generation, .invalid_response),
             .out_of_memory => return runtime.abandon(generation),
         }
+    }
+
+    /// Ends a generation whose stream ended before an item ended its
+    /// answer, as its format says such an answer ends.
+    fn end(runtime: *Runtime, generation: GenerationId) Error!void {
+        _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
+
+        const stream = &runtime.calls.getPtr(generation).?.stream;
+
+        const ended = stream.end(runtime.scratch.allocator(), runtime.provider.format) catch |err| switch (err) {
+            error.OutOfMemory => return runtime.abandon(generation),
+            // What a format remembers is its own writing, so the fault is
+            // none of the provider.
+            error.Malformed => return runtime.fail(generation, .internal),
+        };
+
+        // A call whose answer an item ended was dropped with that item,
+        // unless the step that took the item failed and left the call.
+        const last = ended orelse effects.Item{ .failed = .internal };
+
+        runtime.drop(generation);
+
+        try runtime.report(generation, last);
     }
 
     fn fail(runtime: *Runtime, generation: GenerationId, category: Category) Error!void {

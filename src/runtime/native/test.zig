@@ -894,6 +894,45 @@ test "a generation in the format of a provider is read from its stream" {
     }
 }
 
+test "a stream that ends ends its generation as the format of the provider says" {
+    const said = "data: {\"choices\":[{\"delta\":{\"content\":\"Good morning.\"}}]}\n\n";
+
+    const script = [_]transport.Answer{
+        // A server that names the reason of the stop and marks no end.
+        &.{.{ .chunk = said ++ "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" }},
+        // One that went away in the middle of its answer.
+        &.{.{ .chunk = said ++ "data: {\"choices\":[{\"delta\":{\"content\":\" Sit" }},
+    };
+
+    var bench: Bench = .initFor(testing.allocator, .{}, 1 << 20, &script, .{
+        .format = extensions.chat_completions.format,
+        .target = .{ .model = "a-model" },
+    });
+    defer bench.deinit();
+
+    const arena = bench.arena.allocator();
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const scene = try Scene.set(&operator);
+
+    _, const whole = try scene.generate(&operator, scene.root);
+    const added = try events(arena, whole, "node.added");
+
+    try testing.expectEqual(@as(usize, 1), (try events(arena, whole, "generation.finished")).len);
+    try testing.expect(!(try get(added[0], &.{ "node", "incomplete" })).bool);
+
+    _, const cut = try scene.generate(&operator, (try get(added[0], &.{ "node", "id" })).string);
+    const failed = try events(arena, cut, "generation.failed");
+    const kept = try events(arena, cut, "node.added");
+
+    try testing.expectEqual(@as(usize, 1), failed.len);
+    try testing.expectEqualStrings("invalid_response", (try get(failed[0], &.{"category"})).string);
+    try testing.expectEqual(@as(usize, 1), kept.len);
+    try testing.expect((try get(kept[0], &.{ "node", "incomplete" })).bool);
+    try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
+}
+
 test "a generation is carried to a provider over HTTP and back" {
     const io = testing.io;
 

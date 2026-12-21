@@ -24,6 +24,7 @@ pub const format: effects.format.Format = .{
     .encode = encode,
     .frame = sse.frame,
     .decode = sse.Reader(State).decode,
+    .end = sse.Reader(State).end,
     .refuse = refuse,
 };
 
@@ -97,6 +98,12 @@ const State = struct {
     parts: answer_zig.Parts = .{},
     /// Why the answer stops, which a chunk says before the stream ends.
     stop: Stop = .none,
+
+    /// Not every server marks the end of its stream. An answer that named
+    /// the reason of its stop ends by it, and one that named none was cut.
+    pub fn cut(state: State) Item {
+        return state.stop.item();
+    }
 
     pub fn take(state: *State, arena: Allocator, items: *std.ArrayList(Item), event: sse.Event) DecodeError!?Item {
         if (std.mem.eql(u8, event.data, done)) return state.stop.item();
@@ -383,6 +390,39 @@ test "an answer ends as the reason of its stop says" {
         try testing.expectEqualStrings("Good mor", decoded.items[0].delta.text);
         try testing.expectEqualDeep(expected, decoded.items[1]);
     }
+}
+
+test "a stream that ends without its marker ends the answer by the reason it named, and cuts one that named none" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const cases = [_]struct { []const u8, Item }{
+        .{ "\"stop\"", .finished },
+        .{ "\"length\"", .truncated },
+        .{ "\"content_filter\"", .{ .failed = .refused } },
+        .{ "\"error\"", .{ .failed = .unavailable } },
+        .{ "\"tool_calls\"", .{ .failed = .invalid_response } },
+        .{ "null", .{ .failed = .invalid_response } },
+    };
+
+    for (cases) |case| {
+        const reason, const expected = case;
+
+        const text = try std.mem.concat(arena.allocator(), u8, &.{
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Good mor\"},\"finish_reason\":", reason, "}]}\n\n",
+        });
+
+        const items = try effects.format.check.readAll(arena.allocator(), format, &.{text});
+
+        try testing.expectEqual(@as(usize, 2), items.len);
+        try testing.expectEqualStrings("Good mor", items[0].delta.text);
+        try testing.expectEqualDeep(expected, items[1]);
+    }
+
+    // A stream that ends before its first chunk was cut as well.
+    const none = try effects.format.check.readAll(arena.allocator(), format, &.{});
+
+    try testing.expectEqualDeep(@as([]const Item, &.{.{ .failed = .invalid_response }}), none);
 }
 
 test "a thought is read under either of its names, and only as text" {

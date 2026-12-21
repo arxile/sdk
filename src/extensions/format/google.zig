@@ -25,6 +25,7 @@ pub const format: effects.format.Format = .{
     .encode = encode,
     .frame = sse.frame,
     .decode = sse.Reader(State).decode,
+    .end = sse.Reader(State).end,
     .refuse = refuse,
 };
 
@@ -109,6 +110,13 @@ const State = struct {
     /// The answer has said what its request took, which every chunk may
     /// say again.
     counted: bool = false,
+
+    /// An answer names the reason of its stop; one that only stops was cut.
+    pub fn cut(state: State) Item {
+        _ = state;
+
+        return .{ .failed = .invalid_response };
+    }
 
     pub fn take(state: *State, arena: Allocator, items: *std.ArrayList(Item), event: sse.Event) DecodeError!?Item {
         const chunk = try sse.json(Chunk, arena, event.data, sse.lenient);
@@ -493,6 +501,12 @@ test "an answer says its input once, and nothing after its end" {
 
     try testing.expectEqual(@as(usize, 2), ended.len);
     try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
+
+    // An answer whose stream stops before it named a reason was cut.
+    const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{comptime stopping("FINISH_REASON_UNSPECIFIED")});
+
+    try testing.expectEqual(@as(usize, 2), stopped.len);
+    try testing.expectEqual(Category.invalid_response, stopped[1].failed);
 }
 
 test "an answer that is no success is told by its reason, its name, or else its status" {

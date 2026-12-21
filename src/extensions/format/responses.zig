@@ -26,6 +26,7 @@ pub const format: effects.format.Format = .{
     .encode = encode,
     .frame = sse.frame,
     .decode = sse.Reader(State).decode,
+    .end = sse.Reader(State).end,
     .refuse = refuse,
 };
 
@@ -65,6 +66,13 @@ const State = struct {
     /// The model declined to reply, which it says in a text of its own
     /// before the answer ends as any other.
     refused: bool = false,
+
+    /// An answer says when it ends; one that only stops was cut.
+    pub fn cut(state: State) Item {
+        _ = state;
+
+        return .{ .failed = .invalid_response };
+    }
 
     /// An event of a kind that the format does not read may carry
     /// anything, the marker that some servers end a stream with among it.
@@ -363,6 +371,14 @@ test "an event that the format does not read tells nothing, and nothing follows 
 
     try testing.expectEqual(@as(usize, 2), ended.len);
     try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
+
+    // An answer whose stream stops before the event that ends it was cut.
+    const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Good mor\"}\n\n",
+    });
+
+    try testing.expectEqual(@as(usize, 2), stopped.len);
+    try testing.expectEqual(Category.invalid_response, stopped[1].failed);
 }
 
 test "a fault in place of an answer is told by its name, or else by the status" {
