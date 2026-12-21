@@ -220,7 +220,7 @@ test "a line without its end waits for the rest" {
 
 test "decoding arbitrary bytes does not crash" {
     // Random bytes seldom pass for JSON, so the search starts from an answer.
-    try testing.fuzz({}, fuzzDecode, .{ .corpus = &.{answer} });
+    try testing.fuzz({}, fuzzDecode, .{ .corpus = &.{@import("../sse.zig").seed(answer, answer.len / 3)} });
 }
 
 fn fuzzDecode(context: void, smith: *testing.Smith) !void {

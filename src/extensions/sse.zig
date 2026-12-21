@@ -190,6 +190,22 @@ const Data = struct {
     }
 };
 
+/// An input for the fuzz test of a reader of a stream, as the test takes
+/// it apart again: the length of the text, the text, and where it is cut.
+pub fn seed(comptime text: []const u8, comptime cut: u64) []const u8 {
+    const whole = comptime whole: {
+        var len: [4]u8 = undefined;
+        var at: [8]u8 = undefined;
+
+        std.mem.writeInt(u32, &len, text.len, .little);
+        std.mem.writeInt(u64, &at, cut, .little);
+
+        break :whole len ++ text[0..text.len].* ++ at;
+    };
+
+    return &whole;
+}
+
 const testing = std.testing;
 
 const stream = ": a comment\n" ++
@@ -287,7 +303,7 @@ test "the mark that may begin a stream is passed over once it is whole" {
 }
 
 test "reading arbitrary bytes does not crash, and a cut does not change the events" {
-    try testing.fuzz({}, fuzzParse, .{ .corpus = &.{stream} });
+    try testing.fuzz({}, fuzzParse, .{ .corpus = &.{seed(stream, stream.len / 3)} });
 }
 
 fn fuzzParse(context: void, smith: *testing.Smith) !void {

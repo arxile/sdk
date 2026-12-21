@@ -7,6 +7,7 @@
 const std = @import("std");
 const effects = @import("effects");
 
+const answer_zig = @import("../answer.zig");
 const sse = @import("../sse.zig");
 const status_zig = @import("../status.zig");
 const transcript = @import("../transcript.zig");
@@ -32,20 +33,17 @@ const headers = [_]effects.format.Header{
 };
 
 /// The bytes of text a token stands for. The tokenizer of the provider is
-/// not public, so the count is an estimate, and it leans high: a count
-/// below what the provider takes cuts a history too late.
+/// not public, so the count is an estimate. It is set below what plain
+/// English takes, since a count under what the provider takes cuts a
+/// history too late; a script of three bytes to a character can still
+/// take more.
 const token_len = 3;
 
 /// The tokens a message takes beside its text.
 const message_cost = 4;
 
 fn measure(speaker: effects.ParticipantId, turn: effects.Request.Turn) Cost {
-    const len = transcript.textLen(speaker, turn);
-
-    // A turn of which the call carries nothing forms no message.
-    if (len == 0) return .{ .tokens = 0, .exact = false };
-
-    return .{ .tokens = transcript.estimate(len, token_len) +| message_cost, .exact = false };
+    return transcript.cost(speaker, turn, token_len, message_cost);
 }
 
 const Body = struct {
@@ -101,11 +99,8 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
 
 /// What the format remembers of an answer from chunk to chunk.
 const State = struct {
-    /// The parts opened so far.
-    parts: u32 = 0,
-    /// Whether the last of them is hidden. Text of the other kind opens
-    /// the next part, so consecutive blocks of one kind are one part.
-    hidden: bool = false,
+    /// Consecutive blocks of one kind are one part.
+    parts: answer_zig.Parts = .{},
     /// Why the answer stops, which it says before the event that ends it.
     stop: Stop = .none,
     /// The answer has ended, and what follows it tells nothing.
@@ -207,46 +202,53 @@ fn decode(arena: Allocator, pending: []const u8, chunk: []const u8) DecodeError!
     var stream: sse.Carried(State) = try .open(arena, pending, chunk);
     var items: std.ArrayList(Item) = .empty;
 
-    for (stream.events) |event| try take(arena, &stream.state, &items, event.data);
+    for (stream.events) |event| try take(arena, &stream.state, &items, event);
 
     return .{ .items = items.items, .pending = try stream.close(arena) };
 }
 
-fn take(arena: Allocator, state: *State, items: *std.ArrayList(Item), data: []const u8) DecodeError!void {
+fn take(arena: Allocator, state: *State, items: *std.ArrayList(Item), event: sse.Event) DecodeError!void {
     if (state.ended) return;
 
-    const head = try sse.json(struct { type: []const u8 }, arena, data, lenient);
+    const data = event.data;
+
+    const head = sse.json(struct { type: []const u8 }, arena, data, lenient) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // An event of a kind that the format does not know may carry
+        // anything, and the stream names the kind of an event as well.
+        error.Malformed => return if (std.meta.stringToEnum(Kind, event.name) == null) {} else error.Malformed,
+    };
 
     switch (std.meta.stringToEnum(Kind, head.type) orelse return) {
         .message_start => {
-            const event = try sse.json(struct { message: struct { usage: Usage = .{} } }, arena, data, lenient);
-            const input = event.message.usage.input();
+            const told = try sse.json(struct { message: struct { usage: Usage = .{} } }, arena, data, lenient);
+            const input = told.message.usage.input();
 
             // A provider that does not count says zero, which is no report.
             if (input != 0) try items.append(arena, .{ .input = input });
         },
         .content_block_start => {
-            const event = try sse.json(struct { content_block: Piece }, arena, data, lenient);
+            const told = try sse.json(struct { content_block: Piece }, arena, data, lenient);
 
-            try add(arena, state, items, event.content_block);
+            try add(arena, state, items, told.content_block);
         },
         .content_block_delta => {
-            const event = try sse.json(struct { delta: Piece }, arena, data, lenient);
+            const told = try sse.json(struct { delta: Piece }, arena, data, lenient);
 
-            try add(arena, state, items, event.delta);
+            try add(arena, state, items, told.delta);
         },
         .message_delta => {
-            const event = try sse.json(struct { delta: struct { stop_reason: ?[]const u8 = null } }, arena, data, lenient);
+            const told = try sse.json(struct { delta: struct { stop_reason: ?[]const u8 = null } }, arena, data, lenient);
 
-            if (event.delta.stop_reason) |reason| state.stop = std.meta.stringToEnum(Stop, reason) orelse .unknown;
+            if (told.delta.stop_reason) |reason| state.stop = std.meta.stringToEnum(Stop, reason) orelse .unknown;
         },
         .message_stop => try end(arena, state, items, state.stop.item()),
         .@"error" => {
-            const event = try sse.json(struct { @"error": Fault = .{} }, arena, data, lenient);
+            const told = try sse.json(struct { @"error": Fault = .{} }, arena, data, lenient);
 
-            // A fault in the middle of an answer is one of the provider,
-            // whatever it calls it.
-            try end(arena, state, items, .{ .failed = event.@"error".category() orelse .unavailable });
+            // A fault of a type that the format does not know, in the
+            // middle of an answer, is one of the provider.
+            try end(arena, state, items, .{ .failed = told.@"error".category() orelse .unavailable });
         },
         .content_block_stop, .ping => {},
     }
@@ -259,15 +261,8 @@ fn add(arena: Allocator, state: *State, items: *std.ArrayList(Item), piece: Piec
         .thinking, .thinking_delta => .{ true, piece.thinking orelse return },
     };
 
-    // A block starts with a text of nothing, and a delta is never empty.
-    if (text.len == 0) return;
-
-    if (state.parts == 0 or state.hidden != hidden) {
-        state.parts = std.math.add(u32, state.parts, 1) catch return error.Malformed;
-        state.hidden = hidden;
-    }
-
-    try items.append(arena, .{ .delta = .{ .part = state.parts - 1, .hidden = hidden, .text = text } });
+    // A block starts with a text of nothing, which adds none.
+    if (try state.parts.add(hidden, text)) |delta| try items.append(arena, delta);
 }
 
 fn end(arena: Allocator, state: *State, items: *std.ArrayList(Item), item: Item) Allocator.Error!void {
@@ -347,10 +342,6 @@ test "a turn costs its text at three bytes to a token and what a message takes, 
     try testing.expectEqual(Cost{ .tokens = 3 + message_cost, .exact = false }, format.measure(bo, said(ann, "Hello!!")));
     try testing.expectEqual(Cost{ .tokens = 5 + message_cost, .exact = false }, format.measure(bo, thoughtful));
     try testing.expectEqual(Cost{ .tokens = 0, .exact = false }, format.measure(bo, said(ann, "")));
-
-    // To another speaker the thought was never shown, so the kernel never
-    // passes it; a hidden part that it does pass was meant for the speaker.
-    try testing.expectEqual(Cost{ .tokens = 10 + message_cost, .exact = false }, format.measure(ann, thoughtful));
 }
 
 /// An answer as the documentation of the provider writes one: a thought
@@ -499,6 +490,13 @@ test "an answer says its input once it counts any, and nothing after its end" {
         \\
         \\data: {"type":"an event of tomorrow","delta":7}
         \\
+        \\event: tomorrow
+        \\data: [DONE]
+        \\
+        \\data: not JSON
+        \\
+        \\data: {"type":7}
+        \\
         \\
     );
 
@@ -579,9 +577,8 @@ test "an event that is not what its type says is malformed" {
     defer arena.deinit();
 
     const malformed = [_][]const u8{
-        "data: not JSON\n\n",
-        "data: {}\n\n",
-        "data: {\"type\":7}\n\n",
+        "event: message_start\ndata: not JSON\n\n",
+        "event: ping\ndata: {}\n\n",
         "data: {\"type\":\"message_start\"}\n\n",
         "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-1}}}\n\n",
         "data: {\"type\":\"content_block_delta\"}\n\n",
@@ -599,8 +596,8 @@ test "an event that is not what its type says is malformed" {
     try testing.expectError(error.Malformed, format.decode(arena.allocator(), "{\"began\":7}\n", ""));
 }
 
-test "decoding arbitrary bytes does not crash" {
-    try testing.fuzz({}, fuzzDecode, .{ .corpus = &.{answer} });
+test "decoding arbitrary bytes does not crash, and a cut does not change the items" {
+    try testing.fuzz({}, fuzzDecode, .{ .corpus = &.{sse.seed(answer, answer.len / 3)} });
 }
 
 fn fuzzDecode(context: void, smith: *testing.Smith) !void {
@@ -609,12 +606,18 @@ fn fuzzDecode(context: void, smith: *testing.Smith) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    var bytes: [1024]u8 = undefined;
+    var bytes: [2048]u8 = undefined;
 
     const len = smith.slice(&bytes);
     const cut = smith.valueRangeAtMost(u32, 0, len);
-    const head = format.decode(arena.allocator(), "", bytes[0..cut]) catch return;
 
-    _ = format.decode(arena.allocator(), head.pending, bytes[cut..len]) catch return;
     _ = format.refuse(arena.allocator(), 400, bytes[0..len]);
+
+    // What decodes whole decodes in two pieces, into the same items.
+    const whole = format.decode(arena.allocator(), "", bytes[0..len]) catch return;
+    const head = try format.decode(arena.allocator(), "", bytes[0..cut]);
+    const tail = try format.decode(arena.allocator(), head.pending, bytes[cut..len]);
+    const items = try std.mem.concat(arena.allocator(), Item, &.{ head.items, tail.items });
+
+    try testing.expectEqualDeep(whole.items, items);
 }

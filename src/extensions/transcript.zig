@@ -27,12 +27,24 @@ pub fn role(speaker: effects.ParticipantId, turn: Turn) Role {
     return if (turn.author.eql(speaker)) .speaker else .other;
 }
 
+/// Whether a part is a thought of the speaker: a part of its own turn that
+/// it alone sees. What the speaker hid for some and not for all is no
+/// thought, and neither is what another hid for the speaker.
+fn thought(speaker: effects.ParticipantId, turn: Turn, part: effects.Part) bool {
+    if (!turn.author.eql(speaker)) return false;
+
+    return switch (part.visibility) {
+        .all => false,
+        .only => |seeing| seeing.len == 1 and seeing[0].eql(speaker),
+    };
+}
+
 /// The text of a part as a call carries it, or null when the call carries
-/// nothing of the part. A hidden part of the speaker's own turn is a
-/// thought, which returns to a provider as an attachment and never as
-/// text. A text of nothing says nothing, and a provider may refuse it.
-fn carried(of: Role, part: effects.Part) ?[]const u8 {
-    if (of == .speaker and part.visibility == .only) return null;
+/// nothing of the part. A thought returns to a provider as an attachment
+/// and never as text. A text of nothing says nothing, and a provider may
+/// refuse it.
+fn carried(speaker: effects.ParticipantId, turn: Turn, part: effects.Part) ?[]const u8 {
+    if (thought(speaker, turn, part)) return null;
 
     return switch (part.content) {
         .text => |text| if (text.len == 0) null else text,
@@ -41,15 +53,23 @@ fn carried(of: Role, part: effects.Part) ?[]const u8 {
 
 /// The bytes of text that a call by `speaker` carries of a turn.
 pub fn textLen(speaker: effects.ParticipantId, turn: Turn) usize {
-    const of = role(speaker, turn);
-
     var len: usize = 0;
 
     for (turn.parts) |part| {
-        if (carried(of, part)) |text| len += text.len;
+        if (carried(speaker, turn, part)) |text| len += text.len;
     }
 
     return len;
+}
+
+/// What a turn takes of a context window as a call by `speaker` carries
+/// it: its text at `token_len` bytes to a token, and what a message takes
+/// beside its text. Both numbers are the format's, and the count is an
+/// estimate. A turn of which the call carries nothing forms no message.
+pub fn cost(speaker: effects.ParticipantId, turn: Turn, token_len: usize, message_cost: u32) effects.format.Cost {
+    const len = textLen(speaker, turn);
+
+    return .{ .tokens = if (len == 0) 0 else estimate(len, token_len) +| message_cost, .exact = false };
 }
 
 /// The tokens of `len` bytes of text at `token_len` bytes to a token, and
@@ -74,7 +94,7 @@ pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Er
         const of = role(request.speaker, turn);
 
         for (turn.parts) |part| {
-            const text = carried(of, part) orelse continue;
+            const text = carried(request.speaker, turn, part) orelse continue;
 
             if (current) |before| {
                 if (before != of) try list.append(arena, .{ .role = before, .texts = try texts.toOwnedSlice(arena) });
@@ -153,6 +173,31 @@ test "a call carries no thought of its speaker, and what was hidden for the spea
 
     try testing.expectEqual(@as(usize, 13), textLen(bo, thoughtful));
     try testing.expectEqual(@as(usize, 17), textLen(bo, whispered));
+}
+
+test "what the speaker hid for some is no thought, and a call carries it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    // Bo whispers to Ann, and keeps a thought to itself.
+    const aside: Turn = .{ .author = bo, .name = "Bo", .parts = &.{
+        .{ .visibility = .{ .only = &.{ ann, bo } }, .content = .{ .text = "Meet me at noon." } },
+        .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "She will not come." } },
+        .{ .visibility = .{ .only = &.{} }, .content = .{ .text = "Nobody sees this." } },
+    } };
+
+    const made = try messages(arena.allocator(), true, asked(bo, &.{aside}));
+
+    try testing.expectEqual(@as(usize, 1), made.len);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Meet me at noon.", "Nobody sees this." }), made[0].texts);
+    try testing.expectEqual(@as(usize, 33), textLen(bo, aside));
+}
+
+test "a turn costs its text and what a message takes, and nothing when a call carries none of it" {
+    try testing.expectEqual(effects.format.Cost{ .tokens = 2 + 4, .exact = false }, cost(bo, said(ann, "Hello."), 3, 4));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 5 + 4, .exact = false }, cost(bo, thoughtful, 3, 4));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 9 + 4, .exact = false }, cost(ann, thoughtful, 3, 4));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, cost(bo, said(ann, ""), 3, 4));
 }
 
 test "a turn of which a call carries nothing forms no message" {

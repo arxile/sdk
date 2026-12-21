@@ -8,6 +8,7 @@ const std = @import("std");
 pub const anthropic = @import("format/anthropic.zig");
 pub const scripted = @import("format/scripted.zig");
 
+pub const answer = @import("answer.zig");
 pub const sse = @import("sse.zig");
 pub const status = @import("status.zig");
 pub const transcript = @import("transcript.zig");
