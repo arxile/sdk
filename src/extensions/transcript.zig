@@ -19,9 +19,16 @@ pub const Message = struct {
     texts: []const []const u8,
 };
 
+/// What a request of no message opens with, since a provider refuses a
+/// request that holds none. It stands where the first message of a
+/// scenario will.
+pub const opening = "Begin the conversation.";
+
 /// What closes a request that would end with a reply of the speaker, for
-/// an endpoint that continues no reply it is given.
-pub const closing = "Continue your last message from where it stopped.";
+/// an endpoint that continues no reply it is given: after a reply that was
+/// cut short, and after one that came to its end.
+pub const continuing = "Continue your last message from where it stopped.";
+pub const closing = "Write your next message.";
 
 pub fn role(speaker: effects.ParticipantId, turn: Turn) Role {
     return if (turn.author.eql(speaker)) .speaker else .other;
@@ -85,7 +92,8 @@ pub fn estimate(len: usize, token_len: usize) u32 {
 /// turn that continues a reply cut short begins where that reply stopped,
 /// in the same text. A request that would end with a reply of the speaker
 /// is closed with a message of its own, unless the endpoint continues a
-/// reply: `prefill`. The result lives in `arena`.
+/// reply: `prefill`. A request that would hold no message is opened with
+/// one. The result lives in `arena` or in static memory.
 pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Error![]const Message {
     var list: std.ArrayList(Message) = .empty;
     var texts: std.ArrayList([]const u8) = .empty;
@@ -126,11 +134,15 @@ pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Er
         }
     }
 
-    const last = current orelse return &.{};
+    const last = current orelse return &.{.{ .role = .other, .texts = &.{opening} }};
 
     try list.append(arena, .{ .role = last, .texts = try texts.toOwnedSlice(arena) });
 
-    if (last == .speaker and !prefill) try list.append(arena, .{ .role = .other, .texts = &.{closing} });
+    if (last == .speaker and !prefill) {
+        const cut = request.transcript[spoke.?].incomplete;
+
+        try list.append(arena, .{ .role = .other, .texts = if (cut) &.{continuing} else &.{closing} });
+    }
 
     return list.items;
 }
@@ -236,8 +248,23 @@ test "a turn of which a call carries nothing forms no message" {
     try testing.expectEqual(@as(usize, 1), made.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hello.", "Bo?" }), made[0].texts);
     try testing.expectEqual(@as(usize, 0), textLen(bo, silent));
-    try testing.expectEqual(@as(usize, 0), (try messages(arena.allocator(), false, asked(bo, &.{silent}))).len);
-    try testing.expectEqual(@as(usize, 0), (try messages(arena.allocator(), false, asked(bo, &.{}))).len);
+}
+
+test "a request that would hold no message is opened with one" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
+
+    for ([_][]const Turn{ &.{}, &.{silent}, &.{ said(ann, ""), silent } }) |turns| {
+        for ([_]bool{ false, true }) |prefill| {
+            const made = try messages(arena.allocator(), prefill, asked(bo, turns));
+
+            try testing.expectEqual(@as(usize, 1), made.len);
+            try testing.expectEqual(Role.other, made[0].role);
+            try testing.expectEqualDeep(@as([]const []const u8, &.{opening}), made[0].texts);
+        }
+    }
 }
 
 test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply" {
@@ -253,6 +280,22 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     try testing.expectEqualDeep(@as([]const []const u8, &.{closing}), closed[2].texts);
     try testing.expectEqual(@as(usize, 2), open.len);
     try testing.expectEqual(Role.speaker, open[1].role);
+
+    // A reply that was cut short is asked to go on, and no new one.
+    var cut = turns;
+
+    cut[1].incomplete = true;
+
+    const resumed = try messages(arena.allocator(), false, asked(bo, &cut));
+
+    try testing.expectEqualDeep(@as([]const []const u8, &.{continuing}), resumed[2].texts);
+
+    // The cut reply is the one that the last text is of, whatever follows
+    // it without a text of its own.
+    const silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
+    const trailed = try messages(arena.allocator(), false, asked(bo, &.{ cut[0], cut[1], silent }));
+
+    try testing.expectEqualDeep(@as([]const []const u8, &.{continuing}), trailed[2].texts);
 
     // To another speaker the same reply is a turn of someone else.
     try testing.expectEqual(@as(usize, 1), (try messages(arena.allocator(), false, asked(cy, &turns))).len);

@@ -36,7 +36,8 @@ $ arxile --endpoint http://127.0.0.1:8080/v1 --format chat_completions --model <
 - The address is `https`, or `http` to the machine itself.
 - The key is read from the environment and is never an argument. An endpoint that asks for none is given none.
 - A call carries the history of the chat as its speaker sees it, the model, and the `reserve` of the budget as the limit of the reply. The thoughts of the speaker stay out of it.
-- A history that ends with a reply of the speaker is closed with a turn that asks to continue. With `--quirk prefill` the request ends with that reply.
+- A history that ends with a reply of the speaker is closed with a turn that asks for the next message, or to continue when that reply was cut short. With `--quirk prefill` the request ends with that reply.
+- A history of which the call carries nothing, an empty chat among them, is opened with a turn that asks to begin.
 - A reply that continues one cut short is sent as one text with it.
 - A redirect is not followed, and a call whose provider stays silent for two minutes ends as `unavailable`.
 
