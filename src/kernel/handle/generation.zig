@@ -96,6 +96,29 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
     return .{ .generation = id };
 }
 
+/// Answers with the window that `start` would send at the head. It is a
+/// read, so a chat that is generating and a tree that is full answer too.
+pub fn preview(step: *Step, role: Role, params: Command.GenerationPreview) HandleError!Reply.GenerationPreview {
+    const located = try step.locate(role, params.chat);
+    const speaker = located.tree.participant(params.as) orelse return error.NotFound;
+
+    if (speaker.kind != .character) return error.InvalidParams;
+
+    if (!window_zig.valid(params.budget)) return error.InvalidParams;
+
+    const assembled = try assemble(step, located.tree, located.chat.chat.head, params.as, params.budget);
+
+    return .{
+        .first = assembled.first,
+        .entered = assembled.turns.len,
+        .cut = assembled.window.start,
+        .total = assembled.window.total,
+        .estimated = assembled.window.estimated,
+        .limit = assembled.window.limit,
+        .overflows = assembled.window.overflows,
+    };
+}
+
 pub fn cancel(step: *Step, params: Command.GenerationCancel) HandleError!Reply.Empty {
     const running = step.kernel.generations.get(params.generation) orelse return error.NotFound;
 

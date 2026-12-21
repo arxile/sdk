@@ -207,6 +207,14 @@ fn scenario(sweep: Sweep) !usize {
         .generation = cut.answer.?.reply.@"generation.start".generation,
     } });
 
+    const previewed = (try rig.command(operator, .{ .@"generation.preview" = .{
+        .chat = chat,
+        .as = bo,
+        .budget = .{ .window = long.len, .reserve = 16 },
+    } })).@"generation.preview";
+
+    try testing.expectEqual(@as(u64, 2), previewed.entered);
+
     // A window that does not hold the node at the head.
     const overflowed = try rig.settle(.{ .command = .{ .connection = operator, .command = .{ .@"generation.start" = .{
         .chat = chat,

@@ -66,13 +66,13 @@ A command is a JSON-RPC 2.0 request, its reply or its failure is a response, and
 
 | Kind | Names |
 |---|---|
-| Commands | `hello`, `tree.create`, `tree.read`, `chat.read`, `chat.move`, `node.append`, `generation.start`, `generation.cancel` |
+| Commands | `hello`, `tree.create`, `tree.read`, `chat.read`, `chat.move`, `node.append`, `generation.start`, `generation.cancel`, `generation.preview` |
 | Events | `tree.created`, `chat.created`, `chat.moved`, `node.added`, `generation.started`, `generation.delta`, `generation.finished`, `generation.canceled`, `generation.failed` |
 | Failures | `parse_error`, `invalid_request`, `unknown_command`, `invalid_params`, `forbidden`, `not_found`, `conflict`, `busy`, `full`, `failed` |
 
 A connection opens with `hello`. A command that changes a chat carries the head it expects, and is refused with `conflict` and the current head when the head differs.
 
-`generation.start` carries a budget in tokens: the context `window` of the model, the `reserve` kept for the reply, and `keep`, the share of the rest in thousandths that a cut leaves, which is half when left out. A history within the rest enters whole. One that passes it is cut down to the kept share in one step, so that the requests after it only grow, and a history whose last node does not fit ends the generation as `context_overflow`. A generated node carries its `provenance`: the version of the assembler, the first node its request held, and, for an operator and for its author, the tokens of the request as the core estimated them and as the provider reported them. The next request of the same speaker counts from the reported number and estimates only what was added since. The types under `share/protocol/message/` define every parameter and result. The version of the protocol is 0, which promises no compatibility between builds.
+`generation.start` carries a budget in tokens: the context `window` of the model, the `reserve` kept for the reply, and `keep`, the share of the rest in thousandths that a cut leaves, which is half when left out. A history within the rest enters whole. One that passes it is cut down to the kept share in one step, so that the requests after it only grow, and a history whose last node does not fit ends the generation as `context_overflow`. A generated node carries its `provenance`: the version of the assembler, the first node its request held, and, for an operator and for its author, the tokens of the request as the core estimated them and as the provider reported them. The next request of the same speaker counts from the reported number and estimates only what was added since. `generation.preview` takes the same budget and answers with the window a generation would send, in nodes and in tokens, without sending it. The types under `share/protocol/message/` define every parameter and result. The version of the protocol is 0, which promises no compatibility between builds.
 
 ## License
 

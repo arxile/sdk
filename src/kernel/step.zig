@@ -164,6 +164,7 @@ pub const Step = struct {
             .@"node.append" => |params| .{ .@"node.append" = try session.nodeAppend(step, role, params) },
             .@"generation.start" => |params| .{ .@"generation.start" = try generation.start(step, role, params) },
             .@"generation.cancel" => |params| .{ .@"generation.cancel" = try generation.cancel(step, params) },
+            .@"generation.preview" => |params| .{ .@"generation.preview" = try generation.preview(step, role, params) },
         };
     }
 
@@ -349,6 +350,9 @@ fn sender(name: protocol.command.Name) Sender {
         .@"chat.move",
         .@"generation.start",
         .@"generation.cancel",
+        // The counts of a preview measure what its speaker sees, hidden
+        // parts included.
+        .@"generation.preview",
         => .operator,
     };
 }

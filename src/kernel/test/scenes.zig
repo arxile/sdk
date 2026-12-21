@@ -173,6 +173,10 @@ const Scene = struct {
         return .{ .@"generation.start" = .{ .chat = scene.chat, .expect = expect, .as = as, .budget = budget } };
     }
 
+    fn preview(scene: Scene, as: ParticipantId, budget: model.Budget) Command {
+        return .{ .@"generation.preview" = .{ .chat = scene.chat, .as = as, .budget = budget } };
+    }
+
     fn generate(scene: Scene, bench: *Bench, as: ParticipantId) !GenerationId {
         const started = try bench.reply(operator, scene.start(try bench.head(scene), as, roomy));
 
@@ -527,6 +531,11 @@ test "a refused command leaves the state as it was" {
         .{ operator, scene.start(said, scene.bo, .{ .window = 8, .reserve = 9 }), .invalid_params },
         .{ operator, scene.start(said, scene.bo, .{ .window = 8, .reserve = 0, .keep = 0 }), .invalid_params },
         .{ operator, scene.start(said, scene.bo, .{ .window = 8, .reserve = 0, .keep = 1001 }), .invalid_params },
+        .{ ann_side, scene.preview(scene.bo, roomy), .forbidden },
+        .{ operator, scene.preview(scene.ann, roomy), .invalid_params },
+        .{ operator, scene.preview(.{ .bytes = @splat(0xee) }, roomy), .not_found },
+        .{ operator, scene.preview(scene.bo, .{ .window = 8, .reserve = 8 }), .invalid_params },
+        .{ operator, .{ .@"generation.preview" = .{ .chat = .{ .bytes = @splat(0xee) }, .as = scene.bo, .budget = roomy } }, .not_found },
         .{ ann_side, .{ .@"generation.cancel" = .{ .generation = .{ .bytes = @splat(0xee) } } }, .forbidden },
         .{ operator, .{ .@"generation.cancel" = .{ .generation = .{ .bytes = @splat(0xee) } } }, .not_found },
     };
@@ -919,6 +928,71 @@ test "a reported input stays with the node its generation leaves" {
     _ = try bench.report(empty, .{ .input = 7 });
 
     try testing.expectEqual(before, bench.kernel.fingerprint());
+}
+
+test "a preview names what a generation then sends and changes nothing" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+    const said, const answered = try talk(scene, &bench);
+
+    _ = try bench.reply(ann_side, scene.say(answered[3].node, scene.ann, comptime filled('e', 20)));
+    _ = try bench.reply(ann_side, scene.say(try bench.head(scene), scene.ann, comptime filled('f', 20)));
+
+    // Bo's last window began at Ann's third line and holds a hundred by
+    // now, so it is cut down to his last answer and what Ann said since.
+    const before = bench.kernel.fingerprint();
+    const output = try bench.send(operator, scene.preview(scene.bo, tight));
+    const previewed = output.answer.?.reply.@"generation.preview";
+
+    try testing.expectEqual(@as(usize, 0), output.deliveries.len);
+    try testing.expectEqual(@as(usize, 0), output.records.len);
+    try testing.expectEqual(@as(usize, 0), output.effects.len);
+    try testing.expectEqual(before, bench.kernel.fingerprint());
+
+    try testing.expect(answered[3].provenance.first.?.eql(said[2]));
+    try testing.expectEqual(@as(u64, 3), previewed.entered);
+    try testing.expectEqual(@as(u64, 3), previewed.cut);
+    try testing.expectEqual(@as(u64, 50), previewed.total);
+    try testing.expectEqual(@as(u64, 90), previewed.limit);
+    try testing.expect(previewed.estimated);
+    try testing.expect(!previewed.overflows);
+    try testing.expect(previewed.first.?.eql(answered[3].node));
+
+    // The reply lies in the arena that the next step takes back.
+    const entered = previewed.entered;
+    const total = previewed.total;
+    const sent = try scene.answer(&bench, scene.bo, tight, "0123456789");
+
+    try testing.expectEqual(entered, sent.turns);
+    try testing.expectEqual(total, sent.provenance.input.?.estimate);
+    try testing.expect(sent.provenance.first.?.eql(answered[3].node));
+}
+
+test "a preview answers for a busy chat and tells of an overflow" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+    const said = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, comptime filled('a', 20)))).@"node.append".node;
+
+    _ = try scene.generate(&bench, scene.bo);
+
+    const whole = (try bench.reply(operator, scene.preview(scene.cy, roomy))).@"generation.preview";
+
+    try testing.expectEqual(@as(u64, 1), whole.entered);
+    try testing.expectEqual(@as(u64, 0), whole.cut);
+    try testing.expectEqual(@as(u64, 20), whole.total);
+    try testing.expect(whole.first.?.eql(said));
+
+    // A rest of ten tokens, of which one is held back.
+    const small = (try bench.reply(operator, scene.preview(scene.cy, .{ .window = 20, .reserve = 10 }))).@"generation.preview";
+
+    try testing.expect(small.overflows);
+    try testing.expectEqual(@as(u64, 9), small.limit);
+    try testing.expectEqual(@as(u64, 20), small.total);
+    try testing.expect(small.first.?.eql(said));
 }
 
 test "a last node larger than the limit ends the generation before any call" {

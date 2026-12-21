@@ -15,6 +15,7 @@ pub const Name = enum {
     @"node.append",
     @"generation.start",
     @"generation.cancel",
+    @"generation.preview",
 };
 
 pub const Command = union(Name) {
@@ -26,6 +27,7 @@ pub const Command = union(Name) {
     @"node.append": NodeAppend,
     @"generation.start": GenerationStart,
     @"generation.cancel": GenerationCancel,
+    @"generation.preview": GenerationPreview,
 
     /// Opens a connection: settles the version of the protocol. A client
     /// does not choose its role; the reply tells the one it was given.
@@ -84,6 +86,15 @@ pub const Command = union(Name) {
     pub const GenerationCancel = struct {
         generation: id.GenerationId,
     };
+
+    /// Assembles the history a generation at the head would send, and
+    /// sends nothing.
+    pub const GenerationPreview = struct {
+        chat: id.ChatId,
+        /// The participant that would speak.
+        as: id.ParticipantId,
+        budget: model.Budget,
+    };
 };
 
 /// What an accepted command returns. It names what the command created; a
@@ -97,6 +108,7 @@ pub const Reply = union(Name) {
     @"node.append": NodeAppend,
     @"generation.start": GenerationStart,
     @"generation.cancel": Empty,
+    @"generation.preview": GenerationPreview,
 
     pub const Empty = struct {};
 
@@ -129,5 +141,26 @@ pub const Reply = union(Name) {
 
     pub const GenerationStart = struct {
         generation: id.GenerationId,
+    };
+
+    /// The window of a history, in the nodes the speaker sees and in
+    /// tokens.
+    pub const GenerationPreview = struct {
+        /// The first node that enters; null when none does.
+        first: ?id.NodeId,
+        /// The nodes that enter.
+        entered: u64,
+        /// The nodes this assembly cuts from where the last request of the
+        /// speaker began.
+        cut: u64,
+        total: u64,
+        /// The total holds an estimate, and the limit is lower for it.
+        estimated: bool,
+        /// The most the total may be.
+        limit: u64,
+        /// The last node alone is more than the limit, so a generation
+        /// would end as `context_overflow`. The window then holds that
+        /// node alone.
+        overflows: bool,
     };
 };
