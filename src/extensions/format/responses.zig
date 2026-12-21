@@ -98,18 +98,15 @@ const Response = struct {
     incomplete_details: ?struct { reason: ?[]const u8 = null } = null,
     @"error": ?chat.Fault = null,
 
-    /// Why a response is incomplete.
-    const Reason = enum { max_output_tokens, content_filter };
-
+    /// How a response that is incomplete ends its answer. The provider
+    /// stopped the reply before its own end, at a limit of tokens, of
+    /// messages, or of time, and the reply is cut whichever it was; only
+    /// a filter says that the provider would not go on.
     fn incomplete(response: Response) Item {
-        const details = response.incomplete_details orelse return .{ .failed = .invalid_response };
-        const reason = std.meta.stringToEnum(Reason, details.reason orelse "") orelse
-            return .{ .failed = .invalid_response };
+        const details = response.incomplete_details orelse return .truncated;
+        const filtered = std.mem.eql(u8, details.reason orelse "", "content_filter");
 
-        return switch (reason) {
-            .max_output_tokens => .truncated,
-            .content_filter => .{ .failed = .refused },
-        };
+        return if (filtered) .{ .failed = .refused } else .truncated;
     }
 };
 
@@ -155,7 +152,7 @@ fn take(arena: Allocator, state: *State, items: *std.ArrayList(Item), event: sse
             const told = try sse.json(struct { response: Response = .{} }, arena, data, lenient);
 
             try count(arena, items, told.response);
-            try end(arena, state, items, told.response.incomplete());
+            try end(arena, state, items, if (state.refused) .{ .failed = .refused } else told.response.incomplete());
         },
         .@"response.failed" => {
             const told = try sse.json(struct { response: Response = .{} }, arena, data, lenient);
@@ -164,7 +161,10 @@ fn take(arena: Allocator, state: *State, items: *std.ArrayList(Item), event: sse
             try end(arena, state, items, .{ .failed = fault.category() orelse .unavailable });
         },
         .@"error" => {
-            const fault = try sse.json(chat.Fault, arena, data, lenient);
+            // The event holds the fault itself, or holds it as the body
+            // of an answer that is no success does.
+            const told = try sse.json(struct { code: std.json.Value = .null, @"error": ?chat.Fault = null }, arena, data, lenient);
+            const fault = told.@"error" orelse chat.Fault{ .code = told.code };
 
             // A fault in the middle of an answer is one of the provider,
             // unless it says otherwise.
@@ -317,14 +317,16 @@ test "an answer ends as its last event says" {
         .{ ending("{\"type\":\"response.completed\"}"), .finished },
         .{ ending("{\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}"), .truncated },
         .{ ending("{\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"content_filter\"}}}"), .{ .failed = .refused } },
-        .{ ending("{\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"a reason of tomorrow\"}}}"), .{ .failed = .invalid_response } },
-        .{ ending("{\"type\":\"response.incomplete\",\"response\":{}}"), .{ .failed = .invalid_response } },
+        .{ ending("{\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"reasoning_deadline_exceeded\"}}}"), .truncated },
+        .{ ending("{\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"a reason of tomorrow\"}}}"), .truncated },
+        .{ ending("{\"type\":\"response.incomplete\",\"response\":{}}"), .truncated },
         .{ ending("{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"Slow down.\"}}}"), .{ .failed = .rate_limited } },
         .{ ending("{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\",\"message\":\"Sorry.\"}}}"), .{ .failed = .unavailable } },
         .{ ending("{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_prompt\",\"message\":\"No.\"}}}"), .{ .failed = .invalid_request } },
         .{ ending("{\"type\":\"response.failed\",\"response\":{}}"), .{ .failed = .unavailable } },
         .{ ending("{\"type\":\"error\",\"code\":\"context_length_exceeded\",\"message\":\"Too long.\",\"param\":null}"), .{ .failed = .context_overflow } },
         .{ ending("{\"type\":\"error\",\"code\":null,\"message\":\"Something broke.\"}"), .{ .failed = .unavailable } },
+        .{ ending("{\"type\":\"error\",\"error\":{\"code\":\"slow_down\",\"message\":\"Slow down.\"}}"), .{ .failed = .rate_limited } },
     };
 
     for (cases) |case| {
@@ -356,6 +358,17 @@ test "a reply that the model declined keeps its words and fails as refused" {
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = false, .text = "not." } }, decoded.items[1]);
     try testing.expectEqual(@as(u64, 9), decoded.items[2].input);
     try testing.expectEqual(Category.refused, decoded.items[3].failed);
+
+    // A refusal that was cut at the limit is a refusal still.
+    const cut = try format.decode(arena.allocator(), "",
+        \\data: {"type":"response.refusal.delta","delta":"I will "}
+        \\
+        \\data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+        \\
+        \\
+    );
+
+    try testing.expectEqual(Category.refused, cut.items[1].failed);
 }
 
 test "an event that the format does not read tells nothing, and nothing follows the end" {

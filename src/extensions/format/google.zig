@@ -157,6 +157,8 @@ const Stop = enum {
     PROHIBITED_CONTENT,
     SPII,
     IMAGE_SAFETY,
+    IMAGE_PROHIBITED_CONTENT,
+    IMAGE_RECITATION,
     OTHER,
     MALFORMED_FUNCTION_CALL,
     UNEXPECTED_TOOL_CALL,
@@ -177,6 +179,8 @@ const Stop = enum {
             .PROHIBITED_CONTENT,
             .SPII,
             .IMAGE_SAFETY,
+            .IMAGE_PROHIBITED_CONTENT,
+            .IMAGE_RECITATION,
             => .{ .failed = .refused },
             // A request holds no tool, and the rest say that the provider
             // could not make an answer of what the model wrote.
@@ -192,11 +196,89 @@ const Stop = enum {
 };
 
 const Fault = struct {
-    /// The status of an HTTP answer, or a name at a newer server.
+    /// The status of an HTTP answer, or the name of the fault at a newer
+    /// server.
     code: std.json.Value = .null,
+    /// The name of the fault where `code` is a status.
+    status: ?[]const u8 = null,
+    details: []const struct { reason: ?[]const u8 = null } = &.{},
 
-    /// Null for a fault that says nothing the format reads.
+    /// The names of a fault, in the two ways the provider writes them,
+    /// and the reason by which it tells a key that is none.
+    const Name = enum {
+        API_KEY_INVALID,
+        UNAUTHENTICATED,
+        PERMISSION_DENIED,
+        RESOURCE_EXHAUSTED,
+        INTERNAL,
+        UNAVAILABLE,
+        DEADLINE_EXCEEDED,
+        INVALID_ARGUMENT,
+        FAILED_PRECONDITION,
+        NOT_FOUND,
+        authentication,
+        permission_denied,
+        payment_required,
+        rate_limit_exceeded,
+        quota_exceeded,
+        api_error,
+        service_unavailable,
+        deadline_exceeded,
+        invalid_request,
+        failed_precondition,
+        not_found,
+        model_not_found,
+
+        fn category(name: Name) Category {
+            return switch (name) {
+                .API_KEY_INVALID,
+                .UNAUTHENTICATED,
+                .PERMISSION_DENIED,
+                .authentication,
+                .permission_denied,
+                .payment_required,
+                => .auth,
+                .RESOURCE_EXHAUSTED, .rate_limit_exceeded, .quota_exceeded => .rate_limited,
+                .INTERNAL,
+                .UNAVAILABLE,
+                .DEADLINE_EXCEEDED,
+                .api_error,
+                .service_unavailable,
+                .deadline_exceeded,
+                => .unavailable,
+                .INVALID_ARGUMENT,
+                .FAILED_PRECONDITION,
+                .NOT_FOUND,
+                .invalid_request,
+                .failed_precondition,
+                .not_found,
+                .model_not_found,
+                => .invalid_request,
+            };
+        }
+    };
+
+    /// Null for a fault that says nothing the format knows. A reason comes
+    /// first, since it tells a key that is none from a request that is
+    /// wrong, which share a name and a status.
     fn category(fault: Fault) ?Category {
+        for (fault.details) |detail| {
+            const name = std.meta.stringToEnum(Name, detail.reason orelse continue) orelse continue;
+
+            return name.category();
+        }
+
+        const code: ?[]const u8 = switch (fault.code) {
+            .string => |name| name,
+            else => null,
+        };
+
+        for ([_]?[]const u8{ fault.status, code }) |candidate| {
+            const name = std.meta.stringToEnum(Name, candidate orelse continue) orelse continue;
+
+            return name.category();
+        }
+
         return switch (fault.code) {
             .integer => |status| status_zig.category(std.math.cast(u16, status) orelse 0),
             else => null,
@@ -262,13 +344,11 @@ fn end(arena: Allocator, state: *State, items: *std.ArrayList(Item), item: Item)
     state.ended = true;
 }
 
-/// The body of an answer that is no success names its fault after the
-/// status, so the status says all of it.
 fn refuse(arena: Allocator, status: u16, body: []const u8) Category {
-    _ = arena;
-    _ = body;
+    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, lenient) catch
+        return status_zig.category(status);
 
-    return status_zig.category(status);
+    return refused.@"error".category() orelse status_zig.category(status);
 }
 
 const testing = std.testing;
@@ -410,6 +490,8 @@ test "a request that the provider refused whole, and a fault in the middle of an
         .{ "{\"error\":{\"code\":429,\"message\":\"Slow down.\",\"status\":\"RESOURCE_EXHAUSTED\"}}", .rate_limited },
         .{ "{\"error\":{\"code\":503,\"message\":\"Busy.\",\"status\":\"UNAVAILABLE\"}}", .unavailable },
         .{ "{\"error\":{\"code\":\"a name of tomorrow\",\"message\":\"Something broke.\"}}", .unavailable },
+        .{ "{\"error\":{\"code\":\"quota_exceeded\",\"message\":\"Slow down.\"}}", .rate_limited },
+        .{ "{\"error\":{\"message\":\"No.\",\"status\":\"PERMISSION_DENIED\"}}", .auth },
     };
 
     for (cases) |case| {
@@ -450,17 +532,33 @@ test "an answer says its input once, and nothing after its end" {
     try testing.expectEqual(@as(usize, 0), late.items.len);
 }
 
-test "an answer that is no success is told by its status" {
+test "an answer that is no success is told by its reason, its name, or else its status" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const body = "{\"error\":{\"code\":400,\"message\":\"API key not valid.\",\"status\":\"INVALID_ARGUMENT\"}}";
+    const wrong = "{\"error\":{\"code\":400,\"message\":\"Bad request.\",\"status\":\"INVALID_ARGUMENT\"}}";
 
-    try testing.expectEqual(Category.invalid_request, format.refuse(arena.allocator(), 400, body));
-    try testing.expectEqual(Category.auth, format.refuse(arena.allocator(), 401, body));
-    try testing.expectEqual(Category.auth, format.refuse(arena.allocator(), 403, ""));
-    try testing.expectEqual(Category.rate_limited, format.refuse(arena.allocator(), 429, "<html>"));
-    try testing.expectEqual(Category.unavailable, format.refuse(arena.allocator(), 503, body));
+    // A key that is none comes with the name and the status of a request
+    // that is wrong, and only its reason tells the two apart.
+    const keyless = "{\"error\":{\"code\":400,\"message\":\"API key not valid.\",\"status\":\"INVALID_ARGUMENT\"," ++
+        "\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\"}]}}";
+
+    const cases = [_]struct { u16, []const u8, Category }{
+        .{ 400, wrong, .invalid_request },
+        .{ 400, keyless, .auth },
+        .{ 429, "{\"error\":{\"code\":429,\"message\":\"Slow down.\",\"status\":\"RESOURCE_EXHAUSTED\"}}", .rate_limited },
+        .{ 401, "{\"error\":{\"code\":\"authentication\",\"message\":\"No.\"}}", .auth },
+        .{ 500, "{\"error\":{\"code\":\"service_unavailable\",\"message\":\"Busy.\"}}", .unavailable },
+        .{ 403, "", .auth },
+        .{ 429, "<html>", .rate_limited },
+        .{ 503, "{\"error\":7}", .unavailable },
+    };
+
+    for (cases) |case| {
+        const status, const body, const expected = case;
+
+        try testing.expectEqual(expected, format.refuse(arena.allocator(), status, body));
+    }
 }
 
 test "a chunk that is not what the format reads is malformed" {
@@ -495,6 +593,8 @@ fn fuzzDecode(context: void, smith: *testing.Smith) !void {
 
     const len = smith.slice(&bytes);
     const cut = smith.valueRangeAtMost(u32, 0, len);
+
+    _ = format.refuse(arena.allocator(), 400, bytes[0..len]);
 
     // What decodes whole decodes in two pieces, into the same items.
     const whole = format.decode(arena.allocator(), "", bytes[0..len]) catch return;
