@@ -89,6 +89,8 @@ const State = struct {
     parts: answer_zig.Parts = .{},
     /// Why the answer stops, which it says before the event that ends it.
     stop: Stop = .none,
+    /// The answer has said what its request took.
+    counted: bool = false,
 
     /// An answer says when it ends; one that only stops was cut.
     pub fn cut(state: State) Item {
@@ -103,10 +105,8 @@ const State = struct {
         switch (try sse.kind(Kind, arena, event) orelse return null) {
             .message_start => {
                 const told = try sse.json(struct { message: struct { usage: Usage = .{} } }, arena, data, sse.lenient);
-                const input = told.message.usage.input();
 
-                // A provider that does not count says zero, which is no report.
-                if (input != 0) try items.append(arena, .{ .input = input });
+                try state.count(arena, items, told.message.usage);
             },
             .content_block_start => {
                 const told = try sse.json(struct { content_block: Piece }, arena, data, sse.lenient);
@@ -119,7 +119,14 @@ const State = struct {
                 try state.add(arena, items, told.delta);
             },
             .message_delta => {
-                const told = try sse.json(struct { delta: struct { stop_reason: ?[]const u8 = null } }, arena, data, sse.lenient);
+                const told = try sse.json(struct {
+                    delta: struct { stop_reason: ?[]const u8 = null },
+                    usage: ?Usage = null,
+                }, arena, data, sse.lenient);
+
+                // A server that speaks this API for another provider learns
+                // the input only as the answer ends.
+                if (told.usage) |usage| try state.count(arena, items, usage);
 
                 if (told.delta.stop_reason) |reason| state.stop = std.meta.stringToEnum(Stop, reason) orelse .unknown;
             },
@@ -135,6 +142,18 @@ const State = struct {
         }
 
         return null;
+    }
+
+    /// Reports what the request took, once. A provider that does not count
+    /// yet says zero, which is no report.
+    fn count(state: *State, arena: Allocator, items: *std.ArrayList(Item), usage: Usage) Allocator.Error!void {
+        const input = usage.input();
+
+        if (state.counted or input == 0) return;
+
+        state.counted = true;
+
+        try items.append(arena, .{ .input = input });
     }
 
     /// Adds the text of a piece to the part of its kind.
@@ -457,6 +476,26 @@ test "an answer says its input once it counts any, and nothing after its end" {
     );
 
     try testing.expectEqual(@as(usize, 0), silent.items.len);
+
+    // An answer that counts nothing at its start may count as it ends,
+    // and one that counted at its start says so no second time.
+    const late = try effects.format.check.read(arena.allocator(), format, &.{
+        \\data: {"type":"message_start","message":{"usage":{"input_tokens":0,"cache_read_input_tokens":null}}}
+        \\
+        \\data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":47,"cache_read_input_tokens":0}}
+        \\
+        \\data: {"type":"message_delta","delta":{},"usage":{"input_tokens":48}}
+        \\
+        \\data: {"type":"message_delta","delta":{},"usage":null}
+        \\
+        \\data: {"type":"message_stop"}
+        \\
+        \\
+    });
+
+    try testing.expectEqual(@as(usize, 2), late.len);
+    try testing.expectEqual(@as(u64, 47), late[0].input);
+    try testing.expectEqual(.finished, std.meta.activeTag(late[1]));
 
     const ended = try effects.format.check.read(arena.allocator(), format, &.{
         comptime stopping("\"end_turn\"") ++ stopping("\"max_tokens\""),
