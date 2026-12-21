@@ -76,18 +76,27 @@ fn blank(text: []const u8) bool {
     return true;
 }
 
-/// The bytes of text that a call by `speaker` carries of a turn, a blank
-/// text counted as none.
+/// The bytes of text that a call by `speaker` carries of a turn.
 fn textLen(speaker: effects.ParticipantId, turn: Turn) usize {
     var len: usize = 0;
 
     for (turn.parts) |part| {
-        const text = carried(speaker, turn, part) orelse continue;
-
-        if (!blank(text)) len += text.len;
+        if (carried(speaker, turn, part)) |text| len += text.len;
     }
 
     return len;
+}
+
+/// Whether a call by `speaker` carries a text of a turn that is not blank,
+/// so that the turn forms a message or joins one.
+fn speaks(speaker: effects.ParticipantId, turn: Turn) bool {
+    for (turn.parts) |part| {
+        const text = carried(speaker, turn, part) orelse continue;
+
+        if (!blank(text)) return true;
+    }
+
+    return false;
 }
 
 /// The bytes of text a token stands for. The providers count with
@@ -109,11 +118,13 @@ pub const measure: effects.format.Measure = .{
 };
 
 /// What a turn takes of a context window as a call by `speaker` carries
-/// it. A turn of which the call carries nothing forms no message.
+/// it. A turn of which the call carries nothing forms no message, and
+/// neither does one of blank texts alone, whose bytes still count, since
+/// they may go on in a reply cut short.
 fn cost(speaker: effects.ParticipantId, turn: Turn) effects.format.Cost {
-    const len = textLen(speaker, turn);
+    const beside: u32 = if (speaks(speaker, turn)) message_cost else 0;
 
-    return .{ .tokens = if (len == 0) 0 else estimate(len) +| message_cost, .exact = false };
+    return .{ .tokens = estimate(textLen(speaker, turn)) +| beside, .exact = false };
 }
 
 /// The tokens of `len` bytes of text, and more than any window holds for a
@@ -126,18 +137,21 @@ fn estimate(len: usize) u32 {
 
 /// The messages of a request. Consecutive turns of one role form one
 /// message, and a turn of which the call carries nothing forms none. A
-/// blank text is passed over, unless it goes on in a reply cut short. A
-/// turn that continues a reply cut short begins where that reply stopped,
-/// in the same text. A request that would end with a reply of the speaker
-/// is closed with a message of its own, unless the endpoint continues a
-/// reply: `prefill`. A request that would hold no message is opened with
-/// one. The result lives in `arena` or in static memory.
+/// blank text is passed over, unless it parts two pieces of a reply cut
+/// short. A turn that continues a reply cut short begins where that reply
+/// stopped, in the same text. A request that would end with a reply of the
+/// speaker is closed with a message of its own, unless the endpoint
+/// continues a reply: `prefill`. A request that would hold no message is
+/// opened with one. The result lives in `arena` or in static memory.
 pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Error![]const Message {
     var list: std.ArrayList(Message) = .empty;
     var texts: std.ArrayList([]const u8) = .empty;
     var current: ?Role = null;
     // The turn that the last text is of.
     var spoke: ?usize = null;
+    // The blank texts passed over since the last text. They stand before
+    // what goes on in it.
+    var pending: []const u8 = "";
 
     for (request.transcript, 0..) |turn, index| {
         const of = role(request.speaker, turn);
@@ -154,15 +168,21 @@ pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Er
             if (continues) {
                 const cut = &texts.items[texts.items.len - 1];
 
-                cut.* = try std.mem.concat(arena, u8, &.{ cut.*, text });
+                cut.* = try std.mem.concat(arena, u8, &.{ cut.*, pending, text });
+                pending = "";
                 spoke = index;
                 continues = false;
 
                 continue;
             }
 
-            if (blank(text)) continue;
+            if (blank(text)) {
+                pending = try std.mem.concat(arena, u8, &.{ pending, text });
 
+                continue;
+            }
+
+            pending = "";
             spoke = index;
 
             if (current) |before| {
@@ -362,8 +382,11 @@ test "a blank text forms no message, and goes on in a reply cut short" {
 
     try testing.expectEqual(@as(usize, 1), made.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hello.", "Bo?" }), made[0].texts);
-    try testing.expectEqual(@as(usize, 3), textLen(bo, spaced));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, cost(bo, said(bo, "\n\n")));
+
+    // A blank text counts its bytes, and a turn of blank texts alone
+    // nothing beside them.
+    try testing.expectEqual(effects.format.Cost{ .tokens = 6 + message_cost, .exact = false }, cost(bo, spaced));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 1, .exact = false }, cost(bo, said(bo, "\n\n")));
 
     // A request of blank turns alone holds no message.
     const opened = try messages(arena.allocator(), false, asked(bo, &.{said(ann, " ")}));
@@ -386,6 +409,25 @@ test "a blank text forms no message, and goes on in a reply cut short" {
     const joined = try messages(arena.allocator(), true, asked(bo, &.{ cut, gap, said(bo, "morning.") }));
 
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Good morning."}), joined[0].texts);
+
+    // So is one that ends the piece cut short, behind a thought.
+    const trailed: Turn = .{ .author = bo, .name = "Bo", .incomplete = true, .parts = &.{
+        .{ .visibility = .all, .content = .{ .text = "Let me look." } },
+        .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "Where is it?" } },
+        .{ .visibility = .all, .content = .{ .text = "\n" } },
+        .{ .visibility = .all, .content = .{ .text = "\n" } },
+    } };
+
+    const parted = try messages(arena.allocator(), true, asked(bo, &.{ trailed, said(bo, "Found it.") }));
+
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"Let me look.\n\nFound it."}), parted[0].texts);
+
+    // A blank text that nothing goes on in is gone with the next text.
+    const apart = try messages(arena.allocator(), true, asked(bo, &.{ trailed, said(ann, "Well?"), said(bo, "Found it.") }));
+
+    try testing.expectEqual(@as(usize, 3), apart.len);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"Let me look."}), apart[0].texts);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"Found it."}), apart[2].texts);
 }
 
 test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply" {
