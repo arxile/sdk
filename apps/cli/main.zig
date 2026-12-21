@@ -25,8 +25,8 @@ const usage =
     \\  --endpoint <address>   call the provider at <address> for each generation;
     \\                         https, or http to this machine alone
     \\  --format <name>        write the calls in this wire format: scripted,
-    \\                         which is the default, anthropic, or
-    \\                         chat_completions
+    \\                         which is the default, anthropic,
+    \\                         chat_completions, responses, or google
     \\  --model <name>         ask for this model
     \\  --key-env <variable>   send the key held in this variable of the
     \\                         environment; a key is never an argument

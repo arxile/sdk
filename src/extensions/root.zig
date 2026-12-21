@@ -7,6 +7,8 @@ const std = @import("std");
 
 pub const anthropic = @import("format/anthropic.zig");
 pub const chat_completions = @import("format/chat_completions.zig");
+pub const google = @import("format/google.zig");
+pub const responses = @import("format/responses.zig");
 pub const scripted = @import("format/scripted.zig");
 
 pub const answer = @import("answer.zig");

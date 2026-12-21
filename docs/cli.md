@@ -5,7 +5,7 @@
 | Flag | Does |
 |---|---|
 | `--endpoint <address>` | Calls the provider at `<address>` for each generation |
-| `--format <name>` | Writes the calls in this wire format: `scripted`, which is the default, `anthropic`, or `chat_completions` |
+| `--format <name>` | Writes the calls in this wire format: `scripted`, which is the default, `anthropic`, `chat_completions`, `responses`, or `google` |
 | `--model <name>` | Asks for this model; a format other than `scripted` needs it |
 | `--key-env <variable>` | Sends the key held in this variable of the environment |
 | `--quirk <name>` | Says what the endpoint does, once for each quirk |
@@ -27,11 +27,15 @@ $ arxile --endpoint http://127.0.0.1:8080/v1 --format chat_completions --model <
 |---|---|---|---|
 | `anthropic` | The Anthropic Messages API | `/v1/messages` | `x-api-key` |
 | `chat_completions` | The OpenAI Chat Completions API, as the servers of many providers and the local ones speak it | `/chat/completions` | `authorization: Bearer` |
+| `responses` | The OpenAI Responses API, with nothing stored at the provider | `/responses` | `authorization: Bearer` |
+| `google` | The Gemini API of Google, `streamGenerateContent` | `/models/<model>:streamGenerateContent?alt=sse` | `x-goog-api-key` |
+
+The address of an endpoint ends where the path of its format begins: `https://api.anthropic.com`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta`.
 
 | Quirk | The endpoint |
 |---|---|
 | `prefill` | Continues a reply that ends its request |
-| `max_tokens` | Knows the limit of a reply only by that name, and not as `max_completion_tokens` |
+| `max_tokens` | Knows the limit of a reply only by that name, and not as `max_completion_tokens`; `chat_completions` alone reads it |
 
 - The address is `https`, or `http` to the machine itself.
 - The key is read from the environment and is never an argument. An endpoint that asks for none is given none.

@@ -64,12 +64,16 @@ pub const Dialect = enum {
     scripted,
     anthropic,
     chat_completions,
+    responses,
+    google,
 
     pub fn format(dialect: Dialect) effects.format.Format {
         return switch (dialect) {
             .scripted => extensions.scripted.format,
             .anthropic => extensions.anthropic.format,
             .chat_completions => extensions.chat_completions.format,
+            .responses => extensions.responses.format,
+            .google => extensions.google.format,
         };
     }
 };

@@ -58,16 +58,23 @@ const Body = struct {
     /// Asks for what the request took, which a chunk before the end tells.
     stream_options: struct { include_usage: bool = true } = .{},
     messages: []const Message,
-
-    const Message = struct {
-        role: enum { user, assistant },
-        content: []const u8,
-    };
 };
 
-fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
+/// A message as this API and the Responses API after it write one.
+pub const Message = struct {
+    role: enum { user, assistant },
+    content: []const u8,
+};
+
+/// The messages of a request, each as one string of its texts. The result
+/// lives in `arena`.
+pub fn written(
+    arena: Allocator,
+    target: effects.format.Target,
+    request: effects.Request.Generate,
+) Allocator.Error![]const Message {
     const turns = try transcript.messages(arena, target.prefill, request);
-    const messages = try arena.alloc(Body.Message, turns.len);
+    const messages = try arena.alloc(Message, turns.len);
 
     for (turns, messages) |turn, *message| {
         message.* = .{
@@ -79,11 +86,15 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         };
     }
 
+    return messages;
+}
+
+fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
     const body = try std.json.Stringify.valueAlloc(arena, Body{
         .model = target.model,
         .max_completion_tokens = if (target.max_tokens) null else request.reply,
         .max_tokens = if (target.max_tokens) request.reply else null,
-        .messages = messages,
+        .messages = try written(arena, target, request),
     }, .{ .emit_null_optional_fields = false });
 
     return .{
@@ -153,21 +164,31 @@ const Chunk = struct {
     };
 };
 
-const Fault = struct {
+/// A fault as this API and the Responses API after it tell one.
+pub const Fault = struct {
     type: ?[]const u8 = null,
     /// A name at some servers and the status of an HTTP answer at others.
     code: std.json.Value = .null,
 
-    /// The names of a fault that say more than a status does.
+    /// The names of a fault that say more than a status does, or that
+    /// come where no status does, in the middle of an answer.
     const Name = enum {
         context_length_exceeded,
         exceed_context_size_error,
         insufficient_quota,
+        credit_balance_exhausted,
+        project_spend_limit_exceeded,
+        rate_limit_exceeded,
+        slow_down,
+        server_error,
+        server_is_overloaded,
+        invalid_prompt,
+        model_not_found,
     };
 
     /// Null for a fault that says nothing the format knows. A name comes
     /// before a status, since it says more.
-    fn category(fault: Fault) ?Category {
+    pub fn category(fault: Fault) ?Category {
         const code: ?[]const u8 = switch (fault.code) {
             .string => |name| name,
             else => null,
@@ -178,7 +199,12 @@ const Fault = struct {
 
             return switch (name) {
                 .context_length_exceeded, .exceed_context_size_error => .context_overflow,
-                .insufficient_quota => .auth,
+                // A balance that ran out withholds the account, where a
+                // rate that was passed only asks to wait.
+                .insufficient_quota, .credit_balance_exhausted, .project_spend_limit_exceeded => .auth,
+                .rate_limit_exceeded, .slow_down => .rate_limited,
+                .server_error, .server_is_overloaded => .unavailable,
+                .invalid_prompt, .model_not_found => .invalid_request,
             };
         }
 
