@@ -29,9 +29,10 @@ pub const Parts = struct {
 };
 
 /// The tokens that the member `name` of `usage` tells, or null when it
-/// tells none. A count is a whole number that is not negative. Anything
-/// else is no count and no fault: the core estimates what no provider
-/// tells, and an answer is not lost to its accounting.
+/// tells none. A count is a whole number that is not negative, however a
+/// server writes it: as `125`, as `125.0`, or wider than the parser reads
+/// a number. Anything else is no count and no fault: the core estimates
+/// what no provider tells, and an answer is not lost to its accounting.
 pub fn count(usage: std.json.Value, name: []const u8) ?u64 {
     const members = switch (usage) {
         .object => |members| members,
@@ -40,6 +41,8 @@ pub fn count(usage: std.json.Value, name: []const u8) ?u64 {
 
     return switch (members.get(name) orelse return null) {
         .integer => |tokens| std.math.cast(u64, tokens),
+        .float => |tokens| if (tokens >= 0 and tokens < 0x1p64 and @round(tokens) == tokens) @intFromFloat(tokens) else null,
+        .number_string => |digits| std.fmt.parseInt(u64, digits, 10) catch null,
         else => null,
     };
 }
@@ -67,13 +70,18 @@ test "a count is a whole number that is not negative, and anything else is none"
     defer arena.deinit();
 
     const usage = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(),
-        \\{"whole":125,"none":0,"below":-1,"broken":12.5,"wide":1e30,"text":"125","absent":null,"nested":{"whole":1}}
+        \\{"whole":125,"none":0,"pointed":125.0,"powered":1e2,"large":18446744073709551615,
+        \\ "below":-1,"under":-1.0,"broken":12.5,"wide":1e30,"over":18446744073709551616,
+        \\ "text":"125","absent":null,"nested":{"whole":1}}
     , .{});
 
     try testing.expectEqual(@as(?u64, 125), count(usage, "whole"));
     try testing.expectEqual(@as(?u64, 0), count(usage, "none"));
+    try testing.expectEqual(@as(?u64, 125), count(usage, "pointed"));
+    try testing.expectEqual(@as(?u64, 100), count(usage, "powered"));
+    try testing.expectEqual(@as(?u64, std.math.maxInt(u64)), count(usage, "large"));
 
-    for ([_][]const u8{ "below", "broken", "wide", "text", "absent", "nested", "missing" }) |name| {
+    for ([_][]const u8{ "below", "under", "broken", "wide", "over", "text", "absent", "nested", "missing" }) |name| {
         try testing.expectEqual(null, count(usage, name));
     }
 

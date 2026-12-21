@@ -227,6 +227,8 @@ test "a line that is not an item is malformed" {
         "{\"delta\":{\"part\":0,\"hidden\":false}}\n",
         "{\"delta\":{\"part\":-1,\"hidden\":false,\"text\":\"a\"}}\n",
         "{\"failed\":\"tired\"}\n",
+        "{\"failed\":{\"category\":\"tired\"}}\n",
+        "{\"failed\":{\"message\":\"No.\"}}\n",
         "{\"stopped\":{}}\n",
         "{\"finished\":{}} {\"finished\":{}}\n",
     };
