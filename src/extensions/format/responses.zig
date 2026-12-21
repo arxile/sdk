@@ -127,17 +127,22 @@ const State = struct {
                 const told = try sse.json(struct { response: Response = .{} }, arena, data, sse.lenient);
                 const fault = told.response.@"error" orelse chat.Fault{};
 
-                return .{ .failed = fault.category() orelse .unavailable };
+                return .{ .failed = fault.told(.unavailable) };
             },
             .@"error" => {
                 // The event holds the fault itself, or holds it as the body
                 // of an answer that is no success does.
-                const told = try sse.json(struct { code: std.json.Value = .null, @"error": ?chat.Fault = null }, arena, data, sse.lenient);
-                const fault = told.@"error" orelse chat.Fault{ .code = told.code };
+                const told = try sse.json(struct {
+                    code: std.json.Value = .null,
+                    message: std.json.Value = .null,
+                    @"error": ?chat.Fault = null,
+                }, arena, data, sse.lenient);
+
+                const fault = told.@"error" orelse chat.Fault{ .code = told.code, .message = told.message };
 
                 // A fault in the middle of an answer is one of the provider,
                 // unless it says otherwise.
-                return .{ .failed = fault.category() orelse .unavailable };
+                return .{ .failed = fault.told(.unavailable) };
             },
         }
 
@@ -192,11 +197,13 @@ fn count(arena: Allocator, items: *std.ArrayList(Item), response: Response) Allo
     if (input != 0) try items.append(arena, .{ .input = input });
 }
 
-fn refuse(arena: Allocator, status: u16, body: []const u8) Category {
-    const refused = sse.json(struct { @"error": chat.Fault = .{} }, arena, body, sse.lenient) catch
-        return status_zig.category(status);
+fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
+    const otherwise = status_zig.category(status);
 
-    return refused.@"error".category() orelse status_zig.category(status);
+    const refused = sse.json(struct { @"error": chat.Fault = .{} }, arena, body, sse.lenient) catch
+        return .{ .category = otherwise };
+
+    return refused.@"error".told(otherwise);
 }
 
 const testing = std.testing;
@@ -341,13 +348,15 @@ test "an answer ends as its last event says" {
         .{ ending("{\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"reasoning_deadline_exceeded\"}}}"), .truncated },
         .{ ending("{\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"a reason of tomorrow\"}}}"), .truncated },
         .{ ending("{\"type\":\"response.incomplete\",\"response\":{}}"), .truncated },
-        .{ ending("{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"Slow down.\"}}}"), .{ .failed = .rate_limited } },
-        .{ ending("{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\",\"message\":\"Sorry.\"}}}"), .{ .failed = .unavailable } },
-        .{ ending("{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_prompt\",\"message\":\"No.\"}}}"), .{ .failed = .invalid_request } },
+        .{ ending("{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"Slow down.\"}}}"), .{ .failed = .{ .category = .rate_limited, .message = "Slow down." } } },
+        .{ ending("{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\",\"message\":\"Sorry.\"}}}"), .{ .failed = .{ .category = .unavailable, .message = "Sorry." } } },
+        .{ ending("{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_prompt\",\"message\":\"No.\"}}}"), .{ .failed = .{ .category = .invalid_request, .message = "No." } } },
         .{ ending("{\"type\":\"response.failed\",\"response\":{}}"), .{ .failed = .unavailable } },
-        .{ ending("{\"type\":\"error\",\"code\":\"context_length_exceeded\",\"message\":\"Too long.\",\"param\":null}"), .{ .failed = .context_overflow } },
-        .{ ending("{\"type\":\"error\",\"code\":null,\"message\":\"Something broke.\"}"), .{ .failed = .unavailable } },
-        .{ ending("{\"type\":\"error\",\"error\":{\"code\":\"slow_down\",\"message\":\"Slow down.\"}}"), .{ .failed = .rate_limited } },
+        .{ ending("{\"type\":\"error\",\"code\":\"context_length_exceeded\",\"message\":\"Too long.\",\"param\":null}"), .{ .failed = .{ .category = .context_overflow, .message = "Too long." } } },
+        .{ ending("{\"type\":\"error\",\"code\":null,\"message\":\"Something broke.\"}"), .{ .failed = .{ .category = .unavailable, .message = "Something broke." } } },
+        .{ ending("{\"type\":\"error\",\"error\":{\"code\":\"slow_down\",\"message\":\"Slow down.\"}}"), .{ .failed = .{ .category = .rate_limited, .message = "Slow down." } } },
+        // Words that are no text say nothing.
+        .{ ending("{\"type\":\"error\",\"code\":\"slow_down\",\"message\":{\"text\":\"Slow down.\"}}"), .{ .failed = .rate_limited } },
     };
 
     for (cases) |case| {
@@ -378,7 +387,7 @@ test "a reply that the model declined keeps its words and fails as refused" {
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = false, .text = "I will " } }, decoded.items[0]);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = false, .text = "not." } }, decoded.items[1]);
     try testing.expectEqual(@as(u64, 9), decoded.items[2].input);
-    try testing.expectEqual(Category.refused, decoded.items[3].failed);
+    try testing.expectEqual(Category.refused, decoded.items[3].failed.category);
 
     // A refusal that was cut at the limit is a refusal still.
     const cut = try format.decode(arena.allocator(), "",
@@ -389,7 +398,7 @@ test "a reply that the model declined keeps its words and fails as refused" {
         \\
     );
 
-    try testing.expectEqual(Category.refused, cut.items[1].failed);
+    try testing.expectEqual(Category.refused, cut.items[1].failed.category);
 }
 
 test "an event that the format does not read tells nothing, and nothing follows the end" {
@@ -428,7 +437,7 @@ test "an event that the format does not read tells nothing, and nothing follows 
     });
 
     try testing.expectEqual(@as(usize, 2), stopped.len);
-    try testing.expectEqual(Category.invalid_response, stopped[1].failed);
+    try testing.expectEqual(Category.invalid_response, stopped[1].failed.category);
 }
 
 test "a fault in place of an answer is told by its name, or else by the status" {
@@ -447,7 +456,7 @@ test "a fault in place of an answer is told by its name, or else by the status" 
     for (cases) |case| {
         const status, const body, const expected = case;
 
-        try testing.expectEqual(expected, format.refuse(arena.allocator(), status, body));
+        try testing.expectEqual(expected, format.refuse(arena.allocator(), status, body).category);
     }
 }
 

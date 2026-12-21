@@ -52,6 +52,9 @@ pub const Limits = struct {
     /// The share of a budget held back while a count in it is an estimate,
     /// in thousandths and at most a thousand.
     margin: u32 = 100,
+    /// The bytes of what a provider says of a fault that a client is
+    /// shown; the rest is cut off.
+    fault_len: usize = 1024,
 };
 
 pub const Input = struct {

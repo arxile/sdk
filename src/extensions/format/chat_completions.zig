@@ -112,7 +112,7 @@ const State = struct {
 
         // A fault in the middle of an answer is one of the provider, unless
         // it says otherwise.
-        if (chunk.@"error") |fault| return .{ .failed = fault.category() orelse .unavailable };
+        if (chunk.@"error") |fault| return .{ .failed = fault.told(.unavailable) };
 
         // A server that does not count says zero, which is no report.
         if (answer_zig.count(chunk.usage, "prompt_tokens")) |input| {
@@ -194,6 +194,14 @@ pub const Fault = struct {
     type: ?[]const u8 = null,
     /// A name at some servers and the status of an HTTP answer at others.
     code: std.json.Value = .null,
+    /// What the provider says of the fault, which is shown as it is.
+    message: std.json.Value = .null,
+
+    /// The fault as an answer ends on it, of the kind `otherwise` when it
+    /// names none that the format knows.
+    pub fn told(fault: Fault, otherwise: Category) Item.Fault {
+        return .{ .category = fault.category() orelse otherwise, .message = answer_zig.words(fault.message) };
+    }
 
     /// The names of a fault that say more than a status does, or that
     /// come where no status does, in the middle of an answer.
@@ -240,11 +248,13 @@ pub const Fault = struct {
     }
 };
 
-fn refuse(arena: Allocator, status: u16, body: []const u8) Category {
-    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
-        return status_zig.category(status);
+fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
+    const otherwise = status_zig.category(status);
 
-    return refused.@"error".category() orelse status_zig.category(status);
+    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
+        return .{ .category = otherwise };
+
+    return refused.@"error".told(otherwise);
 }
 
 const testing = std.testing;
@@ -498,8 +508,32 @@ test "a fault is told by its name where it has one that says more than its statu
     for (cases) |case| {
         const status, const body, const expected = case;
 
-        try testing.expectEqual(expected, format.refuse(arena.allocator(), status, body));
+        try testing.expectEqual(expected, format.refuse(arena.allocator(), status, body).category);
     }
+}
+
+test "a fault carries the words of the provider, and nothing else of its body" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    // A server may write the account beside the fault, which is not passed on.
+    const long = "This endpoint's maximum context length is 200000 tokens.";
+    const body = "{\"error\":{\"message\":\"" ++ long ++ "\",\"code\":400,\"metadata\":{\"provider_name\":null}},\"user_id\":\"user_1\"}";
+
+    try testing.expectEqualDeep(Item.Fault{ .category = .invalid_request, .message = long }, format.refuse(arena.allocator(), 400, body));
+
+    const decoded = try format.decode(arena.allocator(), "",
+        \\data: {"error":{"code":502,"message":"Provider disconnected unexpectedly"},"choices":[{"delta":{"content":""},"finish_reason":"error"}]}
+        \\
+        \\
+    );
+
+    try testing.expectEqualDeep(Item{ .failed = .{ .category = .unavailable, .message = "Provider disconnected unexpectedly" } }, decoded.items[0]);
+
+    // A body that is no fault says nothing, and neither does a message
+    // that is no text.
+    try testing.expectEqualDeep(Item.Fault.unavailable, format.refuse(arena.allocator(), 503, "Service Unavailable"));
+    try testing.expectEqualDeep(Item.Fault.auth, format.refuse(arena.allocator(), 401, "{\"error\":{\"message\":{\"text\":\"No.\"}}}"));
 }
 
 test "a fault in the middle of an answer ends it" {
@@ -518,7 +552,7 @@ test "a fault in the middle of an answer ends it" {
         const decoded = try format.decode(arena.allocator(), "", text);
 
         try testing.expectEqual(@as(usize, 1), decoded.items.len);
-        try testing.expectEqual(expected, decoded.items[0].failed);
+        try testing.expectEqual(expected, decoded.items[0].failed.category);
     }
 }
 

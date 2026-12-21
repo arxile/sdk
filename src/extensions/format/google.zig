@@ -123,7 +123,7 @@ const State = struct {
 
         // A fault in the middle of an answer is one of the provider, unless
         // it says otherwise.
-        if (chunk.@"error") |fault| return .{ .failed = fault.category() orelse .unavailable };
+        if (chunk.@"error") |fault| return .{ .failed = fault.told(.unavailable) };
 
         if (answer_zig.count(chunk.usageMetadata, "promptTokenCount")) |input| count: {
             // A chunk that does not count yet says zero, which is no report.
@@ -235,6 +235,14 @@ const Fault = struct {
     /// The name of the fault where `code` is a status.
     status: ?[]const u8 = null,
     details: []const struct { reason: ?[]const u8 = null } = &.{},
+    /// What the provider says of the fault, which is shown as it is.
+    message: std.json.Value = .null,
+
+    /// The fault as an answer ends on it, of the kind `otherwise` when it
+    /// names none that the format knows.
+    fn told(fault: Fault, otherwise: Category) Item.Fault {
+        return .{ .category = fault.category() orelse otherwise, .message = answer_zig.words(fault.message) };
+    }
 
     /// The names of a fault, in the two ways the provider writes them,
     /// and the reason by which it tells a key that is none.
@@ -319,11 +327,13 @@ const Fault = struct {
     }
 };
 
-fn refuse(arena: Allocator, status: u16, body: []const u8) Category {
-    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
-        return status_zig.category(status);
+fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
+    const otherwise = status_zig.category(status);
 
-    return refused.@"error".category() orelse status_zig.category(status);
+    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
+        return .{ .category = otherwise };
+
+    return refused.@"error".told(otherwise);
 }
 
 const testing = std.testing;
@@ -471,7 +481,7 @@ test "a request that the provider refused whole, and a fault in the middle of an
         const decoded = try format.decode(arena.allocator(), "", text);
 
         try testing.expectEqual(@as(usize, 1), decoded.items.len);
-        try testing.expectEqual(expected, decoded.items[0].failed);
+        try testing.expectEqual(expected, decoded.items[0].failed.category);
     }
 }
 
@@ -509,7 +519,21 @@ test "an answer says its input once, and nothing after its end" {
     const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{comptime stopping("FINISH_REASON_UNSPECIFIED")});
 
     try testing.expectEqual(@as(usize, 2), stopped.len);
-    try testing.expectEqual(Category.invalid_response, stopped[1].failed);
+    try testing.expectEqual(Category.invalid_response, stopped[1].failed.category);
+}
+
+test "a fault carries the words of the provider, in place of an answer and in the middle of one" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const body = "{\"error\":{\"code\":429,\"message\":\"Resource has been exhausted.\",\"status\":\"RESOURCE_EXHAUSTED\"}}";
+
+    try testing.expectEqualDeep(Item.Fault{ .category = .rate_limited, .message = "Resource has been exhausted." }, format.refuse(arena.allocator(), 429, body));
+
+    const decoded = try format.decode(arena.allocator(), "", "data: " ++ body ++ "\n\n");
+
+    try testing.expectEqualDeep(Item{ .failed = .{ .category = .rate_limited, .message = "Resource has been exhausted." } }, decoded.items[0]);
+    try testing.expectEqualDeep(Item.Fault.unavailable, format.refuse(arena.allocator(), 503, "Service Unavailable"));
 }
 
 test "an answer that is no success is told by its reason, its name, or else its status" {
@@ -537,7 +561,7 @@ test "an answer that is no success is told by its reason, its name, or else its 
     for (cases) |case| {
         const status, const body, const expected = case;
 
-        try testing.expectEqual(expected, format.refuse(arena.allocator(), status, body));
+        try testing.expectEqual(expected, format.refuse(arena.allocator(), status, body).category);
     }
 }
 

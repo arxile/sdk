@@ -5,7 +5,9 @@
 //! and the transcript as one JSON value. The answer is lines of JSON, one
 //! item to a line, each written as the union it is:
 //! `{"delta":{"part":0,"hidden":false,"text":"Hello."}}`, `{"input":12}`,
-//! `{"finished":{}}`, `{"truncated":{}}`, `{"failed":"refused"}`.
+//! `{"finished":{}}`, `{"truncated":{}}`,
+//! `{"failed":{"category":"refused","message":"No."}}`, where the message
+//! may be left out.
 
 const std = @import("std");
 const effects = @import("effects");
@@ -67,7 +69,7 @@ fn encode(
 
 /// A script refuses no call, so an answer that is no success is none of
 /// its own.
-fn refuse(arena: Allocator, status: u16, body: []const u8) effects.Category {
+fn refuse(arena: Allocator, status: u16, body: []const u8) effects.Item.Fault {
     _ = arena;
     _ = status;
     _ = body;
@@ -195,10 +197,14 @@ test "an answer may say that its reply was cut or how it failed, and nothing aft
     try testing.expectEqual(@as(u64, 12), cut.items[0].input);
     try testing.expectEqual(.truncated, std.meta.activeTag(cut.items[1]));
 
-    const failed = try effects.format.check.read(arena.allocator(), format, &.{ "{\"failed\":\"rate_limited\"}\n", "{\"finished\":{}}\n" });
+    const failed = try effects.format.check.read(arena.allocator(), format, &.{ "{\"failed\":{\"category\":\"rate_limited\"}}\n", "{\"finished\":{}}\n" });
 
     try testing.expectEqual(@as(usize, 1), failed.len);
-    try testing.expectEqual(.rate_limited, failed[0].failed);
+    try testing.expectEqualDeep(effects.Item{ .failed = .rate_limited }, failed[0]);
+
+    const worded = try format.decode(arena.allocator(), "", "{\"failed\":{\"category\":\"refused\",\"message\":\"No.\"}}\n");
+
+    try testing.expectEqualDeep(effects.Item{ .failed = .{ .category = .refused, .message = "No." } }, worded.items[0]);
     try testing.expectError(error.Malformed, format.decode(arena.allocator(), "", "{\"input\":-1}\n"));
 }
 
@@ -240,7 +246,7 @@ test "a line without its end waits for the rest, and an answer that only stops w
     const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{"{\"input\":12}\n{\"finished\":{}}"});
 
     try testing.expectEqual(@as(usize, 2), stopped.len);
-    try testing.expectEqual(effects.Category.invalid_response, stopped[1].failed);
+    try testing.expectEqual(effects.Category.invalid_response, stopped[1].failed.category);
 }
 
 test "decoding arbitrary bytes does not crash, and a cut does not change the items" {

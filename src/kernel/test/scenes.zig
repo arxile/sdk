@@ -455,6 +455,38 @@ test "a failed generation keeps its text and names why it failed" {
     try testing.expectEqual(@as(usize, 0), late.records.len);
 }
 
+test "what a provider says of a fault goes to an operator alone, cut where a character ends" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    // The bound falls inside the second letter of the word.
+    bench.kernel.limits.fault_len = 13;
+
+    const scene = try Scene.set(&bench);
+    const generation = try scene.generate(&bench, scene.bo);
+
+    const failed = try bench.report(generation, .{ .failed = .{
+        .category = .invalid_request,
+        .message = "Too long: \u{442}\u{43e}\u{43a}\u{435}\u{43d}\u{44b}",
+    } });
+
+    const told = (try first(failed, operator, .@"generation.failed")).@"generation.failed";
+    const withheld = (try first(failed, ann_side, .@"generation.failed")).@"generation.failed";
+
+    try testing.expectEqualStrings("Too long: \u{442}", told.message.?);
+    try testing.expectEqual(.invalid_request, withheld.category);
+    try testing.expectEqual(null, withheld.message);
+
+    // Bytes that are no text are not shown, and a fault that says nothing
+    // carries nothing.
+    for ([_][]const u8{ "Too \xff long", "" }) |message| {
+        const next = try scene.generate(&bench, scene.bo);
+        const silent = try bench.report(next, .{ .failed = .{ .category = .unavailable, .message = message } });
+
+        try testing.expectEqual(null, (try first(silent, operator, .@"generation.failed")).@"generation.failed".message);
+    }
+}
+
 test "a format that breaks the order of the parts ends the generation" {
     var bench: Bench = .init();
     defer bench.deinit();

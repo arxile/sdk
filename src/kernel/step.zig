@@ -310,6 +310,16 @@ pub const Step = struct {
             .@"node.added" => |added| {
                 return .{ .@"node.added" = .{ .node = try tree_zig.project(step.arena, added.node, role) } };
             },
+            // The words of a provider may name an account, a model, or a
+            // limit, which is the operator's to know. Everyone learns the
+            // category.
+            .@"generation.failed" => |failed| {
+                var projected = failed;
+
+                if (role != .operator) projected.message = null;
+
+                return .{ .@"generation.failed" = projected };
+            },
             // `emit` takes no delta.
             .@"generation.delta" => unreachable,
             .@"tree.created",
@@ -318,7 +328,6 @@ pub const Step = struct {
             .@"generation.started",
             .@"generation.finished",
             .@"generation.canceled",
-            .@"generation.failed",
             => return body,
         }
     }

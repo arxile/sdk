@@ -44,7 +44,23 @@ pub fn count(usage: std.json.Value, name: []const u8) ?u64 {
     };
 }
 
+/// What a provider says of a fault, as its `message` holds it: a text, and
+/// nothing for a value of any other kind. The text is shown and never
+/// read, so nothing depends on its form.
+pub fn words(message: std.json.Value) []const u8 {
+    return switch (message) {
+        .string => |text| text,
+        else => "",
+    };
+}
+
 const testing = std.testing;
+
+test "the words of a fault are a text, and a value of another kind says nothing" {
+    try testing.expectEqualStrings("Slow down.", words(.{ .string = "Slow down." }));
+    try testing.expectEqualStrings("", words(.null));
+    try testing.expectEqualStrings("", words(.{ .integer = 429 }));
+}
 
 test "a count is a whole number that is not negative, and anything else is none" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

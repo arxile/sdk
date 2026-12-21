@@ -275,7 +275,7 @@ const Echo = struct {
     }
 };
 
-fn refuseNothing(arena: Allocator, status: u16, body: []const u8) effects.Category {
+fn refuseNothing(arena: Allocator, status: u16, body: []const u8) effects.Item.Fault {
     _ = arena;
     _ = status;
     _ = body;
@@ -446,7 +446,7 @@ test "the end of a stream ends an answer by what the format remembers, and drops
     const none = try check.readAll(arena.allocator(), echo, &.{"data: a\n"});
 
     try testing.expectEqual(@as(usize, 1), none.len);
-    try testing.expectEqual(effects.Category.invalid_response, none[0].failed);
+    try testing.expectEqual(effects.Category.invalid_response, none[0].failed.category);
 
     const some = try check.readAll(arena.allocator(), echo, &.{ "data: a\n\ndata: ", "b\n" });
 

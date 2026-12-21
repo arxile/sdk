@@ -29,7 +29,7 @@ const Outcome = union(enum) {
     /// The provider cut the reply at its limit.
     truncated,
     canceled,
-    failed: Category,
+    failed: effects.Item.Fault,
 };
 
 pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleError!Reply.GenerationStart {
@@ -63,6 +63,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
             .generation = id,
             .category = .context_overflow,
             .node = null,
+            .message = null,
         } }, .transient);
 
         return .{ .generation = id };
@@ -146,7 +147,7 @@ pub fn report(step: *Step, result: effects.Result) Allocator.Error!void {
         },
         .finished => try finish(step, running, .finished),
         .truncated => try finish(step, running, .truncated),
-        .failed => |category| try finish(step, running, .{ .failed = category }),
+        .failed => |fault| try finish(step, running, .{ .failed = fault }),
     }
 }
 
@@ -236,10 +237,11 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
             .cut = outcome == .truncated,
         } },
         .canceled => .{ .@"generation.canceled" = .{ .generation = running.id, .node = node_id } },
-        .failed => |category| .{ .@"generation.failed" = .{
+        .failed => |fault| .{ .@"generation.failed" = .{
             .generation = running.id,
-            .category = category,
+            .category = fault.category,
             .node = node_id,
+            .message = try shown(step.arena, fault.message, kernel.limits.fault_len),
         } },
     }, .transient);
 
@@ -249,6 +251,21 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
     _ = kernel.generations.orderedRemove(running.id);
     step.commit(tree);
     running.destroy(kernel.gpa);
+}
+
+/// What a provider said of a fault as a client is shown it: null for
+/// nothing and for bytes that are no text, and cut where a character ends
+/// at `limit` bytes or before. The words come from outside and are passed
+/// on unread. The result lives in `arena`.
+fn shown(arena: Allocator, message: []const u8, limit: usize) Allocator.Error!?[]const u8 {
+    if (!std.unicode.utf8ValidateSlice(message)) return null;
+
+    var len = @min(message.len, limit);
+
+    // A byte that continues a character is not where one ends.
+    while (len != 0 and len != message.len and message[len] & 0xc0 == 0x80) len -= 1;
+
+    return if (len == 0) null else try arena.dupe(u8, message[0..len]);
 }
 
 /// The parts of a generation as a node holds them. The texts stay where

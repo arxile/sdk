@@ -94,6 +94,11 @@ pub const Body = union(Name) {
         category: Category,
         /// The node that keeps the text received so far; null when none arrived.
         node: ?id.NodeId,
+        /// What the provider said of the fault, in its own words and its
+        /// own language: text to show, never to read. Null where it said
+        /// nothing, where the fault is not the provider's, and for a
+        /// receiver that is no operator.
+        message: ?[]const u8,
 
         /// Why a generation failed, in terms that do not depend on the provider.
         pub const Category = enum {

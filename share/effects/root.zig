@@ -60,7 +60,25 @@ pub const Item = union(enum) {
     /// The provider cut the answer at the limit of the reply, so the text
     /// stops where the reply did not.
     truncated,
-    failed: Category,
+    failed: Fault,
+
+    /// Why an answer failed, and what the provider said of it.
+    pub const Fault = struct {
+        category: Category,
+        /// The words of the provider, to be shown and never read. Empty
+        /// where it said none and where the fault is not its own.
+        message: []const u8 = "",
+
+        // A fault that says nothing is written as its category.
+        pub const auth: Fault = .{ .category = .auth };
+        pub const rate_limited: Fault = .{ .category = .rate_limited };
+        pub const refused: Fault = .{ .category = .refused };
+        pub const context_overflow: Fault = .{ .category = .context_overflow };
+        pub const unavailable: Fault = .{ .category = .unavailable };
+        pub const invalid_request: Fault = .{ .category = .invalid_request };
+        pub const invalid_response: Fault = .{ .category = .invalid_response };
+        pub const internal: Fault = .{ .category = .internal };
+    };
 
     /// Text added to one part of the node being generated.
     pub const Delta = struct {
@@ -75,4 +93,13 @@ pub const Item = union(enum) {
 
 test {
     std.testing.refAllDecls(@This());
+}
+
+test "every category names the fault that says nothing more" {
+    inline for (comptime std.meta.tags(Category)) |category| {
+        const fault: Item.Fault = @field(Item.Fault, @tagName(category));
+
+        try std.testing.expectEqual(category, fault.category);
+        try std.testing.expectEqualStrings("", fault.message);
+    }
 }

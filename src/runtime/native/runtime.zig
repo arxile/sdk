@@ -392,13 +392,15 @@ pub const Runtime = struct {
         switch (event.what) {
             .chunk => |bytes| try runtime.decode(generation, bytes),
             .ended => try runtime.end(generation),
-            .failed => |category| try runtime.fail(generation, category),
+            .failed => |category| try runtime.fail(generation, .{ .category = category }),
             .refused => |refused| {
                 _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
 
-                const category = runtime.provider.format.refuse(runtime.scratch.allocator(), refused.status, refused.body);
+                // The words of the fault lie in the scratch arena and in
+                // the body, which both outlast the step that takes them.
+                const fault = runtime.provider.format.refuse(runtime.scratch.allocator(), refused.status, refused.body);
 
-                try runtime.fail(generation, category);
+                try runtime.fail(generation, fault);
             },
         }
     }
@@ -462,10 +464,10 @@ pub const Runtime = struct {
         try runtime.report(generation, last);
     }
 
-    fn fail(runtime: *Runtime, generation: GenerationId, category: Category) Error!void {
+    fn fail(runtime: *Runtime, generation: GenerationId, fault: effects.Item.Fault) Error!void {
         runtime.drop(generation);
 
-        try runtime.report(generation, .{ .failed = category });
+        try runtime.report(generation, .{ .failed = fault });
     }
 
     /// Tells the kernel what a call brought.

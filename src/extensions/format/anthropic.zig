@@ -140,7 +140,7 @@ const State = struct {
 
                 // A fault of a type that the format does not know, in the
                 // middle of an answer, is one of the provider.
-                return .{ .failed = told.@"error".category() orelse .unavailable };
+                return .{ .failed = told.@"error".told(.unavailable) };
             },
             .content_block_stop, .ping => {},
         }
@@ -233,6 +233,14 @@ fn taken(usage: std.json.Value) u64 {
 
 const Fault = struct {
     type: []const u8 = "",
+    /// What the provider says of the fault, which is shown as it is.
+    message: std.json.Value = .null,
+
+    /// The fault as an answer ends on it, of the kind `otherwise` when its
+    /// type is none that the format knows.
+    fn told(fault: Fault, otherwise: Category) Item.Fault {
+        return .{ .category = fault.category() orelse otherwise, .message = answer_zig.words(fault.message) };
+    }
 
     const Type = enum {
         invalid_request_error,
@@ -259,11 +267,13 @@ const Fault = struct {
     }
 };
 
-fn refuse(arena: Allocator, status: u16, body: []const u8) Category {
-    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
-        return status_zig.category(status);
+fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
+    const otherwise = status_zig.category(status);
 
-    return refused.@"error".category() orelse status_zig.category(status);
+    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
+        return .{ .category = otherwise };
+
+    return refused.@"error".told(otherwise);
 }
 
 const testing = std.testing;
@@ -526,7 +536,7 @@ test "an answer whose stream stops before the event that ends it was cut" {
 
     try testing.expectEqual(@as(usize, 2), stopped.len);
     try testing.expectEqualStrings("Good mor", stopped[0].delta.text);
-    try testing.expectEqual(Category.invalid_response, stopped[1].failed);
+    try testing.expectEqual(Category.invalid_response, stopped[1].failed.category);
 }
 
 test "a fault ends an answer by its type, in the stream and in place of it" {
@@ -561,10 +571,29 @@ test "a fault ends an answer by its type, in the stream and in place of it" {
         const event = try std.mem.concat(arena.allocator(), u8, &.{ "event: error\ndata: ", body, "\n\n" });
         const decoded = try format.decode(arena.allocator(), "", event);
 
-        try testing.expectEqual(expected, format.refuse(arena.allocator(), status, body));
+        try testing.expectEqual(expected, format.refuse(arena.allocator(), status, body).category);
         try testing.expectEqual(@as(usize, 1), decoded.items.len);
-        try testing.expectEqual(expected, decoded.items[0].failed);
+        try testing.expectEqual(expected, decoded.items[0].failed.category);
     }
+}
+
+test "a fault carries the words of the provider, and nothing else of its body" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const long = "prompt is too long: 232524 tokens > 200000 maximum";
+    const body = "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"" ++ long ++ "\"},\"request_id\":\"req_1\"}";
+
+    try testing.expectEqualDeep(Item.Fault{ .category = .invalid_request, .message = long }, format.refuse(arena.allocator(), 400, body));
+
+    const decoded = try format.decode(arena.allocator(), "", "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n");
+
+    try testing.expectEqualDeep(Item{ .failed = .{ .category = .unavailable, .message = "Overloaded" } }, decoded.items[0]);
+
+    // A body that is no fault says nothing, and neither does a message
+    // that is no text.
+    try testing.expectEqualDeep(Item.Fault.auth, format.refuse(arena.allocator(), 401, "Unauthorized"));
+    try testing.expectEqualDeep(Item.Fault.rate_limited, format.refuse(arena.allocator(), 429, "{\"error\":{\"type\":\"rate_limit_error\",\"message\":429}}"));
 }
 
 test "a fault the format cannot read is told by the status, and in a stream is the provider's" {
@@ -580,13 +609,13 @@ test "a fault the format cannot read is told by the status, and in a stream is t
     };
 
     for (bodies) |body| {
-        try testing.expectEqual(Category.auth, format.refuse(arena.allocator(), 401, body));
-        try testing.expectEqual(Category.unavailable, format.refuse(arena.allocator(), 502, body));
+        try testing.expectEqual(Category.auth, format.refuse(arena.allocator(), 401, body).category);
+        try testing.expectEqual(Category.unavailable, format.refuse(arena.allocator(), 502, body).category);
     }
 
     const decoded = try format.decode(arena.allocator(), "", "data: {\"type\":\"error\",\"error\":{\"type\":\"a fault of tomorrow\"}}\n\n");
 
-    try testing.expectEqual(Category.unavailable, decoded.items[0].failed);
+    try testing.expectEqual(Category.unavailable, decoded.items[0].failed.category);
 }
 
 test "an event that is not what its type says is malformed" {

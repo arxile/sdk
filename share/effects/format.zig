@@ -120,14 +120,16 @@ pub const Format = struct {
     /// of `decode` returned, and a frame that the end cut short is lost.
     end: *const fn (arena: Allocator, state: []const u8) DecodeError!effects.Item,
 
-    /// Reads an answer that is no success into the kind of its fault. A
-    /// body that the format cannot read leaves the status to say it, so
-    /// `arena` running out is no error.
+    /// Reads an answer that is no success into its fault: the kind, and
+    /// the words of the provider where the body holds them. A body that
+    /// the format cannot read leaves the status to say the kind, so
+    /// `arena` running out is no error. The result lives in `arena` and
+    /// in `body`.
     refuse: *const fn (
         arena: Allocator,
         status: u16,
         body: []const u8,
-    ) effects.Category,
+    ) effects.Item.Fault,
 };
 
 /// What a call carries of its answer from chunk to chunk: the side of

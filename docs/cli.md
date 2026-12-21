@@ -61,7 +61,7 @@ The address of an endpoint ends where the path of its format begins: `https://ap
 | Is overloaded, fails, cannot be reached, or goes silent | Fails as `unavailable` |
 | Answers with what the format cannot read | Fails as `invalid_response` |
 
-A generation that fails after text arrived keeps the text in a node marked `incomplete`.
+A generation that fails after text arrived keeps the text in a node marked `incomplete`. Beside its category, `generation.failed` carries in `message` what the provider said of the fault, as the provider wrote it and cut at 1,024 bytes. It is text to show: an operator receives it, and a participant receives `null`.
 
 ## A script
 
@@ -73,7 +73,7 @@ A script is a JSON array of answers, one to a generation in the order they start
 | `{"send": {"input": 12}}` | Reports the tokens the provider took for the request; the first report counts |
 | `{"send": {"finished": {}}}` | Ends the generation |
 | `{"send": {"truncated": {}}}` | Ends the generation as a provider that cut the reply at its limit; the node is marked `incomplete` |
-| `{"send": {"failed": "refused"}}` | Fails the generation, as a provider that reports an error |
+| `{"send": {"failed": {"category": "refused", "message": "No."}}}` | Fails the generation, as a provider that reports an error; the message may be left out |
 | `{"text": "data: {}\n\n"}` | Sends the text as it is, for a format other than `scripted` |
 | `{"refuse": {"status": 429, "body": "Slow down."}}` | Answers with no success, which the format reads into the kind of the failure |
 | `{"hold": {}}` | Stalls the answer until the next command has been handled |
