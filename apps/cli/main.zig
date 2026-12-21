@@ -9,6 +9,8 @@ const native = @import("runtime").native;
 
 const usage =
     \\usage: arxile [--script <file>] [--time <milliseconds>] [--seed <number>]
+    \\       arxile --endpoint <address> --format <name> --model <name>
+    \\              [--key-env <variable>] [--quirk <name>]
     \\
     \\Speaks the protocol as lines of JSON: commands on standard input,
     \\responses and events on standard output.
@@ -18,7 +20,17 @@ const usage =
     \\                         and move it one millisecond at every step
     \\  --seed <number>        derive every id from this number
     \\
-    \\A run with --time and --seed repeats byte for byte.
+    \\A run with --script, --time, and --seed repeats byte for byte.
+    \\
+    \\  --endpoint <address>   call the provider at <address> for each generation;
+    \\                         https, or http to this machine alone
+    \\  --format <name>        write the calls in this wire format: scripted,
+    \\                         which is the default, or anthropic
+    \\  --model <name>         ask for this model
+    \\  --key-env <variable>   send the key held in this variable of the
+    \\                         environment; a key is never an argument
+    \\  --quirk <name>         say what the endpoint does: prefill, it continues
+    \\                         a reply that ends its request
     \\
 ;
 
@@ -29,12 +41,29 @@ const storage_len = 1 << 30;
 /// a wrong path from filling the memory.
 const script_len = 64 << 20;
 
-const Flag = enum { @"--script", @"--time", @"--seed" };
+const Flag = enum {
+    @"--script",
+    @"--time",
+    @"--seed",
+    @"--endpoint",
+    @"--format",
+    @"--model",
+    @"--key-env",
+    @"--quirk",
+};
+
+/// What a user may say of an endpoint.
+const Quirk = enum { prefill };
 
 const Arguments = struct {
     script: ?[]const u8 = null,
     time: ?i64 = null,
     seed: ?u64 = null,
+    endpoint: ?[]const u8 = null,
+    format: native.Dialect = .scripted,
+    model: []const u8 = "",
+    key_env: ?[]const u8 = null,
+    prefill: bool = false,
 
     fn parse(args: []const [:0]const u8) error{Invalid}!Arguments {
         var arguments: Arguments = .{};
@@ -51,8 +80,24 @@ const Arguments = struct {
                 .@"--script" => arguments.script = value,
                 .@"--time" => arguments.time = std.fmt.parseInt(i64, value, 10) catch return error.Invalid,
                 .@"--seed" => arguments.seed = std.fmt.parseInt(u64, value, 10) catch return error.Invalid,
+                .@"--endpoint" => arguments.endpoint = value,
+                .@"--format" => arguments.format = std.meta.stringToEnum(native.Dialect, value) orelse return error.Invalid,
+                .@"--model" => arguments.model = value,
+                .@"--key-env" => arguments.key_env = value,
+                .@"--quirk" => switch (std.meta.stringToEnum(Quirk, value) orelse return error.Invalid) {
+                    .prefill => arguments.prefill = true,
+                },
             }
         }
+
+        // A generation is answered from a script or by a provider, and a
+        // key has nowhere to go without an endpoint.
+        if (arguments.endpoint == null and arguments.key_env != null) return error.Invalid;
+
+        if (arguments.endpoint != null and arguments.script != null) return error.Invalid;
+
+        // A provider answers no call that names no model.
+        if (arguments.format != .scripted and arguments.model.len == 0) return error.Invalid;
 
         return arguments;
     }
@@ -68,21 +113,14 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(2);
     };
 
-    const script: []const native.transport.Answer = if (arguments.script) |path| script: {
-        const text = std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(script_len)) catch |err|
-            std.process.fatal("cannot read the script {s}: {t}", .{ path, err });
-
-        break :script native.transport.parse(arena, text) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.InvalidScript => std.process.fatal("{s} is not a script", .{path}),
-        };
-    } else &.{};
-
-    var runtime: native.Runtime = .init(init.gpa, .{}, .{
+    var runtime: native.Runtime = .init(init.gpa, init.io, .{}, .{
         .clock = if (arguments.time) |start| .{ .stepping = start } else .{ .system = init.io },
         .entropy = if (arguments.seed) |seed| .{ .seeded = .init(seed) } else .{ .system = init.io },
         .storage = .init(init.gpa, storage_len),
-        .transport = .init(init.gpa, script),
+        .transport = try transport(init, arguments),
+    }, .{
+        .format = arguments.format.format(),
+        .target = .{ .model = arguments.model, .prefill = arguments.prefill },
     });
     defer runtime.deinit();
 
@@ -96,6 +134,40 @@ pub fn main(init: std.process.Init) !void {
     try native.serve(&runtime, .operator, &stdin.interface, &stdout.interface);
 }
 
+/// What carries the calls: a provider at the endpoint, or else the script.
+fn transport(init: std.process.Init, arguments: Arguments) !native.transport.Transport {
+    const arena = init.arena.allocator();
+
+    if (arguments.endpoint) |address| {
+        const key: ?[]const u8 = if (arguments.key_env) |variable| key: {
+            const held = init.environ_map.get(variable) orelse "";
+
+            if (held.len == 0) std.process.fatal("the variable {s} holds no key", .{variable});
+
+            break :key held;
+        } else null;
+
+        const endpoint = native.transport.http.Endpoint.init(address, key) catch |err| switch (err) {
+            error.InvalidAddress => std.process.fatal("{s} is no address of an endpoint", .{address}),
+            error.PlainAddress => std.process.fatal("{s} is plain HTTP to another machine; use https", .{address}),
+        };
+
+        return .{ .http = .init(init.gpa, init.io, endpoint, .{}) };
+    }
+
+    const script: []const native.transport.scripted.Answer = if (arguments.script) |path| script: {
+        const text = std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(script_len)) catch |err|
+            std.process.fatal("cannot read the script {s}: {t}", .{ path, err });
+
+        break :script native.transport.scripted.parse(arena, text) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidScript => std.process.fatal("{s} is not a script", .{path}),
+        };
+    } else &.{};
+
+    return .{ .scripted = .init(init.gpa, script) };
+}
+
 const testing = std.testing;
 
 test "the arguments are flags, each with its value" {
@@ -107,6 +179,26 @@ test "the arguments are flags, each with its value" {
     try testing.expectEqual(Arguments{}, try Arguments.parse(&.{}));
 }
 
+test "a provider is an endpoint, a format, and a model, with a key and quirks when it has them" {
+    const arguments = try Arguments.parse(&.{
+        "--endpoint", "https://api.example.com",
+        "--format",   "anthropic",
+        "--model",    "a-model",
+        "--key-env",  "EXAMPLE_KEY",
+        "--quirk",    "prefill",
+    });
+
+    try testing.expectEqualStrings("https://api.example.com", arguments.endpoint.?);
+    try testing.expectEqual(native.Dialect.anthropic, arguments.format);
+    try testing.expectEqualStrings("a-model", arguments.model);
+    try testing.expectEqualStrings("EXAMPLE_KEY", arguments.key_env.?);
+    try testing.expect(arguments.prefill);
+
+    // A real format reads a script as well, which answers it as a
+    // provider would.
+    _ = try Arguments.parse(&.{ "--format", "anthropic", "--model", "a-model", "--script", "answers.json" });
+}
+
 test "an unknown flag, a missing value, and a value that is no number are refused" {
     const invalid = [_][]const [:0]const u8{
         &.{"--help"},
@@ -114,6 +206,23 @@ test "an unknown flag, a missing value, and a value that is no number are refuse
         &.{ "--seed", "seven" },
         &.{ "--time", "1e3" },
         &.{ "--seed", "-1" },
+        &.{ "--format", "telepathy" },
+        &.{ "--quirk", "charm" },
+    };
+
+    for (invalid) |args| {
+        try testing.expectError(error.Invalid, Arguments.parse(args));
+    }
+}
+
+test "flags that do not go together are refused" {
+    const invalid = [_][]const [:0]const u8{
+        // A key without an endpoint to send it to.
+        &.{ "--key-env", "EXAMPLE_KEY" },
+        // A script and a provider for the same generations.
+        &.{ "--endpoint", "https://api.example.com", "--script", "answers.json" },
+        // A format of a provider without a model.
+        &.{ "--endpoint", "https://api.example.com", "--format", "anthropic" },
     };
 
     for (invalid) |args| {

@@ -6,11 +6,13 @@
 
 const std = @import("std");
 const protocol = @import("protocol");
+const extensions = @import("extensions");
 const kernel_zig = @import("kernel");
 
 const runtime_zig = @import("runtime.zig");
 const serve = @import("serve.zig").serve;
-const transport = @import("port/transport.zig");
+const transport = @import("port/transport/scripted.zig");
+const Peer = @import("port/transport/peer.zig").Peer;
 
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
@@ -33,14 +35,24 @@ const Bench = struct {
     }
 
     fn initWith(gpa: Allocator, options: runtime_zig.Options, storage_len: usize, script: []const transport.Answer) Bench {
+        return .initFor(gpa, options, storage_len, script, .{});
+    }
+
+    fn initFor(
+        gpa: Allocator,
+        options: runtime_zig.Options,
+        storage_len: usize,
+        script: []const transport.Answer,
+        provider: runtime_zig.Provider,
+    ) Bench {
         return .{
             .arena = .init(testing.allocator),
-            .runtime = .init(gpa, options, .{
+            .runtime = .init(gpa, testing.io, options, .{
                 .clock = .{ .stepping = 1_700_000_000_000 },
                 .entropy = .{ .seeded = .init(1) },
                 .storage = .init(gpa, storage_len),
-                .transport = .init(gpa, script),
-            }),
+                .transport = .{ .scripted = .init(gpa, script) },
+            }, provider),
         };
     }
 
@@ -288,7 +300,7 @@ test "a streamed generation reaches each client as it may see it" {
     try testing.expectEqual(@as(usize, 1), (try events(arena, projected, "generation.finished")).len);
 
     // The call carried the path as Bo sees it.
-    const body = bench.runtime.ports.transport.bodies.items[0];
+    const body = bench.runtime.ports.transport.scripted.bodies.items[0];
 
     try testing.expect(std.mem.find(u8, body, "Hello.") != null);
     try testing.expect(std.mem.find(u8, body, scene.bo) != null);
@@ -357,7 +369,7 @@ test "a canceled generation keeps the text it received and none when none arrive
     try testing.expectEqual(@as(usize, 1), ended.len);
     try testing.expectEqual(.null, std.meta.activeTag(try get(ended[0], &.{"node"})));
     try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
-    try testing.expectEqual(@as(usize, 0), bench.runtime.ports.transport.running.count());
+    try testing.expectEqual(@as(usize, 0), bench.runtime.ports.transport.scripted.running.count());
 }
 
 test "a generation that cannot go on fails by the kind of its fault" {
@@ -780,4 +792,156 @@ test "a generation whose call cannot begin ends as an internal failure" {
     }
 
     try testing.expect(stillborn != 0);
+}
+
+/// The format of a provider, and a model to ask for.
+const messages: runtime_zig.Provider = .{
+    .format = extensions.anthropic.format,
+    .target = .{ .model = "a-model" },
+};
+
+/// An answer in that format that stops for `reason`: what the provider
+/// took, a thought, and a reply.
+fn spoken(comptime reason: []const u8) []const u8 {
+    return "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":40,\"cache_read_input_tokens\":2}}}\n\n" ++
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"She is early.\"}}\n\n" ++
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Good morning.\"}}\n\n" ++
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"" ++ reason ++ "\"}}\n\n" ++
+        "data: {\"type\":\"message_stop\"}\n\n";
+}
+
+test "a generation in the format of a provider is read from its stream" {
+    const whole = comptime spoken("end_turn");
+
+    const script = [_]transport.Answer{
+        // The second chunk begins in the middle of an event.
+        &.{ .{ .chunk = whole[0..150] }, .{ .chunk = whole[150..] } },
+        &.{.{ .chunk = comptime spoken("max_tokens") }},
+        &.{.{ .refuse = .{
+            .status = 401,
+            .body = "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"No.\"}}",
+        } }},
+        &.{.{ .refuse = .{ .status = 503, .body = "<html>" } }},
+    };
+
+    var bench: Bench = .initFor(testing.allocator, .{}, 1 << 20, &script, messages);
+    defer bench.deinit();
+
+    const arena = bench.arena.allocator();
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const scene = try Scene.set(&operator);
+
+    const said = try result(try operator.call("node.append", .{
+        .chat = scene.chat,
+        .expect = scene.root,
+        .author = scene.ann,
+        .parts = .{say("Hello.")},
+    }));
+
+    // The answer becomes a thought and a reply, and tells what it took.
+    _, const seen = try scene.generate(&operator, (try get(said, &.{"node"})).string);
+    const deltas = try events(arena, seen, "generation.delta");
+    const added = try events(arena, seen, "node.added");
+    const parts = (try get(added[0], &.{ "node", "parts" })).array.items;
+
+    try testing.expectEqual(@as(usize, 2), deltas.len);
+    try testing.expectEqualStrings("She is early.", (try get(deltas[0], &.{"text"})).string);
+    try testing.expectEqualStrings("Good morning.", (try get(deltas[1], &.{"text"})).string);
+    try testing.expectEqual(@as(usize, 2), parts.len);
+    try testing.expect((try get(parts[0], &.{"visibility"})).object.get("only") != null);
+    try testing.expect((try get(parts[1], &.{"visibility"})).object.get("all") != null);
+    try testing.expect(!(try get(added[0], &.{ "node", "incomplete" })).bool);
+    try testing.expectEqual(@as(i64, 42), (try get(added[0], &.{ "node", "provenance", "input", "reported" })).integer);
+    try testing.expectEqual(@as(usize, 1), (try events(arena, seen, "generation.finished")).len);
+
+    // The call names its model, takes the reserve of the budget as the
+    // limit of the reply, and carries the turn of Ann as one of a user.
+    const bodies = &bench.runtime.ports.transport.scripted.bodies;
+
+    try testing.expect(std.mem.find(u8, bodies.items[0], "\"model\":\"a-model\",\"max_tokens\":1024,") != null);
+    try testing.expect(std.mem.find(u8, bodies.items[0], "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello.\"}]}") != null);
+
+    // A reply cut at its limit finishes, and its node says it was cut.
+    const reply = (try get(added[0], &.{ "node", "id" })).string;
+
+    _, const cut = try scene.generate(&operator, reply);
+    const kept = try events(arena, cut, "node.added");
+
+    try testing.expectEqual(@as(usize, 1), (try events(arena, cut, "generation.finished")).len);
+    try testing.expectEqual(@as(usize, 0), (try events(arena, cut, "generation.failed")).len);
+    try testing.expect((try get(kept[0], &.{ "node", "incomplete" })).bool);
+
+    // Its request carried the reply before it as the speaker's, without
+    // the thought, and was closed, since it ended with that reply.
+    try testing.expect(std.mem.find(u8, bodies.items[1], "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Good morning.\"}]}") != null);
+    try testing.expect(std.mem.find(u8, bodies.items[1], "She is early.") == null);
+    try testing.expect(std.mem.find(u8, bodies.items[1], extensions.transcript.closing) != null);
+
+    // An answer that is no success fails by what its body says, and by
+    // its status where the body says nothing.
+    const head = (try get(kept[0], &.{ "node", "id" })).string;
+
+    for ([_][]const u8{ "auth", "unavailable" }) |category| {
+        _, const refused = try scene.generate(&operator, head);
+        const failed = try events(arena, refused, "generation.failed");
+
+        try testing.expectEqual(@as(usize, 1), failed.len);
+        try testing.expectEqualStrings(category, (try get(failed[0], &.{"category"})).string);
+        try testing.expectEqual(@as(usize, 0), (try events(arena, refused, "node.added")).len);
+        try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
+    }
+}
+
+test "a generation is carried to a provider over HTTP and back" {
+    const io = testing.io;
+
+    var peer: Peer = undefined;
+
+    try peer.start(io, .{ .say = comptime spoken("end_turn") });
+    defer peer.deinit();
+
+    var runtime: Runtime = .init(testing.allocator, io, .{}, .{
+        .clock = .{ .stepping = 1_700_000_000_000 },
+        .entropy = .{ .seeded = .init(1) },
+        .storage = .init(testing.allocator, 1 << 20),
+        .transport = .{ .http = .init(testing.allocator, io, try .init(peer.address, "secret"), .{
+            .silence = .fromSeconds(5),
+        }) },
+    }, messages);
+    defer runtime.deinit();
+
+    // A tree, a turn of Ann, and a generation as Bo. The ids follow from
+    // the seed, so the commands can name them.
+    var reader: std.Io.Reader = .fixed(
+        \\{"jsonrpc":"2.0","id":1,"method":"hello","params":{"versions":[0]}}
+        \\{"jsonrpc":"2.0","id":2,"method":"tree.create","params":{"participants":[{"kind":"human","name":"Ann"},{"kind":"character","name":"Bo"}],"chat":"main"}}
+        \\{"jsonrpc":"2.0","id":3,"method":"node.append","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6802-7223-b604-aa90bab2c77d","author":"018bcfe5-6802-7607-9693-6dfb8ee6c11b","parts":[{"visibility":{"all":{}},"content":{"text":"Hello."}}]}}
+        \\{"jsonrpc":"2.0","id":4,"method":"generation.start","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6803-7e44-9938-abf39baa97e9","as":"018bcfe5-6802-7d17-b151-fa1e527793bb","budget":{"window":8192,"reserve":1024}}}
+        \\
+    );
+
+    var written: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer written.deinit();
+
+    // The stream of the client ends with the command that starts the
+    // generation, and the client is served until its answer has arrived.
+    try serve(&runtime, .operator, &reader, &written.writer);
+
+    const lines = written.writer.buffered();
+
+    try testing.expect(std.mem.find(u8, lines, "\"id\":4,\"result\":{\"generation\":") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"text\":\"She is early.\"") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"text\":\"Good morning.\"") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"input\":{\"estimate\":6,\"reported\":42}") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"method\":\"generation.finished\"") != null);
+    try testing.expect(std.mem.find(u8, lines, "generation.failed") == null);
+
+    peer.stop();
+
+    try testing.expectEqualStrings("/v1/messages", peer.seen.target);
+    try testing.expectEqualStrings("secret", peer.seen.key.?);
+    try testing.expect(std.mem.find(u8, peer.seen.body, "\"model\":\"a-model\",\"max_tokens\":1024,\"stream\":true") != null);
+    try testing.expect(std.mem.find(u8, peer.seen.body, "\"text\":\"Hello.\"") != null);
 }

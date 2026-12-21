@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! A provider on a port of this machine, for the tests of the transport
+//! and of what drives it. It answers one call as a test tells it to.
+
+const std = @import("std");
+
+const Io = std.Io;
+const testing = std.testing;
+
+/// Time that a sleep of the machine does not move, as the transport counts it.
+const clock: Io.Clock = .awake;
+
+pub const Peer = struct {
+    io: Io,
+    listener: Io.net.Server,
+    behavior: Behavior,
+    /// Holds the address and what the peer saw of the call.
+    arena: std.heap.ArenaAllocator,
+    address: []const u8,
+    seen: Seen = .{},
+    serving: Io.Future(void) = undefined,
+
+    pub const Behavior = union(enum) {
+        /// Two chunks with a pause between them, and a proper end.
+        stream,
+        /// This answer in one chunk, and a proper end.
+        say: []const u8,
+        /// One chunk, and then nothing.
+        stall,
+        /// No answer at all.
+        silent,
+        /// An answer that is no success.
+        refuse,
+        /// A redirect to another path of the peer.
+        redirect,
+        /// One chunk, and the connection closes in the middle of the answer.
+        cut,
+    };
+
+    pub const Seen = struct {
+        target: []const u8 = "",
+        body: []const u8 = "",
+        key: ?[]const u8 = null,
+        agent: ?[]const u8 = null,
+        content_type: ?[]const u8 = null,
+        accept_encoding: ?[]const u8 = null,
+    };
+
+    const Named = enum { @"x-api-key", @"user-agent", @"content-type", @"accept-encoding" };
+
+    /// The task of the peer points to it, so it is set up where it stays.
+    pub fn start(peer: *Peer, io: Io, behavior: Behavior) !void {
+        const loopback: Io.net.IpAddress = try .parseIp4("127.0.0.1", 0);
+
+        peer.* = .{
+            .io = io,
+            .listener = try loopback.listen(io, .{ .reuse_address = true }),
+            .behavior = behavior,
+            .arena = .init(testing.allocator),
+            .address = "",
+        };
+        errdefer peer.listener.deinit(io);
+        errdefer peer.arena.deinit();
+
+        peer.address = try std.fmt.allocPrint(peer.arena.allocator(), "http://127.0.0.1:{d}", .{
+            peer.listener.socket.address.getPort(),
+        });
+
+        peer.serving = try io.concurrent(run, .{peer});
+    }
+
+    /// Ends the task, after which what the peer saw may be read.
+    pub fn stop(peer: *Peer) void {
+        peer.serving.cancel(peer.io);
+    }
+
+    pub fn deinit(peer: *Peer) void {
+        peer.stop();
+        peer.listener.deinit(peer.io);
+        peer.arena.deinit();
+    }
+
+    fn run(peer: *Peer) void {
+        // The test ended the peer, or the call went away.
+        peer.answer() catch {};
+    }
+
+    fn answer(peer: *Peer) !void {
+        const io = peer.io;
+        const arena = peer.arena.allocator();
+        const stream = try peer.listener.accept(io);
+        defer stream.close(io);
+
+        var in: [8192]u8 = undefined;
+        var out: [1024]u8 = undefined;
+        var reader = stream.reader(io, &in);
+        var writer = stream.writer(io, &out);
+        var server: std.http.Server = .init(&reader.interface, &writer.interface);
+        var request = try server.receiveHead();
+        var headers = request.iterateHeaders();
+
+        peer.seen.target = try arena.dupe(u8, request.head.target);
+
+        while (headers.next()) |header| {
+            const value = try arena.dupe(u8, header.value);
+
+            switch (std.meta.stringToEnum(Named, header.name) orelse continue) {
+                .@"x-api-key" => peer.seen.key = value,
+                .@"user-agent" => peer.seen.agent = value,
+                .@"content-type" => peer.seen.content_type = value,
+                .@"accept-encoding" => peer.seen.accept_encoding = value,
+            }
+        }
+
+        var body: [1024]u8 = undefined;
+
+        peer.seen.body = try request.readerExpectNone(&body).allocRemaining(arena, .limited(64 << 10));
+
+        const w = &writer.interface;
+        const streaming = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+        const end = "0\r\n\r\n";
+
+        switch (peer.behavior) {
+            .stream => {
+                try w.writeAll(streaming);
+                try chunk(w, "data: one\n\n");
+                try io.sleep(.fromMilliseconds(20), clock);
+                try chunk(w, "data: two\n\n");
+                try w.writeAll(end);
+                try w.flush();
+            },
+            .say => |text| {
+                try w.writeAll(streaming);
+                try chunk(w, text);
+                try w.writeAll(end);
+                try w.flush();
+            },
+            .stall => {
+                try w.writeAll(streaming);
+                try chunk(w, "data: one\n\n");
+                try io.sleep(.fromSeconds(60), clock);
+            },
+            .silent => try io.sleep(.fromSeconds(60), clock),
+            .refuse => {
+                try w.writeAll("HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\nSlow down.\n");
+                try w.flush();
+            },
+            .redirect => {
+                try w.print("HTTP/1.1 302 Found\r\nlocation: {s}/elsewhere\r\ncontent-length: 0\r\n\r\n", .{peer.address});
+                try w.flush();
+            },
+            .cut => {
+                try w.writeAll(streaming);
+                try chunk(w, "data: one\n\n");
+            },
+        }
+    }
+
+    fn chunk(w: *Io.Writer, data: []const u8) !void {
+        try w.print("{x}\r\n{s}\r\n", .{ data.len, data });
+        try w.flush();
+    }
+};

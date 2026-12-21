@@ -5,8 +5,10 @@
 //! storage takes the changes first, the clients hear of them after, and
 //! the effects run last.
 //!
-//! It runs on one thread and never waits: a host calls it whenever a client
-//! sent a message, and calls `pump` to carry the calls forward.
+//! It steps the kernel on one thread, the one of its host, and never waits
+//! there. What the tasks beside that thread bring, the messages of a
+//! client and the answers of a provider, reaches it through the inbox, and
+//! the host hands each arrival over as it takes it.
 
 const std = @import("std");
 const protocol = @import("protocol");
@@ -14,6 +16,7 @@ const effects = @import("effects");
 const extensions = @import("extensions");
 const kernel_zig = @import("kernel");
 
+const inbox_zig = @import("port/inbox.zig");
 const transport_zig = @import("port/transport.zig");
 const Clock = @import("port/clock.zig").Clock;
 const Entropy = @import("port/entropy.zig").Entropy;
@@ -45,7 +48,28 @@ pub const Ports = struct {
     clock: Clock,
     entropy: Entropy,
     storage: Memory,
-    transport: transport_zig.Scripted,
+    transport: transport_zig.Transport,
+};
+
+/// The wire format the calls are written in, and what a call takes from
+/// the connection it is made over. A host sets both at its start, until a
+/// chat binds its own.
+pub const Provider = struct {
+    format: effects.format.Format = extensions.scripted.format,
+    target: effects.format.Target = .{},
+};
+
+/// The wire formats that ship, by the names a host chooses among.
+pub const Dialect = enum {
+    scripted,
+    anthropic,
+
+    pub fn format(dialect: Dialect) effects.format.Format {
+        return switch (dialect) {
+            .scripted => extensions.scripted.format,
+            .anthropic => extensions.anthropic.format,
+        };
+    }
 };
 
 /// A failure that leaves a step half carried out: the storage did not take
@@ -109,8 +133,11 @@ pub const Runtime = struct {
     ports: Ports,
     /// The kernel counts with the measure of the format that carries the
     /// calls, so the two are set together.
-    format: effects.format.Format,
+    provider: Provider,
     kernel: kernel_zig.Kernel,
+    /// Where the tasks beside the thread of the host hand over what they
+    /// bring. The runtime layer stays where it is once a task points here.
+    inbox: inbox_zig.Inbox,
     /// Holds what one step of the kernel yields, until the next step.
     step_arena: std.heap.ArenaAllocator,
     /// Holds what one message or one chunk of an answer decodes into.
@@ -120,21 +147,25 @@ pub const Runtime = struct {
     /// The number the last connection took.
     last_connection: u32 = 0,
 
-    pub fn init(gpa: Allocator, options: Options, ports: Ports) Runtime {
-        const format = extensions.scripted.format;
-
+    /// `gpa` is used from the tasks of the transport as well, so it is
+    /// safe to use from several threads when the transport has tasks.
+    pub fn init(gpa: Allocator, io: std.Io, options: Options, ports: Ports, provider: Provider) Runtime {
         return .{
             .gpa = gpa,
             .options = options,
             .ports = ports,
-            .format = format,
-            .kernel = .init(gpa, options.limits, format.measure),
+            .provider = provider,
+            .kernel = .init(gpa, options.limits, provider.format.measure),
+            .inbox = .{ .gpa = gpa, .io = io },
             .step_arena = .init(gpa),
             .scratch = .init(gpa),
         };
     }
 
     pub fn deinit(runtime: *Runtime) void {
+        // The tasks of the transport end first: they point to the inbox.
+        runtime.ports.transport.deinit();
+
         for (runtime.calls.values()) |*call| call.pending.deinit(runtime.gpa);
 
         runtime.calls.deinit(runtime.gpa);
@@ -142,7 +173,6 @@ pub const Runtime = struct {
         runtime.scratch.deinit();
         runtime.step_arena.deinit();
         runtime.kernel.deinit();
-        runtime.ports.transport.deinit();
         runtime.ports.storage.deinit();
     }
 
@@ -203,12 +233,13 @@ pub const Runtime = struct {
     }
 
     /// Refuses a message that was too long to be read as a line.
-    pub fn refuseOverlong(runtime: *Runtime, connection: ConnectionId) Error!void {
+    fn refuseOverlong(runtime: *Runtime, connection: ConnectionId) Error!void {
         return runtime.refuse(connection, null, .{ .code = .invalid_request });
     }
 
-    /// Carries the calls in progress forward until each one waits or has
-    /// ended.
+    /// Carries forward the calls that move when the host says, until each
+    /// one waits or has ended. A call that reports through the inbox moves
+    /// by itself.
     pub fn pump(runtime: *Runtime) Error!void {
         const transport = &runtime.ports.transport;
 
@@ -217,6 +248,31 @@ pub const Runtime = struct {
         while (transport.next()) |event| try runtime.take(event);
 
         try runtime.finish();
+    }
+
+    /// Takes what a task handed to the inbox. The end of the stream of a
+    /// client is the host's to act on, and the arrival the host's to free.
+    pub fn deliver(runtime: *Runtime, arrival: inbox_zig.Arrival) Error!void {
+        switch (arrival) {
+            .line => |line| {
+                try runtime.receive(line.connection, line.bytes);
+                try runtime.pump();
+            },
+            .unread => |unread| try runtime.refuse(unread.connection, null, .{ .code = switch (unread.why) {
+                .too_long => .invalid_request,
+                .no_memory => .failed,
+            } }),
+            .call => |event| {
+                try runtime.take(event);
+                try runtime.finish();
+            },
+            .ended => {},
+        }
+    }
+
+    /// Whether a call is in progress that reports through the inbox.
+    pub fn calling(runtime: *const Runtime) bool {
+        return runtime.ports.transport.reporting();
     }
 
     fn refuse(runtime: *Runtime, connection: ConnectionId, id: ?wire.RequestId, refused: Failure) Error!void {
@@ -289,13 +345,14 @@ pub const Runtime = struct {
         if (stillborn) |generation| try runtime.abandon(generation);
     }
 
-    fn execute(runtime: *Runtime, request: effects.Request) Allocator.Error!void {
+    fn execute(runtime: *Runtime, request: effects.Request) transport_zig.Transport.StartError!void {
         switch (request) {
             .generate => |generate| {
-                const call = try runtime.format.encode(runtime.step_arena.allocator(), .{}, generate);
+                const provider = runtime.provider;
+                const call = try provider.format.encode(runtime.step_arena.allocator(), provider.target, generate);
 
                 try runtime.calls.ensureUnusedCapacity(runtime.gpa, 1);
-                try runtime.ports.transport.start(generate.generation, call.body);
+                try runtime.ports.transport.start(&runtime.inbox, generate.generation, call);
 
                 runtime.calls.putAssumeCapacityNoClobber(generate.generation, .{});
             },
@@ -313,7 +370,7 @@ pub const Runtime = struct {
     }
 
     /// Takes what the transport brought for one call.
-    fn take(runtime: *Runtime, event: transport_zig.Event) Error!void {
+    fn take(runtime: *Runtime, event: inbox_zig.Call) Error!void {
         const generation = event.generation;
 
         // The call was dropped while its event was on the way.
@@ -324,6 +381,13 @@ pub const Runtime = struct {
             // An answer says how it ended; one that only stops was cut.
             .ended => try runtime.fail(generation, .invalid_response),
             .failed => |category| try runtime.fail(generation, category),
+            .refused => |refused| {
+                _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
+
+                const category = runtime.provider.format.refuse(runtime.scratch.allocator(), refused.status, refused.body);
+
+                try runtime.fail(generation, category);
+            },
         }
     }
 
@@ -332,7 +396,7 @@ pub const Runtime = struct {
 
         const pending = runtime.calls.getPtr(generation).?.pending.items;
 
-        const decoded = runtime.format.decode(runtime.scratch.allocator(), pending, bytes) catch |err| switch (err) {
+        const decoded = runtime.provider.format.decode(runtime.scratch.allocator(), pending, bytes) catch |err| switch (err) {
             error.OutOfMemory => return runtime.abandon(generation),
             error.Malformed => return runtime.fail(generation, .invalid_response),
         };

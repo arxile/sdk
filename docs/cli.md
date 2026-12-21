@@ -1,0 +1,64 @@
+# Command-line client
+
+`arxile` speaks the protocol as lines of JSON: it reads one command to a line from standard input, and writes responses and events to standard output. It serves its user as an operator, and its state lives in memory for the length of the run. It runs until its input ends and every call to a provider has ended.
+
+| Flag | Does |
+|---|---|
+| `--endpoint <address>` | Calls the provider at `<address>` for each generation |
+| `--format <name>` | Writes the calls in this wire format: `scripted`, which is the default, or `anthropic` |
+| `--model <name>` | Asks for this model; a format other than `scripted` needs it |
+| `--key-env <variable>` | Sends the key held in this variable of the environment |
+| `--quirk <name>` | Says what the endpoint does: `prefill`, it continues a reply that ends its request |
+| `--script <file>` | Answers each generation from the script in `<file>` |
+| `--time <milliseconds>` | Starts the clock at this time since the Unix epoch and moves it one millisecond at every step |
+| `--seed <number>` | Derives every id from this number |
+
+Without `--endpoint` the client calls nobody, and a generation is answered from the script.
+
+## A provider
+
+```
+$ export PROVIDER_KEY=...
+$ arxile --endpoint https://api.anthropic.com --format anthropic --model <model> --key-env PROVIDER_KEY
+```
+
+- The address is `https`, or `http` to the machine itself. The format appends its own path, `/v1/messages` for `anthropic`.
+- The key is read from the environment and is never an argument. An endpoint that asks for none is given none.
+- A call carries the history of the chat as its speaker sees it, the model, and the `reserve` of the budget as the limit of the reply. The thoughts of the speaker stay out of it.
+- A history that ends with a reply of the speaker is closed with a turn that asks to continue. With `--quirk prefill` the request ends with that reply.
+- A redirect is not followed, and a call whose provider stays silent for two minutes ends as `unavailable`.
+
+| The provider | The generation |
+|---|---|
+| Thinks | Adds a hidden part, which its speaker and the operators see |
+| Replies | Adds an open part |
+| Says what the request took | Records it in the `provenance` of the node |
+| Ends its reply | Finishes |
+| Cuts the reply at its limit | Finishes, and the node is marked `incomplete` |
+| Declines to reply | Fails as `refused` |
+| Fills its context window | Fails as `context_overflow` |
+| Rejects the key or the account | Fails as `auth` |
+| Limits the rate | Fails as `rate_limited` |
+| Rejects the request | Fails as `invalid_request` |
+| Is overloaded, fails, cannot be reached, or goes silent | Fails as `unavailable` |
+| Answers with what the format cannot read | Fails as `invalid_response` |
+
+A generation that fails after text arrived keeps the text in a node marked `incomplete`.
+
+## A script
+
+A script is a JSON array of answers, one to a generation in the order they start, and an answer is an array of steps. A run with `--script`, `--time`, and `--seed` repeats byte for byte.
+
+| Step | Does |
+|---|---|
+| `{"send": {"delta": {"part": 0, "hidden": false, "text": "Hello."}}}` | Adds text to a part of the node; a hidden part is seen by its speaker and the operators |
+| `{"send": {"input": 12}}` | Reports the tokens the provider took for the request; the first report counts |
+| `{"send": {"finished": {}}}` | Ends the generation |
+| `{"send": {"truncated": {}}}` | Ends the generation as a provider that cut the reply at its limit; the node is marked `incomplete` |
+| `{"send": {"failed": "refused"}}` | Fails the generation, as a provider that reports an error |
+| `{"text": "data: {}\n\n"}` | Sends the text as it is, for a format other than `scripted` |
+| `{"refuse": {"status": 429, "body": "Slow down."}}` | Answers with no success, which the format reads into the kind of the failure |
+| `{"hold": {}}` | Stalls the answer until the next command has been handled |
+| `{"fail": "unavailable"}` | Fails the call, as a provider that cannot be reached |
+
+The `send` steps are the answer of the `scripted` format. With `--format anthropic` a script answers in the format of the provider, through `text` and `refuse`. A generation past the last answer fails as `unavailable`. The directories under `tests/scenarios/` each hold a script, the lines of a session, and the lines it must produce.

@@ -1,285 +1,81 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The transport: what carries a call to a provider and its answer back.
-//! This one calls nobody. It answers each call from a script, so that a run
-//! needs no network and repeats.
+//! A host chooses one at its start.
 
 const std = @import("std");
+const effects = @import("effects");
 const protocol = @import("protocol");
 
-const Allocator = std.mem.Allocator;
-const Category = protocol.event.Body.GenerationFailed.Category;
+const inbox_zig = @import("inbox.zig");
+
+pub const http = @import("transport/http.zig");
+pub const scripted = @import("transport/scripted.zig");
+
 const GenerationId = protocol.id.GenerationId;
 
-/// One move of a scripted answer.
-pub const Step = union(enum) {
-    /// Bytes of the answer.
-    chunk: []const u8,
-    /// The answer stalls until the transport is released again.
-    hold,
-    /// The call fails, as a call that lost its provider would.
-    fail: Category,
-};
+pub const Transport = union(enum) {
+    /// Answers each call from a script, and moves only when the host says.
+    scripted: scripted.Scripted,
+    /// Calls a provider, and reports through the inbox as an answer arrives.
+    http: http.Http,
 
-/// The answer to one call. When its steps run out, the answer has ended.
-pub const Answer = []const Step;
+    pub const StartError = std.mem.Allocator.Error || std.Io.ConcurrentError;
 
-/// What a call has come to.
-pub const Event = struct {
-    generation: GenerationId,
-    what: What,
-
-    pub const What = union(enum) {
-        /// Bytes of the answer, which hold while the script does.
-        chunk: []const u8,
-        ended,
-        failed: Category,
-    };
-};
-
-pub const ParseError = error{InvalidScript} || Allocator.Error;
-
-/// Reads a script: a JSON array of answers, each an array of steps. A step
-/// is `{"send": value}`, which sends the value as one line of JSON, or
-/// `{"hold":{}}`, or `{"fail": category}`. The result lives in `arena`.
-pub fn parse(arena: Allocator, text: []const u8) ParseError![]const Answer {
-    const Written = union(enum) {
-        send: std.json.Value,
-        hold,
-        fail: Category,
-    };
-
-    const written = std.json.parseFromSliceLeaky([]const []const Written, arena, text, .{}) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.InvalidScript,
-    };
-
-    const answers = try arena.alloc(Answer, written.len);
-
-    for (written, answers) |source, *answer| {
-        const steps = try arena.alloc(Step, source.len);
-
-        for (source, steps) |step, *parsed| {
-            parsed.* = switch (step) {
-                .send => |value| .{ .chunk = try line(arena, value) },
-                .hold => .hold,
-                .fail => |category| .{ .fail = category },
-            };
-        }
-
-        answer.* = steps;
-    }
-
-    return answers;
-}
-
-fn line(arena: Allocator, value: std.json.Value) Allocator.Error![]const u8 {
-    var written: std.Io.Writer.Allocating = .init(arena);
-
-    // The writer fails only when its allocator does.
-    std.json.Stringify.value(value, .{}, &written.writer) catch return error.OutOfMemory;
-    written.writer.writeByte('\n') catch return error.OutOfMemory;
-
-    return written.writer.buffered();
-}
-
-pub const Scripted = struct {
-    gpa: Allocator,
-    /// The answers, in the order the calls are made. A call past the last
-    /// of them fails as unavailable.
-    script: []const Answer,
-    /// The body of each call the script answered, in that order.
-    bodies: std.ArrayList([]const u8) = .empty,
-    /// The calls in progress, in the order they began.
-    running: std.array_hash_map.Auto(GenerationId, Cursor) = .empty,
-
-    const Cursor = struct {
-        /// Null for a call the script has no answer to.
-        answer: ?Answer,
-        /// The step that comes next.
-        at: usize = 0,
-        /// Set once the answer was found standing at a hold. Only then
-        /// does a release move it on, so that a hold always stalls the
-        /// answer, the one it begins with included.
-        held: bool = false,
-    };
-
-    /// `script` outlives the transport.
-    pub fn init(gpa: Allocator, script: []const Answer) Scripted {
-        return .{ .gpa = gpa, .script = script };
-    }
-
-    pub fn deinit(transport: *Scripted) void {
-        for (transport.bodies.items) |body| transport.gpa.free(body);
-
-        transport.bodies.deinit(transport.gpa);
-        transport.running.deinit(transport.gpa);
-    }
-
-    /// Begins a call. `generation` names it in the events that follow.
-    pub fn start(transport: *Scripted, generation: GenerationId, body: []const u8) Allocator.Error!void {
-        const answered = transport.bodies.items.len;
-
-        try transport.running.ensureUnusedCapacity(transport.gpa, 1);
-
-        if (answered == transport.script.len) {
-            transport.running.putAssumeCapacity(generation, .{ .answer = null });
-
-            return;
-        }
-
-        try transport.bodies.ensureUnusedCapacity(transport.gpa, 1);
-
-        const kept = try transport.gpa.dupe(u8, body);
-
-        transport.bodies.appendAssumeCapacity(kept);
-        transport.running.putAssumeCapacity(generation, .{ .answer = transport.script[answered] });
-    }
-
-    /// Ends a call without an event. A call that has ended is passed over.
-    pub fn cancel(transport: *Scripted, generation: GenerationId) void {
-        _ = transport.running.orderedRemove(generation);
-    }
-
-    /// Lets every answer that was found standing at a hold move past it.
-    pub fn release(transport: *Scripted) void {
-        for (transport.running.values()) |*cursor| {
-            if (!cursor.held) continue;
-
-            cursor.at += 1;
-            cursor.held = false;
+    pub fn deinit(transport: *Transport) void {
+        switch (transport.*) {
+            inline else => |*chosen| chosen.deinit(),
         }
     }
 
-    /// The next event of the calls in progress, or null when every one of
-    /// them stands at a hold.
-    pub fn next(transport: *Scripted) ?Event {
-        for (transport.running.keys(), transport.running.values()) |generation, *cursor| {
-            const answer = cursor.answer orelse return transport.end(generation, .{ .failed = .unavailable });
-
-            if (cursor.at == answer.len) return transport.end(generation, .ended);
-
-            switch (answer[cursor.at]) {
-                .chunk => |bytes| {
-                    cursor.at += 1;
-
-                    return .{ .generation = generation, .what = .{ .chunk = bytes } };
-                },
-                .hold => cursor.held = true,
-                .fail => |category| return transport.end(generation, .{ .failed = category }),
-            }
+    /// Begins a call. `generation` names it in what the transport reports,
+    /// and `call` need not outlive the start.
+    pub fn start(
+        transport: *Transport,
+        inbox: *inbox_zig.Inbox,
+        generation: GenerationId,
+        call: effects.format.Call,
+    ) StartError!void {
+        switch (transport.*) {
+            .scripted => |*chosen| try chosen.start(generation, call.body),
+            .http => |*chosen| try chosen.start(inbox, generation, call),
         }
-
-        return null;
     }
 
-    fn end(transport: *Scripted, generation: GenerationId, what: Event.What) Event {
-        _ = transport.running.orderedRemove(generation);
+    /// Ends a call without a report. A call that has ended is passed over.
+    pub fn cancel(transport: *Transport, generation: GenerationId) void {
+        switch (transport.*) {
+            inline else => |*chosen| chosen.cancel(generation),
+        }
+    }
 
-        return .{ .generation = generation, .what = what };
+    /// Lets the calls that wait for the host move on.
+    pub fn release(transport: *Transport) void {
+        switch (transport.*) {
+            .scripted => |*chosen| chosen.release(),
+            .http => {},
+        }
+    }
+
+    /// The next report of a call that moves when the host says, or null
+    /// when every such call waits.
+    pub fn next(transport: *Transport) ?inbox_zig.Call {
+        return switch (transport.*) {
+            .scripted => |*chosen| chosen.next(),
+            .http => null,
+        };
+    }
+
+    /// Whether a call is in progress that reports through the inbox, so
+    /// that a host with nothing else to wait for waits for it.
+    pub fn reporting(transport: *const Transport) bool {
+        return switch (transport.*) {
+            .scripted => false,
+            .http => |*chosen| chosen.tasks.count() != 0,
+        };
     }
 };
 
-const testing = std.testing;
-
-const first: GenerationId = .{ .bytes = @splat(1) };
-const second: GenerationId = .{ .bytes = @splat(2) };
-
-test "a script is read into the answers it describes" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const script = try parse(arena.allocator(),
-        \\[
-        \\  [{"send": {"delta": {"part": 0, "hidden": false, "text": "Hi."}}}, {"hold": {}}, {"send": {"finished": {}}}],
-        \\  [{"fail": "rate_limited"}]
-        \\]
-    );
-
-    try testing.expectEqual(@as(usize, 2), script.len);
-    try testing.expectEqualStrings("{\"delta\":{\"part\":0,\"hidden\":false,\"text\":\"Hi.\"}}\n", script[0][0].chunk);
-    try testing.expectEqual(.hold, std.meta.activeTag(script[0][1]));
-    try testing.expectEqualStrings("{\"finished\":{}}\n", script[0][2].chunk);
-    try testing.expectEqual(.rate_limited, script[1][0].fail);
-}
-
-test "what is not a script is refused" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const invalid = [_][]const u8{
-        "",
-        "{}",
-        "[{\"hold\":{}}]",
-        "[[{\"wait\":{}}]]",
-        "[[{\"fail\":\"tired\"}]]",
-    };
-
-    for (invalid) |text| {
-        try testing.expectError(error.InvalidScript, parse(arena.allocator(), text));
-    }
-}
-
-test "an answer runs to its hold, and past it once released" {
-    var transport: Scripted = .init(testing.allocator, &.{&.{ .{ .chunk = "a" }, .hold, .{ .chunk = "b" } }});
-    defer transport.deinit();
-
-    try transport.start(first, "body");
-
-    try testing.expectEqualStrings("a", transport.next().?.what.chunk);
-    try testing.expectEqual(null, transport.next());
-
-    transport.release();
-
-    try testing.expectEqualStrings("b", transport.next().?.what.chunk);
-    try testing.expectEqual(.ended, std.meta.activeTag(transport.next().?.what));
-    try testing.expectEqual(null, transport.next());
-    try testing.expectEqualStrings("body", transport.bodies.items[0]);
-}
-
-test "a hold stalls the answer it begins" {
-    var transport: Scripted = .init(testing.allocator, &.{&.{ .hold, .{ .chunk = "a" } }});
-    defer transport.deinit();
-
-    try transport.start(first, "");
-
-    // The answer was not yet found at its hold, so there is none to release.
-    transport.release();
-
-    try testing.expectEqual(null, transport.next());
-
-    transport.release();
-
-    try testing.expectEqualStrings("a", transport.next().?.what.chunk);
-}
-
-test "a call fails where the script says, and when the script has no answer left" {
-    var transport: Scripted = .init(testing.allocator, &.{&.{.{ .fail = .rate_limited }}});
-    defer transport.deinit();
-
-    try transport.start(first, "");
-    try transport.start(second, "");
-
-    const scripted = transport.next().?;
-    const unanswered = transport.next().?;
-
-    try testing.expect(scripted.generation.eql(first));
-    try testing.expectEqual(.rate_limited, scripted.what.failed);
-    try testing.expect(unanswered.generation.eql(second));
-    try testing.expectEqual(.unavailable, unanswered.what.failed);
-    try testing.expectEqual(@as(usize, 1), transport.bodies.items.len);
-}
-
-test "a canceled call tells nothing more" {
-    var transport: Scripted = .init(testing.allocator, &.{&.{ .{ .chunk = "a" }, .{ .chunk = "b" } }});
-    defer transport.deinit();
-
-    try transport.start(first, "");
-
-    try testing.expectEqualStrings("a", transport.next().?.what.chunk);
-
-    transport.cancel(first);
-    transport.cancel(first);
-
-    try testing.expectEqual(null, transport.next());
+test {
+    std.testing.refAllDecls(@This());
 }

@@ -10,7 +10,7 @@ The core of Arxile, a harness for roleplay with language models. It is a library
 | `share/effects/` | The types the kernel exchanges with the runtime layer and the extensions |
 | `src/kernel/` | A deterministic automaton: it takes commands and the results of effects, and yields replies, events, and requests for effects. It performs no input or output |
 | `src/extensions/` | Pure transforms: the wire formats, scripted and Anthropic Messages, and what they share |
-| `src/runtime/` | The runtime layer: it drives the kernel, stores its changes, writes to the clients, and executes the effects |
+| `src/runtime/` | The runtime layer: it drives the kernel, stores its changes, writes to the clients, and executes the effects, a call to a provider among them |
 | `apps/cli/` | The command-line client |
 | `tests/` | The purity check and the scenarios of the command-line client |
 
@@ -34,32 +34,12 @@ Without Nix, `zig build -p build --cache-dir build/cache` does what `build` does
 
 `arxile` speaks the protocol as lines of JSON: it reads one command to a line from standard input, and writes responses and events to standard output. It serves its user as an operator, and its state lives in memory for the length of the run.
 
-| Flag | Does |
-|---|---|
-| `--script <file>` | Answers each generation from the script in `<file>` |
-| `--time <milliseconds>` | Starts the clock at this time since the Unix epoch and moves it one millisecond at every step |
-| `--seed <number>` | Derives every id from this number |
-
-A run with `--time` and `--seed` repeats byte for byte.
-
 ```
 $ echo '{"jsonrpc":"2.0","id":1,"method":"hello","params":{"versions":[0]}}' | arxile
 {"jsonrpc":"2.0","id":1,"result":{"version":0,"role":{"operator":{}}}}
 ```
 
-The SDK calls no provider: a generation is answered from the script. A script is a JSON array of answers, one to a generation in the order they start, and an answer is an array of steps:
-
-| Step | Does |
-|---|---|
-| `{"send": {"delta": {"part": 0, "hidden": false, "text": "Hello."}}}` | Adds text to a part of the node; a hidden part is seen by its speaker and the operators |
-| `{"send": {"input": 12}}` | Reports the tokens the provider took for the request; the first report counts |
-| `{"send": {"finished": {}}}` | Ends the generation |
-| `{"send": {"truncated": {}}}` | Ends the generation as a provider that cut the reply at its limit; the node is marked `incomplete` |
-| `{"send": {"failed": "refused"}}` | Fails the generation, as a provider that reports an error |
-| `{"hold": {}}` | Stalls the answer until the next command has been handled |
-| `{"fail": "unavailable"}` | Fails the call, as a provider that cannot be reached |
-
-A generation past the last answer fails as `unavailable`. The directories under `tests/scenarios/` each hold a script, the lines of a session, and the lines it must produce.
+A generation is answered by a provider over HTTP, or from a script, with which a run repeats byte for byte. `cli.md` lists the flags and describes a session with a provider and the scripts.
 
 ## Protocol
 
