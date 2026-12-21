@@ -62,15 +62,17 @@ pub const Budget = struct {
     keep: u32 = 500,
 };
 
-/// How the request of a generated node was made.
+/// How the request of a generated node was made. A receiver that is
+/// neither an operator nor the author learns only the version: the counts
+/// measure what the author sees, hidden parts included, and where the
+/// history begins depends on them.
 pub const Provenance = struct {
     /// The version of the assembler that made the request.
     assembler: u32,
     /// The first node of the history the request held. Null when the
-    /// speaker saw no node of the path.
+    /// speaker saw no node of the path, and for such a receiver.
     first: ?id.NodeId,
-    /// Null for a receiver that is neither an operator nor the author: the
-    /// counts measure what the author sees, hidden parts included.
+    /// Null for such a receiver.
     input: ?Input,
 
     /// The tokens of the request.

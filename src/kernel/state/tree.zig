@@ -129,10 +129,14 @@ pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.E
     projected.parts = visible.items;
 
     // The counts of a request measure what its speaker sees, hidden parts
-    // included, so another participant could take the size of what is
-    // hidden from it out of them.
+    // included, and where its window begins depends on them, so another
+    // participant could take the size of what is hidden from it out of
+    // either.
     if (projected.provenance) |*provenance| {
-        if (!viewer.eql(node.author.?)) provenance.input = null;
+        if (!viewer.eql(node.author.?)) {
+            provenance.first = null;
+            provenance.input = null;
+        }
     }
 
     return projected;
@@ -256,7 +260,7 @@ test "a participant sees the open parts and the parts that name it" {
     try testing.expectEqualStrings("Hello.", for_other.parts[0].content.text);
 }
 
-test "the counts of a provenance reach its author and an operator alone" {
+test "what a provenance tells of its request reaches its author and an operator alone" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
@@ -281,5 +285,5 @@ test "the counts of a provenance reach its author and an operator alone" {
 
     try testing.expectEqualDeep(node.provenance, for_operator.provenance);
     try testing.expectEqualDeep(node.provenance, for_author.provenance);
-    try testing.expectEqualDeep(model.Provenance{ .assembler = 1, .first = first, .input = null }, for_other.provenance.?);
+    try testing.expectEqualDeep(model.Provenance{ .assembler = 1, .first = null, .input = null }, for_other.provenance.?);
 }

@@ -1108,7 +1108,7 @@ test "a node costs each speaker what that speaker sees of it" {
     try testing.expectEqual(@as(u64, 26), for_bo.provenance.input.?.estimate);
 }
 
-test "the counts of a provenance reach an operator and not another participant" {
+test "what a provenance tells of its request reaches an operator and not another participant" {
     var bench: Bench = .init();
     defer bench.deinit();
 
@@ -1121,7 +1121,7 @@ test "the counts of a provenance reach an operator and not another participant" 
     const done = try bench.report(generation, .finished);
 
     const whole: model.Provenance = .{ .assembler = 1, .first = said, .input = .{ .estimate = 6, .reported = null } };
-    const without: model.Provenance = .{ .assembler = 1, .first = said, .input = null };
+    const without: model.Provenance = .{ .assembler = 1, .first = null, .input = null };
 
     try testing.expectEqualDeep(whole, (try first(done, operator, .@"node.added")).@"node.added".node.provenance.?);
     try testing.expectEqualDeep(whole, done.records[0].body.@"node.added".node.provenance.?);
