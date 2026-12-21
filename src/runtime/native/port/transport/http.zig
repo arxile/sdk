@@ -2,7 +2,8 @@
 
 //! A transport that calls a provider over HTTP. Each call is a task that
 //! sends the request and hands the answer to the inbox as it arrives, and
-//! beside it a second task ends the call when the provider stays silent.
+//! beside it a keeper, which reports the call when the provider stays
+//! silent and frees it once the host has ended it.
 
 const std = @import("std");
 const effects = @import("effects");
@@ -98,6 +99,11 @@ pub const Limits = struct {
     silence: Io.Duration = .fromSeconds(120),
     /// The bytes read of an answer that is no success.
     refusal_len: usize = 64 << 10,
+    /// The calls that may live at once. A call that the host ended lives
+    /// on until its task returns, which a lookup of its host delays, so
+    /// the bound holds such calls and their threads as well: two to a
+    /// call, beside what the lookup of a host takes.
+    calls: u32 = 16,
 };
 
 pub const Http = struct {
@@ -111,6 +117,11 @@ pub const Http = struct {
     /// The calls in progress. A call stays here until the host ends it,
     /// its own end included.
     tasks: std.array_hash_map.Auto(GenerationId, *Task) = .empty,
+    /// The keepers of the calls. A keeper returns by itself after the
+    /// host ended its call, and a group asks no one to wait for that.
+    keepers: Io.Group = .init,
+    /// The calls whose memory lives, those that the host ended included.
+    live: std.atomic.Value(u32) = .init(0),
 
     pub fn init(gpa: Allocator, io: Io, endpoint: Endpoint, limits: Limits) Http {
         return .{
@@ -125,35 +136,47 @@ pub const Http = struct {
         };
     }
 
+    /// Waits for every task to return, since the tasks point to the
+    /// transport and to the inbox. A call that still looks its host up
+    /// returns when the resolver of the system answers, and the standard
+    /// library has no way to leave a task behind.
     pub fn deinit(http: *Http) void {
         for (http.tasks.values()) |task| task.end();
 
         http.tasks.deinit(http.gpa);
+        http.keepers.cancel(http.io);
+
+        std.debug.assert(http.live.load(.acquire) == 0);
+
         http.client.deinit();
     }
 
     /// Begins a call, whose reports go to `inbox`. The transport stays
     /// where it is from the first call on, because the tasks point to it.
+    /// A call beyond the bound of the host is refused as one that no task
+    /// could be made for.
     pub fn start(
         http: *Http,
         inbox: *Inbox,
         generation: GenerationId,
         call: effects.format.Call,
     ) (Allocator.Error || Io.ConcurrentError)!void {
+        if (http.live.load(.acquire) >= http.limits.calls) return error.ConcurrencyUnavailable;
+
         try http.tasks.ensureUnusedCapacity(http.gpa, 1);
 
         const task = try Task.create(http, inbox, generation, call);
 
-        task.calling = http.io.concurrent(Task.run, .{task}) catch |err| {
+        http.keepers.concurrent(http.io, Task.keep, .{task}) catch |err| {
             task.destroy();
 
             return err;
         };
 
-        task.watching = http.io.concurrent(Task.watch, .{task}) catch |err| {
-            task.stop.store(true, .release);
-            task.calling.cancel(http.io);
-            task.destroy();
+        // The keeper reads this only after the call was ended, so it is
+        // written before anything ends the call.
+        task.calling = http.io.concurrent(Task.run, .{task}) catch |err| {
+            task.end();
 
             return err;
         };
@@ -161,7 +184,9 @@ pub const Http = struct {
         http.tasks.putAssumeCapacityNoClobber(generation, task);
     }
 
-    /// Ends a call without a report. A call that has ended is passed over.
+    /// Ends a call, and never waits for it. A call that has ended is
+    /// passed over. A report that was on its way may still arrive, and the
+    /// host passes it over by the generation it names.
     pub fn cancel(http: *Http, generation: GenerationId) void {
         const entry = http.tasks.fetchOrderedRemove(generation) orelse return;
 
@@ -185,8 +210,14 @@ const Task = struct {
     stop: inbox_zig.Stop = .init(false),
     /// When the provider was last heard, in milliseconds of `clock`.
     heard: std.atomic.Value(i64),
-    calling: Io.Future(void) = undefined,
-    watching: Io.Future(void) = undefined,
+    /// The task that carries the call; none until one is started. After
+    /// the start of the call only the keeper touches it.
+    calling: Io.Future(void) = .{ .any_future = null, .result = {} },
+    /// Set once by the host, when it ends the call.
+    ended: Io.Event = .unset,
+    /// The host and the keeper each hold the call, and the one that lets
+    /// go of it last frees it.
+    holders: std.atomic.Value(u8) = .init(2),
 
     fn create(http: *Http, inbox: *Inbox, generation: GenerationId, call: effects.format.Call) Allocator.Error!*Task {
         const task = try http.gpa.create(Task);
@@ -228,30 +259,36 @@ const Task = struct {
             .heard = .init(now(http.io)),
         };
 
+        _ = http.live.fetchAdd(1, .monotonic);
+
         return task;
     }
 
+    /// Frees a call that no task reads any more.
     fn destroy(task: *Task) void {
-        const gpa = task.http.gpa;
+        const http = task.http;
 
         std.crypto.secureZero(u8, task.secret);
 
         task.arena.deinit();
-        gpa.destroy(task);
+        http.gpa.destroy(task);
+
+        // Last, so that a count of zero means no memory of a call remains.
+        _ = http.live.fetchSub(1, .release);
     }
 
-    /// Ends both tasks and frees the call. The word to stop goes first,
-    /// since a task that was canceled inside a read hears of a failure
-    /// and would wait to report it. The thread waits here for the tasks
-    /// to end, which a read and a write do at once; a call that still
-    /// looks its host up ends when the resolver of the system answers.
-    fn end(task: *Task) void {
-        const io = task.http.io;
+    fn release(task: *Task) void {
+        if (task.holders.fetchSub(1, .acq_rel) == 1) task.destroy();
+    }
 
+    /// Ends the call for the host, whose thread never waits here: the
+    /// keeper ends the task of the call and frees it. The word to stop
+    /// goes first, since a task that was canceled inside a read hears of
+    /// a failure and would wait to report it.
+    fn end(task: *Task) void {
         task.stop.store(true, .release);
-        task.calling.cancel(io);
-        task.watching.cancel(io);
-        task.destroy();
+        task.ended.set(task.http.io);
+        task.release();
     }
 
     fn now(io: Io) i64 {
@@ -299,6 +336,11 @@ const Task = struct {
         });
         defer request.deinit();
 
+        // A call that the host ended while it connected sends nothing: a
+        // lookup hears no cancelation, and the key and the conversation
+        // would leave after the user took the request back.
+        if (task.stop.load(.acquire)) return error.Canceled;
+
         task.hear();
 
         try request.sendBodyComplete(task.body);
@@ -341,8 +383,26 @@ const Task = struct {
         }
     }
 
-    /// Ends the call as unavailable once the provider was silent for as
-    /// long as the host allows, or it would hold its chat busy for good.
+    /// Watches the call until the host ends it, then ends its task and
+    /// lets go of the call. The wait for the task is the one that a lookup
+    /// of a host can hold for as long as the resolver of the system takes,
+    /// which is why it is here and not on the thread of the host.
+    fn keep(task: *Task) void {
+        const io = task.http.io;
+
+        task.watch();
+
+        // The host ends every call, one that reported its own end as well.
+        // A report of silence that nobody takes holds the keeper before
+        // this, until the host takes it or the transport ends.
+        task.ended.waitUncancelable(io);
+        task.calling.cancel(io);
+        task.release();
+    }
+
+    /// Reports the call as unavailable once the provider was silent for
+    /// as long as the host allows, or it would hold its chat busy for
+    /// good. Returns when the host ended the call first.
     fn watch(task: *Task) void {
         const io = task.http.io;
         const limit = task.http.limits.silence.toMilliseconds();
@@ -352,7 +412,17 @@ const Task = struct {
 
             if (quiet >= limit) break;
 
-            io.sleep(.fromMilliseconds(limit - quiet), clock) catch return;
+            // A deadline, since a wait that wakes for nothing would begin
+            // a duration anew.
+            const until: Io.Clock.Timestamp = .fromNow(io, .{ .raw = .fromMilliseconds(limit - quiet), .clock = clock });
+
+            task.ended.waitTimeout(io, .{ .deadline = until }) catch |err| switch (err) {
+                error.Timeout => continue,
+                // The transport ends, and has ended the call before.
+                error.Canceled => return,
+            };
+
+            return;
         }
 
         task.post(.{ .failed = .unavailable }) catch {};
@@ -453,14 +523,28 @@ const Bench = struct {
 
     /// The tasks point to the bench, so it is set up where it stays.
     fn start(bench: *Bench, behaviors: []const Peer.Behavior, key: ?[]const u8, limits: Limits) !void {
-        const io = testing.io;
+        return bench.startOn(testing.io, behaviors, key, limits);
+    }
 
-        try bench.peer.start(io, behaviors);
+    /// As `start`, with the transport on an `Io` of the test's making.
+    fn startOn(bench: *Bench, io: Io, behaviors: []const Peer.Behavior, key: ?[]const u8, limits: Limits) !void {
+        try bench.peer.start(testing.io, behaviors);
         errdefer bench.peer.deinit();
 
-        bench.inbox = .{ .gpa = testing.allocator, .io = io };
+        bench.inbox = .{ .gpa = testing.allocator, .io = testing.io };
         bench.http = .init(testing.allocator, io, try .init(bench.peer.address, key), limits);
         bench.arena = .init(testing.allocator);
+    }
+
+    /// Waits until the transport has freed every call that the host
+    /// ended, which a keeper does beside the thread of the test.
+    fn settled(bench: *Bench) !void {
+        const began: Io.Timestamp = .now(testing.io, clock);
+
+        while (bench.http.live.load(.acquire) != 0) {
+            try testing.expect(began.untilNow(testing.io, clock).toMilliseconds() < 5000);
+            try testing.io.sleep(.fromMilliseconds(1), clock);
+        }
     }
 
     fn deinit(bench: *Bench) void {
@@ -587,6 +671,133 @@ test "a call that waits in a read is canceled at once, and leaves nothing" {
 
     try testing.expect(before.untilNow(testing.io, clock).toMilliseconds() < 1000);
     try testing.expectEqual(@as(usize, 0), bench.http.tasks.count());
+
+    try bench.settled();
+}
+
+test "a call that waits to hand over a chunk is canceled, and the chunk is freed" {
+    var bench: Bench = undefined;
+
+    try bench.start(&.{.stream}, "secret", Bench.patient);
+    defer bench.deinit();
+
+    try bench.call();
+
+    // Nobody takes what the call brings, so it comes to wait with a chunk.
+    // The pause only makes that likely: a call that is ended sooner, while
+    // it still connects, must leave nothing as well.
+    try testing.io.sleep(.fromMilliseconds(50), clock);
+
+    bench.http.cancel(Bench.generation);
+
+    try bench.settled();
+}
+
+/// An `Io` whose lookup of a host waits until the test lets it go, as the
+/// resolver of a system does while no network answers. A canceled task
+/// stays in that wait. Everything else is the `Io` of the tests.
+const Stuck = struct {
+    var vtable: Io.VTable = undefined;
+    var entered: Io.Event = .unset;
+    var released: Io.Event = .unset;
+
+    /// No lookup of an earlier test waits any more when this is called.
+    fn io() Io {
+        vtable = testing.io.vtable.*;
+        vtable.netLookup = lookup;
+
+        entered.reset();
+        released.reset();
+
+        return .{ .userdata = testing.io.userdata, .vtable = &vtable };
+    }
+
+    fn lookup(
+        userdata: ?*anyopaque,
+        host: HostName,
+        resolved: *Io.Queue(HostName.LookupResult),
+        options: HostName.LookupOptions,
+    ) HostName.LookupError!void {
+        entered.set(testing.io);
+        released.waitUncancelable(testing.io);
+
+        return testing.io.vtable.netLookup(userdata, host, resolved, options);
+    }
+
+    /// Lets the lookup go after a while, so that a test whose transport
+    /// waits for it fails by its clock and does not hang.
+    fn release(after: Io.Duration) void {
+        testing.io.sleep(after, clock) catch {};
+
+        released.set(testing.io);
+    }
+};
+
+test "a call that still looks its host up is ended at once, and freed when the lookup returns" {
+    const io = testing.io;
+
+    var bench: Bench = undefined;
+
+    // The ended call may still connect once its lookup returns, before its
+    // task hears of the end, and that connection takes an answer too.
+    try bench.startOn(Stuck.io(), &.{ .stream, .stream }, "secret", .{ .silence = .fromSeconds(5), .calls = 1 });
+    defer bench.deinit();
+
+    var rescue = try io.concurrent(Stuck.release, .{Io.Duration.fromSeconds(2)});
+    defer rescue.cancel(io);
+
+    try bench.call();
+    try Stuck.entered.waitTimeout(io, .{ .duration = .{ .raw = .fromSeconds(1), .clock = clock } });
+
+    const before: Io.Timestamp = .now(io, clock);
+
+    bench.http.cancel(Bench.generation);
+
+    try testing.expect(before.untilNow(io, clock).toMilliseconds() < 1000);
+    try testing.expectEqual(@as(usize, 0), bench.http.tasks.count());
+
+    // The call lives while its lookup does, and the bound counts it.
+    try testing.expectEqual(@as(u32, 1), bench.http.live.load(.acquire));
+    try testing.expectError(error.ConcurrencyUnavailable, bench.call());
+
+    Stuck.released.set(io);
+
+    try bench.settled();
+    try bench.call();
+
+    const what, _ = try bench.outcome();
+
+    try testing.expectEqual(.ended, std.meta.activeTag(what));
+}
+
+test "the transport waits at its end for a call that still looks its host up" {
+    const io = testing.io;
+    const wait: Io.Duration = .fromMilliseconds(100);
+
+    var bench: Bench = undefined;
+
+    try bench.startOn(Stuck.io(), &.{.stream}, "secret", Bench.patient);
+
+    // A test that fails before the end of the transport lets the lookup
+    // go, or that end would wait for it for good.
+    var ended = false;
+    defer if (!ended) {
+        Stuck.released.set(io);
+        bench.deinit();
+    };
+
+    try bench.call();
+    try Stuck.entered.waitTimeout(io, .{ .duration = .{ .raw = .fromSeconds(1), .clock = clock } });
+
+    const before: Io.Timestamp = .now(io, clock);
+
+    var letting = try io.concurrent(Stuck.release, .{wait});
+    defer letting.cancel(io);
+
+    bench.deinit();
+    ended = true;
+
+    try testing.expect(before.untilNow(io, clock).toMilliseconds() >= wait.toMilliseconds());
 }
 
 test "a provider that stays silent ends its call as unavailable" {
