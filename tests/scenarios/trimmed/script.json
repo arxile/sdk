@@ -1,0 +1,15 @@
+[
+  [
+    {"send": {"input": 9}},
+    {"send": {"delta": {"part": 0, "hidden": false, "text": "It smells of tar"}}},
+    {"send": {"finished": {}}}
+  ],
+  [
+    {"send": {"delta": {"part": 0, "hidden": false, "text": "Two now."}}},
+    {"send": {"finished": {}}}
+  ],
+  [
+    {"send": {"delta": {"part": 0, "hidden": false, "text": "Smugglers."}}},
+    {"send": {"finished": {}}}
+  ]
+]
