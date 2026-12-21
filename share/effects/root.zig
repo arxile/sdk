@@ -11,6 +11,7 @@ pub const format = @import("format.zig");
 /// The kind of a fault that ends a generation.
 pub const Category = protocol.event.Body.GenerationFailed.Category;
 pub const ParticipantId = protocol.id.ParticipantId;
+pub const Part = protocol.model.Part;
 
 const GenerationId = protocol.id.GenerationId;
 
@@ -33,7 +34,7 @@ pub const Request = union(enum) {
     pub const Turn = struct {
         author: ParticipantId,
         name: []const u8,
-        parts: []const protocol.model.Part,
+        parts: []const Part,
     };
 
     pub const Cancel = struct {

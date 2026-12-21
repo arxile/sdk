@@ -5,8 +5,10 @@
 //! serve a reconnection, and a call is never resumed, so both are dropped.
 
 const std = @import("std");
+const effects = @import("effects");
 
 const Allocator = std.mem.Allocator;
+const DecodeError = effects.format.DecodeError;
 
 pub const Event = struct {
     /// The `event` field; empty when the event has none.
@@ -64,6 +66,65 @@ pub fn parse(arena: Allocator, text: []const u8) Allocator.Error!Parsed {
     }
 
     return .{ .events = events.items, .pending = pending };
+}
+
+/// A stream that a wire format reads chunk by chunk. Between two chunks the
+/// format carries its own `State`, which begins as `.{}`, written as a line
+/// of JSON in front of the end of the stream that does not yet form an
+/// event.
+pub fn Carried(comptime State: type) type {
+    return struct {
+        state: State,
+        /// The events that the chunk completed.
+        events: []const Event,
+        /// The stream has passed the mark that may begin it.
+        began: bool,
+        rest: []const u8,
+
+        const Stream = @This();
+        const Kept = struct { began: bool = false, state: State = .{} };
+
+        /// Takes the next chunk after what `close` returned for the one
+        /// before it. The result lives in `arena`.
+        pub fn open(arena: Allocator, pending: []const u8, chunk: []const u8) DecodeError!Stream {
+            const line, const tail = std.mem.cutScalar(u8, pending, '\n') orelse .{ "", pending };
+
+            const kept: Kept = if (pending.len == 0) .{} else try json(Kept, arena, line, .{});
+
+            // The copy keeps the result out of the memory of the caller.
+            const text = try std.mem.concat(arena, u8, &.{ tail, chunk });
+
+            const unmarked = if (kept.began) text else begin(text) orelse
+                return .{ .state = kept.state, .events = &.{}, .began = false, .rest = text };
+
+            const parsed = try parse(arena, unmarked);
+
+            return .{ .state = kept.state, .events = parsed.events, .began = true, .rest = parsed.pending };
+        }
+
+        /// What the format carries to the next chunk.
+        pub fn close(carried: Stream, arena: Allocator) Allocator.Error![]const u8 {
+            var written: std.Io.Writer.Allocating = .init(arena);
+            const writer = &written.writer;
+            const kept: Kept = .{ .began = carried.began, .state = carried.state };
+
+            // The writer fails only when its allocator does.
+            std.json.Stringify.value(kept, .{}, writer) catch return error.OutOfMemory;
+            writer.writeByte('\n') catch return error.OutOfMemory;
+            writer.writeAll(carried.rest) catch return error.OutOfMemory;
+
+            return writer.buffered();
+        }
+    };
+}
+
+/// Reads JSON that a provider or a format wrote into `T`. The result lives
+/// in `arena` and in `text`.
+pub fn json(comptime T: type, arena: Allocator, text: []const u8, options: std.json.ParseOptions) DecodeError!T {
+    return std.json.parseFromSliceLeaky(T, arena, text, options) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Malformed,
+    };
 }
 
 const Field = enum { event, data, id, retry };

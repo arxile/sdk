@@ -121,7 +121,7 @@ pub const Runtime = struct {
     last_connection: u32 = 0,
 
     pub fn init(gpa: Allocator, options: Options, ports: Ports) Runtime {
-        const format = extensions.format.scripted.format;
+        const format = extensions.scripted.format;
 
         return .{
             .gpa = gpa,

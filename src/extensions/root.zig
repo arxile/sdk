@@ -5,12 +5,12 @@
 
 const std = @import("std");
 
-/// The wire formats.
-pub const format = struct {
-    pub const scripted = @import("format/scripted.zig");
-};
+pub const anthropic = @import("format/anthropic.zig");
+pub const scripted = @import("format/scripted.zig");
 
 pub const sse = @import("sse.zig");
+pub const status = @import("status.zig");
+pub const transcript = @import("transcript.zig");
 
 test {
     std.testing.refAllDecls(@This());
