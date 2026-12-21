@@ -123,8 +123,8 @@ const Message = union(enum) {
 
 /// A call to a provider that is in progress.
 const Call = struct {
-    /// The end of the answer that does not yet form an item.
-    pending: std.ArrayList(u8) = .empty,
+    /// What the call carries of its answer from chunk to chunk.
+    stream: effects.format.Stream = .{},
 };
 
 /// The command a step answers.
@@ -172,7 +172,7 @@ pub const Runtime = struct {
         // The tasks of the transport end first: they point to the inbox.
         runtime.ports.transport.deinit();
 
-        for (runtime.calls.values()) |*call| call.pending.deinit(runtime.gpa);
+        for (runtime.calls.values()) |*call| call.stream.deinit(runtime.gpa);
 
         runtime.calls.deinit(runtime.gpa);
         runtime.sinks.deinit(runtime.gpa);
@@ -372,7 +372,7 @@ pub const Runtime = struct {
 
         var entry = runtime.calls.fetchOrderedRemove(generation) orelse return;
 
-        entry.value.pending.deinit(runtime.gpa);
+        entry.value.stream.deinit(runtime.gpa);
     }
 
     /// Takes what the transport brought for one call.
@@ -400,16 +400,19 @@ pub const Runtime = struct {
     fn decode(runtime: *Runtime, generation: GenerationId, bytes: []const u8) Error!void {
         _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
 
-        const pending = runtime.calls.getPtr(generation).?.pending.items;
+        const stream = &runtime.calls.getPtr(generation).?.stream;
+        const limit = runtime.options.pending_len;
 
-        const decoded = runtime.provider.format.decode(runtime.scratch.allocator(), pending, bytes) catch |err| switch (err) {
+        const next = stream.next(runtime.gpa, runtime.scratch.allocator(), runtime.provider.format, bytes, limit) catch |err| switch (err) {
             error.OutOfMemory => return runtime.abandon(generation),
             error.Malformed => return runtime.fail(generation, .invalid_response),
         };
 
         // The items go first, so that the text before a fault is kept
-        // whatever the fault is.
-        for (decoded.items) |item| {
+        // whatever the fault is. They lie in the scratch arena and in the
+        // chunk, so the call that an item ends may be freed before the
+        // kernel hears of the item.
+        for (next.items) |item| {
             // Only the end of an answer ends its call. An item that tells
             // something about the answer leaves the call to go on.
             switch (item) {
@@ -424,15 +427,10 @@ pub const Runtime = struct {
             if (!runtime.calls.contains(generation)) return;
         }
 
-        if (decoded.pending.len > runtime.options.pending_len) return runtime.fail(generation, .invalid_response);
-
-        // A step may have moved the calls, so the call is found again.
-        const call = runtime.calls.getPtr(generation).?;
-
-        call.pending.ensureTotalCapacity(runtime.gpa, decoded.pending.len) catch return runtime.abandon(generation);
-
-        call.pending.clearRetainingCapacity();
-        call.pending.appendSliceAssumeCapacity(decoded.pending);
+        switch (next.fault orelse return) {
+            .overlong => return runtime.fail(generation, .invalid_response),
+            .out_of_memory => return runtime.abandon(generation),
+        }
     }
 
     fn fail(runtime: *Runtime, generation: GenerationId, category: Category) Error!void {

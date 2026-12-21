@@ -21,6 +21,7 @@ const Item = effects.Item;
 pub const format: effects.format.Format = .{
     .measure = transcript.measure,
     .encode = encode,
+    .frame = sse.frame,
     .decode = sse.Reader(State).decode,
     .refuse = refuse,
 };
@@ -360,11 +361,7 @@ test "an answer cut anywhere decodes into the same items" {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
 
-        const head = try format.decode(arena.allocator(), "", answer[0..cut]);
-        const tail = try format.decode(arena.allocator(), head.pending, answer[cut..]);
-        const items = try std.mem.concat(arena.allocator(), Item, &.{ head.items, tail.items });
-
-        try expectAnswer(items);
+        try expectAnswer(try effects.format.check.read(arena.allocator(), format, &.{ answer[0..cut], answer[cut..] }));
     }
 }
 
@@ -453,14 +450,13 @@ test "an answer says its input once it counts any, and nothing after its end" {
 
     try testing.expectEqual(@as(usize, 0), silent.items.len);
 
-    const ended = try format.decode(arena.allocator(), "", comptime stopping("\"end_turn\"") ++ stopping("\"max_tokens\""));
+    const ended = try effects.format.check.read(arena.allocator(), format, &.{
+        comptime stopping("\"end_turn\"") ++ stopping("\"max_tokens\""),
+        comptime stopping("\"max_tokens\""),
+    });
 
-    try testing.expectEqual(@as(usize, 2), ended.items.len);
-    try testing.expectEqual(.finished, std.meta.activeTag(ended.items[1]));
-
-    const late = try format.decode(arena.allocator(), ended.pending, comptime stopping("\"max_tokens\""));
-
-    try testing.expectEqual(@as(usize, 0), late.items.len);
+    try testing.expectEqual(@as(usize, 2), ended.len);
+    try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
 }
 
 test "a fault ends an answer by its type, in the stream and in place of it" {
@@ -544,7 +540,7 @@ test "an event that is not what its type says is malformed" {
 
     // What the format carries is its own, and anything else is not it.
     try testing.expectError(error.Malformed, format.decode(arena.allocator(), "data: {}", "\n\n"));
-    try testing.expectError(error.Malformed, format.decode(arena.allocator(), "{\"began\":7}\n", ""));
+    try testing.expectError(error.Malformed, format.decode(arena.allocator(), "{\"stop\":\"tomorrow\"}", "\n\n"));
 }
 
 test "decoding arbitrary bytes does not crash, and a cut does not change the items" {

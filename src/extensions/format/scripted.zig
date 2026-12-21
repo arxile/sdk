@@ -17,6 +17,7 @@ const Decoded = effects.format.Decoded;
 pub const format: effects.format.Format = .{
     .measure = measure,
     .encode = encode,
+    .frame = frame,
     .decode = decode,
     .refuse = refuse,
 };
@@ -72,12 +73,16 @@ fn refuse(arena: Allocator, status: u16, body: []const u8) effects.Category {
     return .invalid_response;
 }
 
-fn decode(arena: Allocator, pending: []const u8, chunk: []const u8) DecodeError!Decoded {
-    // The copy keeps the result out of the memory of the caller.
-    const text = try std.mem.concat(arena, u8, &.{ pending, chunk });
+/// A frame is a line, and nothing is remembered from one line to the next.
+fn frame(scan: effects.format.Scan, chunk: []const u8) error{Malformed}!effects.format.Framed {
+    const last = std.mem.findScalarLast(u8, chunk, '\n') orelse return .{ .scan = scan, .done = 0 };
 
+    return .{ .scan = scan, .done = last + 1 };
+}
+
+fn decode(arena: Allocator, state: []const u8, frames: []const u8) DecodeError!Decoded {
     var items: std.ArrayList(effects.Item) = .empty;
-    var rest: []const u8 = text;
+    var rest = frames;
 
     while (std.mem.findScalar(u8, rest, '\n')) |end| {
         const item = std.json.parseFromSliceLeaky(effects.Item, arena, rest[0..end], .{}) catch |err| switch (err) {
@@ -87,10 +92,16 @@ fn decode(arena: Allocator, pending: []const u8, chunk: []const u8) DecodeError!
 
         try items.append(arena, item);
 
+        // What follows the end of an answer is not read.
+        switch (item) {
+            .delta, .input => {},
+            .finished, .truncated, .failed => break,
+        }
+
         rest = rest[end + 1 ..];
     }
 
-    return .{ .items = items.items, .pending = rest };
+    return .{ .items = items.items, .state = state };
 }
 
 const testing = std.testing;
@@ -98,7 +109,7 @@ const testing = std.testing;
 const answer =
     \\{"delta":{"part":0,"hidden":true,"text":"She is early."}}
     \\{"delta":{"part":1,"hidden":false,"text":"Good \"morning\"."}}
-    \\{"failed":"rate_limited"}
+    \\{"input":12}
     \\{"finished":{}}
     \\
 ;
@@ -111,7 +122,7 @@ fn expectAnswer(items: []const effects.Item) !void {
     try testing.expectEqual(@as(u32, 1), items[1].delta.part);
     try testing.expect(!items[1].delta.hidden);
     try testing.expectEqualStrings("Good \"morning\".", items[1].delta.text);
-    try testing.expectEqual(.rate_limited, items[2].failed);
+    try testing.expectEqual(@as(u64, 12), items[2].input);
     try testing.expectEqual(.finished, std.meta.activeTag(items[3]));
 }
 
@@ -160,18 +171,22 @@ test "an answer decodes into its items" {
     const decoded = try format.decode(arena.allocator(), "", answer);
 
     try expectAnswer(decoded.items);
-    try testing.expectEqual(@as(usize, 0), decoded.pending.len);
 }
 
-test "an answer may say what the provider took for its request and that its reply was cut" {
+test "an answer may say that its reply was cut or how it failed, and nothing after that is read" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const decoded = try format.decode(arena.allocator(), "", "{\"input\":12}\n{\"truncated\":{}}\n");
+    const cut = try format.decode(arena.allocator(), "", "{\"input\":12}\n{\"truncated\":{}}\nnot JSON\n");
 
-    try testing.expectEqual(@as(usize, 2), decoded.items.len);
-    try testing.expectEqual(@as(u64, 12), decoded.items[0].input);
-    try testing.expectEqual(.truncated, std.meta.activeTag(decoded.items[1]));
+    try testing.expectEqual(@as(usize, 2), cut.items.len);
+    try testing.expectEqual(@as(u64, 12), cut.items[0].input);
+    try testing.expectEqual(.truncated, std.meta.activeTag(cut.items[1]));
+
+    const failed = try effects.format.check.read(arena.allocator(), format, &.{ "{\"failed\":\"rate_limited\"}\n", "{\"finished\":{}}\n" });
+
+    try testing.expectEqual(@as(usize, 1), failed.len);
+    try testing.expectEqual(.rate_limited, failed[0].failed);
     try testing.expectError(error.Malformed, format.decode(arena.allocator(), "", "{\"input\":-1}\n"));
 }
 
@@ -180,12 +195,7 @@ test "an answer cut anywhere decodes into the same items" {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
 
-        const head = try format.decode(arena.allocator(), "", answer[0..cut]);
-        const tail = try format.decode(arena.allocator(), head.pending, answer[cut..]);
-        const items = try std.mem.concat(arena.allocator(), effects.Item, &.{ head.items, tail.items });
-
-        try expectAnswer(items);
-        try testing.expectEqual(@as(usize, 0), tail.pending.len);
+        try expectAnswer(try effects.format.check.read(arena.allocator(), format, &.{ answer[0..cut], answer[cut..] }));
     }
 }
 
@@ -209,13 +219,8 @@ test "a line that is not an item is malformed" {
 }
 
 test "a line without its end waits for the rest" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const decoded = try format.decode(arena.allocator(), "", "not JSON");
-
-    try testing.expectEqual(@as(usize, 0), decoded.items.len);
-    try testing.expectEqualStrings("not JSON", decoded.pending);
+    try testing.expectEqual(@as(usize, 0), (try format.frame(.start, "not JSON")).done);
+    try testing.expectEqual(@as(usize, 6), (try format.frame(.start, "{}\n{}\nnot JSON")).done);
 }
 
 test "decoding arbitrary bytes does not crash, and a cut does not change the items" {

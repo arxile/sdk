@@ -23,6 +23,7 @@ const Item = effects.Item;
 pub const format: effects.format.Format = .{
     .measure = transcript.measure,
     .encode = encode,
+    .frame = sse.frame,
     .decode = sse.Reader(State).decode,
     .refuse = refuse,
 };
@@ -403,11 +404,7 @@ test "an answer cut anywhere decodes into the same items" {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
 
-        const head = try format.decode(arena.allocator(), "", answer[0..cut]);
-        const tail = try format.decode(arena.allocator(), head.pending, answer[cut..]);
-        const items = try std.mem.concat(arena.allocator(), Item, &.{ head.items, tail.items });
-
-        try expectAnswer(items);
+        try expectAnswer(try effects.format.check.read(arena.allocator(), format, &.{ answer[0..cut], answer[cut..] }));
     }
 }
 
@@ -489,14 +486,13 @@ test "an answer says its input once, and nothing after its end" {
 
     try testing.expectEqual(@as(usize, 0), silent.items.len);
 
-    const ended = try format.decode(arena.allocator(), "", comptime stopping("STOP") ++ stopping("MAX_TOKENS"));
+    const ended = try effects.format.check.read(arena.allocator(), format, &.{
+        comptime stopping("STOP") ++ stopping("MAX_TOKENS"),
+        comptime stopping("MAX_TOKENS"),
+    });
 
-    try testing.expectEqual(@as(usize, 2), ended.items.len);
-    try testing.expectEqual(.finished, std.meta.activeTag(ended.items[1]));
-
-    const late = try format.decode(arena.allocator(), ended.pending, comptime stopping("MAX_TOKENS"));
-
-    try testing.expectEqual(@as(usize, 0), late.items.len);
+    try testing.expectEqual(@as(usize, 2), ended.len);
+    try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
 }
 
 test "an answer that is no success is told by its reason, its name, or else its status" {

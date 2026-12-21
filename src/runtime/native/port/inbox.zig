@@ -46,7 +46,9 @@ pub const Call = struct {
     what: What,
 
     pub const What = union(enum) {
-        /// Bytes of the answer.
+        /// Bytes of the answer. They stay as they are until the thread is
+        /// done with the arrival, since what it reads of them may lie in
+        /// them.
         chunk: []const u8,
         ended,
         failed: Category,

@@ -11,12 +11,24 @@ const Allocator = std.mem.Allocator;
 
 pub const DecodeError = error{Malformed} || Allocator.Error;
 
+/// Where a format stands in a frame that it has not seen whole. The word
+/// means something to its format alone, and `.start` is where every format
+/// stands before the first byte of an answer.
+pub const Scan = enum(u64) { start = 0, _ };
+
+pub const Framed = struct {
+    scan: Scan,
+    /// The bytes of the chunk up to the end of the last frame that it
+    /// completes, and nothing when it completes none.
+    done: usize,
+};
+
 pub const Decoded = struct {
+    /// An item that ends the answer is the last.
     items: []const effects.Item,
-    /// What the format carries to the next chunk: the bytes that do not yet
-    /// form an item, and whatever it must remember of the answer so far.
-    /// The caller passes it back as it is, and the first chunk has none.
-    pending: []const u8,
+    /// What the format remembers of the answer so far. The caller passes
+    /// it back as it is.
+    state: []const u8,
 };
 
 /// What a turn takes of a context window.
@@ -74,12 +86,20 @@ pub const Format = struct {
         request: effects.Request.Generate,
     ) Allocator.Error!Call,
 
-    /// The result lives in `arena`. A chunk may end anywhere, so `pending`
-    /// carries what the previous one left.
+    /// Finds the frames that a chunk completes, a frame being what the
+    /// format reads whole: an event, a line. It looks at the chunk alone,
+    /// so its work does not grow with what came before, and `scan` is what
+    /// it returned for the chunk before.
+    frame: *const fn (scan: Scan, chunk: []const u8) error{Malformed}!Framed,
+
+    /// Reads whole frames, which begin where the frames of the last call
+    /// ended. `state` is what that call returned, and empty before the
+    /// first. The result lives in `arena` and in `frames`, and the state
+    /// it returns may be the one it was given.
     decode: *const fn (
         arena: Allocator,
-        pending: []const u8,
-        chunk: []const u8,
+        state: []const u8,
+        frames: []const u8,
     ) DecodeError!Decoded,
 
     /// Reads an answer that is no success into the kind of its fault. A
@@ -92,9 +112,141 @@ pub const Format = struct {
     ) effects.Category,
 };
 
+/// What a call carries of its answer from chunk to chunk: the side of
+/// `frame` and `decode` that calls them. Only the bytes of a frame that
+/// is not whole yet are kept, and they are joined once, when it is.
+pub const Stream = struct {
+    scan: Scan = .start,
+    state: std.ArrayList(u8) = .empty,
+    /// The bytes after the last whole frame.
+    held: std.ArrayList(u8) = .empty,
+    /// An item ended the answer, or the stream cannot go on. Nothing more
+    /// comes of it, and the format is asked nothing more.
+    closed: bool = false,
+
+    /// Why a stream cannot go on.
+    pub const Fault = enum {
+        /// What does not yet form a frame is more than the caller allows.
+        overlong,
+        out_of_memory,
+    };
+
+    pub const Next = struct {
+        items: []const effects.Item,
+        /// The items stand whatever the fault is: it came after them.
+        fault: ?Fault = null,
+    };
+
+    pub fn deinit(stream: *Stream, gpa: Allocator) void {
+        stream.state.deinit(gpa);
+        stream.held.deinit(gpa);
+    }
+
+    /// Takes the next chunk of the answer. `limit` bounds the bytes the
+    /// stream keeps between two chunks. The items live in `arena` and in
+    /// `chunk`, never in the stream, which the caller may free before it
+    /// looks at them. A failed call leaves the stream as it was.
+    pub fn next(
+        stream: *Stream,
+        gpa: Allocator,
+        arena: Allocator,
+        format: Format,
+        chunk: []const u8,
+        limit: usize,
+    ) DecodeError!Next {
+        if (stream.closed) return .{ .items = &.{} };
+
+        const framed = try format.frame(stream.scan, chunk);
+
+        std.debug.assert(framed.done <= chunk.len);
+
+        if (framed.done == 0) {
+            // Checked before the bytes are kept, so that an answer of one
+            // endless frame costs no more than the limit.
+            if (stream.state.items.len + stream.held.items.len + chunk.len > limit) return stream.fail(&.{}, .overlong);
+
+            stream.held.appendSlice(gpa, chunk) catch return stream.fail(&.{}, .out_of_memory);
+            stream.scan = framed.scan;
+
+            return .{ .items = &.{} };
+        }
+
+        const whole = chunk[0..framed.done];
+        const rest = chunk[framed.done..];
+        const held = stream.held.items;
+
+        const frames = if (held.len == 0) whole else try std.mem.concat(arena, u8, &.{ held, whole });
+        const decoded = try format.decode(arena, stream.state.items, frames);
+
+        for (decoded.items, 1..) |item, count| {
+            switch (item) {
+                .delta, .input => {},
+                .finished, .truncated, .failed => {
+                    stream.closed = true;
+
+                    return .{ .items = decoded.items[0..count] };
+                },
+            }
+        }
+
+        if (decoded.state.len + rest.len > limit) return stream.fail(decoded.items, .overlong);
+
+        stream.keep(gpa, decoded.state, rest) catch return stream.fail(decoded.items, .out_of_memory);
+        stream.scan = framed.scan;
+
+        return .{ .items = decoded.items };
+    }
+
+    fn fail(stream: *Stream, items: []const effects.Item, fault: Fault) Next {
+        stream.closed = true;
+
+        return .{ .items = items, .fault = fault };
+    }
+
+    /// Replaces what the stream keeps, or changes nothing.
+    fn keep(stream: *Stream, gpa: Allocator, state: []const u8, rest: []const u8) Allocator.Error!void {
+        // A format may return the state it was given, which then stays
+        // where it is.
+        const same = state.ptr == stream.state.items.ptr;
+
+        if (!same) try stream.state.ensureTotalCapacity(gpa, state.len);
+
+        try stream.held.ensureTotalCapacity(gpa, rest.len);
+
+        if (same) {
+            stream.state.items.len = state.len;
+        } else {
+            stream.state.clearRetainingCapacity();
+            stream.state.appendSliceAssumeCapacity(state);
+        }
+
+        stream.held.clearRetainingCapacity();
+        stream.held.appendSliceAssumeCapacity(rest);
+    }
+};
+
 /// What the tests of the formats share. Outside a test it is nothing,
 /// because `std.testing` compiles in a test alone.
 pub const check = if (@import("builtin").is_test) struct {
+    /// Reads an answer that arrives in `chunks`, as a call does. The items
+    /// live in `arena` and in the chunks.
+    pub fn read(arena: Allocator, format: Format, chunks: []const []const u8) DecodeError![]const effects.Item {
+        var stream: Stream = .{};
+        defer stream.deinit(testing.allocator);
+
+        var items: std.ArrayList(effects.Item) = .empty;
+
+        for (chunks) |chunk| {
+            const next = try stream.next(testing.allocator, arena, format, chunk, std.math.maxInt(usize));
+
+            try items.appendSlice(arena, next.items);
+
+            if (next.fault != null) return error.OutOfMemory;
+        }
+
+        return items.items;
+    }
+
     /// An input for `fuzz`, as that takes it apart again: the length of
     /// the text, the text, and where it is cut.
     pub fn seed(comptime text: []const u8, comptime cut: u64) []const u8 {
@@ -113,24 +265,171 @@ pub const check = if (@import("builtin").is_test) struct {
 
     /// The check that every format passes, which a test hands to
     /// `std.testing.fuzz` with the format: reading arbitrary bytes does
-    /// not crash, and what decodes whole decodes in two pieces into the
-    /// same items.
+    /// not crash, and what decodes whole decodes into the same items cut
+    /// in two and a byte at a time.
     pub fn fuzz(format: Format, smith: *std.testing.Smith) anyerror!void {
-        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
 
         var bytes: [2048]u8 = undefined;
+        var singles: [bytes.len][]const u8 = undefined;
 
         const len = smith.slice(&bytes);
         const cut = smith.valueRangeAtMost(u32, 0, len);
 
+        for (singles[0..len], 0..) |*single, at| single.* = bytes[at..][0..1];
+
         _ = format.refuse(arena.allocator(), 400, bytes[0..len]);
 
-        const whole = format.decode(arena.allocator(), "", bytes[0..len]) catch return;
-        const head = try format.decode(arena.allocator(), "", bytes[0..cut]);
-        const tail = try format.decode(arena.allocator(), head.pending, bytes[cut..len]);
-        const items = try std.mem.concat(arena.allocator(), effects.Item, &.{ head.items, tail.items });
+        const whole = read(arena.allocator(), format, &.{bytes[0..len]}) catch return;
+        const halved = try read(arena.allocator(), format, &.{ bytes[0..cut], bytes[cut..len] });
+        const single = try read(arena.allocator(), format, singles[0..len]);
 
-        try std.testing.expectEqualDeep(whole.items, items);
+        try testing.expectEqualDeep(whole, halved);
+        try testing.expectEqualDeep(whole, single);
     }
 } else struct {};
+
+const testing = std.testing;
+
+/// A format of lines for the tests below, each line a delta of its text.
+/// It counts what it is asked to read.
+const Lines = struct {
+    var scanned: usize = 0;
+    var decoded: usize = 0;
+
+    const format: Format = .{ .measure = undefined, .encode = undefined, .frame = frame, .decode = decode, .refuse = undefined };
+
+    fn frame(scan: Scan, chunk: []const u8) error{Malformed}!Framed {
+        scanned += chunk.len;
+
+        const last = std.mem.findScalarLast(u8, chunk, '\n') orelse return .{ .scan = scan, .done = 0 };
+
+        return .{ .scan = scan, .done = last + 1 };
+    }
+
+    fn decode(arena: Allocator, state: []const u8, frames: []const u8) DecodeError!Decoded {
+        decoded += frames.len;
+
+        var items: std.ArrayList(effects.Item) = .empty;
+        var lines = std.mem.splitScalar(u8, frames[0 .. frames.len - 1], '\n');
+
+        while (lines.next()) |line| {
+            if (std.mem.eql(u8, line, "end")) {
+                try items.append(arena, .finished);
+            } else {
+                try items.append(arena, .{ .delta = .{ .part = 0, .hidden = false, .text = line } });
+            }
+        }
+
+        return .{ .items = items.items, .state = state };
+    }
+};
+
+test "a stream joins a frame once it is whole, and hands out nothing after the end of an answer" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const items = try check.read(arena.allocator(), Lines.format, &.{ "on", "e\ntwo\nth", "", "ree\nend\nfour\n", "five\n" });
+
+    try testing.expectEqual(@as(usize, 4), items.len);
+    try testing.expectEqualStrings("one", items[0].delta.text);
+    try testing.expectEqualStrings("two", items[1].delta.text);
+    try testing.expectEqualStrings("three", items[2].delta.text);
+    try testing.expectEqual(.finished, std.meta.activeTag(items[3]));
+}
+
+test "a frame that does not end costs the work of its bytes once, and stops at the limit" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    var stream: Stream = .{};
+    defer stream.deinit(testing.allocator);
+
+    const limit = 4096;
+
+    Lines.scanned = 0;
+    Lines.decoded = 0;
+
+    for (0..limit) |_| {
+        const next = try stream.next(testing.allocator, arena.allocator(), Lines.format, "x", limit);
+
+        try testing.expectEqual(@as(usize, 0), next.items.len);
+        try testing.expectEqual(null, next.fault);
+    }
+
+    // The byte past the limit is not kept, and nothing was read twice.
+    const over = try stream.next(testing.allocator, arena.allocator(), Lines.format, "x", limit);
+
+    try testing.expectEqual(Stream.Fault.overlong, over.fault.?);
+    try testing.expectEqual(@as(usize, limit), stream.held.items.len);
+    try testing.expectEqual(@as(usize, limit + 1), Lines.scanned);
+    try testing.expectEqual(@as(usize, 0), Lines.decoded);
+
+    const after = try stream.next(testing.allocator, arena.allocator(), Lines.format, "\n", limit);
+
+    try testing.expectEqual(@as(usize, 0), after.items.len);
+}
+
+test "the items before what is too long to keep stand" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    var stream: Stream = .{};
+    defer stream.deinit(testing.allocator);
+
+    const next = try stream.next(testing.allocator, arena.allocator(), Lines.format, "one\ntoo long", 4);
+
+    try testing.expectEqual(@as(usize, 1), next.items.len);
+    try testing.expectEqualStrings("one", next.items[0].delta.text);
+    try testing.expectEqual(Stream.Fault.overlong, next.fault.?);
+}
+
+test "a stream that cannot keep what a chunk leaves hands out its items, and changes nothing before that" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    // More than the stream holds after its first chunk, so that keeping it
+    // takes memory.
+    const rest: [256]u8 = @splat('w');
+
+    var index: usize = 0;
+    var failed: usize = 0;
+
+    while (true) : (index += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = index });
+        var stream: Stream = .{};
+        defer stream.deinit(failing.allocator());
+
+        const first = try stream.next(failing.allocator(), arena.allocator(), Lines.format, "on", 1024);
+
+        if (first.fault) |fault| {
+            try testing.expectEqual(Stream.Fault.out_of_memory, fault);
+            try testing.expectEqual(@as(usize, 0), stream.held.items.len);
+
+            failed += 1;
+
+            continue;
+        }
+
+        const second = try stream.next(failing.allocator(), arena.allocator(), Lines.format, "e\n" ++ rest, 1024);
+
+        try testing.expectEqual(@as(usize, 1), second.items.len);
+        try testing.expectEqualStrings("one", second.items[0].delta.text);
+
+        if (second.fault) |fault| {
+            try testing.expectEqual(Stream.Fault.out_of_memory, fault);
+            try testing.expectEqualStrings("on", stream.held.items);
+
+            failed += 1;
+
+            continue;
+        }
+
+        try testing.expectEqualStrings(&rest, stream.held.items);
+
+        break;
+    }
+
+    try testing.expectEqual(@as(usize, 2), failed);
+}

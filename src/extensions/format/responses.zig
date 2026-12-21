@@ -24,6 +24,7 @@ const Item = effects.Item;
 pub const format: effects.format.Format = .{
     .measure = transcript.measure,
     .encode = encode,
+    .frame = sse.frame,
     .decode = sse.Reader(State).decode,
     .refuse = refuse,
 };
@@ -260,11 +261,7 @@ test "an answer cut anywhere decodes into the same items" {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
 
-        const head = try format.decode(arena.allocator(), "", answer[0..cut]);
-        const tail = try format.decode(arena.allocator(), head.pending, answer[cut..]);
-        const items = try std.mem.concat(arena.allocator(), Item, &.{ head.items, tail.items });
-
-        try expectAnswer(items);
+        try expectAnswer(try effects.format.check.read(arena.allocator(), format, &.{ answer[0..cut], answer[cut..] }));
     }
 }
 
@@ -359,14 +356,13 @@ test "an event that the format does not read tells nothing, and nothing follows 
     try testing.expectEqual(@as(usize, 0), silent.items.len);
 
     const done = "{\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":0}}}";
-    const ended = try format.decode(arena.allocator(), "", comptime ending(done) ++ ending(done));
+    const ended = try effects.format.check.read(arena.allocator(), format, &.{
+        comptime ending(done) ++ ending(done),
+        comptime ending(done),
+    });
 
-    try testing.expectEqual(@as(usize, 2), ended.items.len);
-    try testing.expectEqual(.finished, std.meta.activeTag(ended.items[1]));
-
-    const late = try format.decode(arena.allocator(), ended.pending, comptime ending(done));
-
-    try testing.expectEqual(@as(usize, 0), late.items.len);
+    try testing.expectEqual(@as(usize, 2), ended.len);
+    try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
 }
 
 test "a fault in place of an answer is told by its name, or else by the status" {

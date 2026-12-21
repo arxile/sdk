@@ -3,13 +3,17 @@
 //! The event stream of the HTML Standard, section "Server-sent events", in
 //! which providers frame a streamed answer. The `id` and `retry` fields
 //! serve a reconnection, and a call is never resumed, so both are dropped.
+//! An event that the end of a stream cuts short is dropped as well, as the
+//! standard has it.
 
 const std = @import("std");
 const effects = @import("effects");
 
 const Allocator = std.mem.Allocator;
 const DecodeError = effects.format.DecodeError;
+const Framed = effects.format.Framed;
 const Item = effects.Item;
+const Scan = effects.format.Scan;
 
 pub const Event = struct {
     /// The `event` field; empty when the event has none.
@@ -18,30 +22,70 @@ pub const Event = struct {
     data: []const u8,
 };
 
-pub const Parsed = struct {
-    events: []const Event,
-    /// The end of the text that does not yet form an event. The caller
-    /// passes it back in front of what the stream brings next.
-    pending: []const u8,
-};
-
 /// The byte order mark that may begin a stream.
 const mark = "\xef\xbb\xbf";
 
-/// The text of a stream from its first byte without the mark that may
-/// begin it, or null while the text is too short to tell.
-pub fn begin(text: []const u8) ?[]const u8 {
-    if (text.len < mark.len and std.mem.startsWith(u8, mark, text)) return null;
+/// Where the scan of a stream stands between two of its bytes.
+const Position = enum(u64) {
+    /// Before the first byte, where the mark may begin.
+    fresh = 0,
+    /// After the first and after the second byte of the mark.
+    mark1,
+    mark2,
+    line_start,
+    /// At the start of a line, after a carriage return: a line feed here
+    /// is the rest of the same line end.
+    after_cr,
+    in_line,
+};
 
-    return std.mem.cutPrefix(u8, text, mark) orelse text;
+/// Finds the events that a chunk completes: a frame is an event, which the
+/// end of an empty line ends. A carriage return ends a line at once, and a
+/// line feed that follows it is passed over when it comes, so the last
+/// event of a stream waits for no byte after it.
+pub fn frame(scan: Scan, chunk: []const u8) error{Malformed}!Framed {
+    var position = std.enums.fromInt(Position, @backingInt(scan)) orelse return error.Malformed;
+    var done: usize = 0;
+    var at: usize = 0;
+
+    while (at < chunk.len) {
+        const byte = chunk[at];
+
+        at += 1;
+
+        switch (byte) {
+            '\n' => {
+                if (position == .fresh or position == .line_start) done = at;
+
+                position = .line_start;
+            },
+            '\r' => {
+                if (position == .fresh or position == .line_start or position == .after_cr) done = at;
+
+                position = .after_cr;
+            },
+            else => {
+                position = switch (position) {
+                    .fresh => if (byte == mark[0]) .mark1 else .in_line,
+                    .mark1 => if (byte == mark[1]) .mark2 else .in_line,
+                    .mark2 => if (byte == mark[2]) .line_start else .in_line,
+                    .line_start, .after_cr, .in_line => .in_line,
+                };
+
+                // Inside a line only its end changes anything.
+                if (position == .in_line) at = std.mem.findAnyPos(u8, chunk, at, "\r\n") orelse chunk.len;
+            },
+        }
+    }
+
+    return .{ .scan = @fromBackingInt(@intCast(@backingInt(position))), .done = done };
 }
 
-/// Reads the events that `text` holds whole. The events live in `text` and
-/// in `arena`.
-pub fn parse(arena: Allocator, text: []const u8) Allocator.Error!Parsed {
+/// Reads the events of `text`, which ends where an event does. The events
+/// live in `text` and in `arena`.
+pub fn parse(arena: Allocator, text: []const u8) Allocator.Error![]const Event {
     var events: std.ArrayList(Event) = .empty;
     var lines: Lines = .{ .rest = text };
-    var pending = text;
     var name: []const u8 = "";
     var data: Data = .{};
 
@@ -50,7 +94,6 @@ pub fn parse(arena: Allocator, text: []const u8) Allocator.Error!Parsed {
         if (line.len == 0) {
             if (data.text()) |joined| try events.append(arena, .{ .name = name, .data = joined });
 
-            pending = lines.rest;
             name = "";
             data = .{};
 
@@ -66,87 +109,39 @@ pub fn parse(arena: Allocator, text: []const u8) Allocator.Error!Parsed {
         }
     }
 
-    return .{ .events = events.items, .pending = pending };
-}
-
-/// A stream that a wire format reads chunk by chunk. Between two chunks the
-/// format carries its own `State`, which begins as `.{}`, written as a line
-/// of JSON in front of the end of the stream that does not yet form an
-/// event.
-pub fn Carried(comptime State: type) type {
-    return struct {
-        state: State,
-        /// The events that the chunk completed.
-        events: []const Event,
-        /// The stream has passed the mark that may begin it.
-        began: bool,
-        rest: []const u8,
-
-        const Stream = @This();
-        const Kept = struct { began: bool = false, state: State = .{} };
-
-        /// Takes the next chunk after what `close` returned for the one
-        /// before it. The result lives in `arena`.
-        pub fn open(arena: Allocator, pending: []const u8, chunk: []const u8) DecodeError!Stream {
-            const line, const tail = std.mem.cutScalar(u8, pending, '\n') orelse .{ "", pending };
-
-            const kept: Kept = if (pending.len == 0) .{} else try json(Kept, arena, line, .{});
-
-            // The copy keeps the result out of the memory of the caller.
-            const text = try std.mem.concat(arena, u8, &.{ tail, chunk });
-
-            const unmarked = if (kept.began) text else begin(text) orelse
-                return .{ .state = kept.state, .events = &.{}, .began = false, .rest = text };
-
-            const parsed = try parse(arena, unmarked);
-
-            return .{ .state = kept.state, .events = parsed.events, .began = true, .rest = parsed.pending };
-        }
-
-        /// What the format carries to the next chunk.
-        pub fn close(carried: Stream, arena: Allocator) Allocator.Error![]const u8 {
-            var written: std.Io.Writer.Allocating = .init(arena);
-            const writer = &written.writer;
-            const kept: Kept = .{ .began = carried.began, .state = carried.state };
-
-            // The writer fails only when its allocator does.
-            std.json.Stringify.value(kept, .{}, writer) catch return error.OutOfMemory;
-            writer.writeByte('\n') catch return error.OutOfMemory;
-            writer.writeAll(carried.rest) catch return error.OutOfMemory;
-
-            return writer.buffered();
-        }
-    };
+    return events.items;
 }
 
 /// The decoder of a format whose answer is an event stream. `State` is what
 /// the format remembers of an answer from event to event; it begins as
-/// `.{}` and has a method
+/// `.{}`, holds no text, and has a method
 /// `take(*State, Allocator, *std.ArrayList(Item), Event) DecodeError!?Item`,
 /// which adds what an event tells to the items and returns the item that
 /// ends the answer, when the event ends it. What follows that end tells
 /// nothing, and the format is not asked about it.
 pub fn Reader(comptime State: type) type {
     return struct {
-        const Kept = struct { ended: bool = false, state: State = .{} };
+        pub fn decode(arena: Allocator, state: []const u8, frames: []const u8) DecodeError!effects.format.Decoded {
+            // Nothing is remembered before the first event, and there the
+            // mark may stand, whole: a stream that began with a part of it
+            // began with text.
+            const first = state.len == 0;
+            const text = if (first) std.mem.cutPrefix(u8, frames, mark) orelse frames else frames;
 
-        pub fn decode(arena: Allocator, pending: []const u8, chunk: []const u8) DecodeError!effects.format.Decoded {
-            var carried: Carried(Kept) = try .open(arena, pending, chunk);
+            // A copy of every value, so that nothing of the result lies in
+            // the state that the caller holds.
+            var kept: State = if (first) .{} else try json(State, arena, state, .{ .allocate = .alloc_always });
             var items: std.ArrayList(Item) = .empty;
 
-            const kept = &carried.state;
-
-            for (carried.events) |event| {
-                if (kept.ended) break;
-
-                const last = try kept.state.take(arena, &items, event) orelse continue;
+            for (try parse(arena, text)) |event| {
+                const last = try kept.take(arena, &items, event) orelse continue;
 
                 try items.append(arena, last);
 
-                kept.ended = true;
+                break;
             }
 
-            return .{ .items = items.items, .pending = try carried.close(arena) };
+            return .{ .items = items.items, .state = try std.json.Stringify.valueAlloc(arena, kept, .{}) };
         }
     };
 }
@@ -198,13 +193,7 @@ const Lines = struct {
 
         var after = end + 1;
 
-        if (rest[end] == '\r') {
-            // A line feed may follow in what the stream brings next, and
-            // the two end one line.
-            if (after == rest.len) return null;
-
-            if (rest[after] == '\n') after += 1;
-        }
+        if (rest[end] == '\r' and after < rest.len and rest[after] == '\n') after += 1;
 
         lines.rest = rest[after..];
 
@@ -243,6 +232,41 @@ const Data = struct {
 
 const testing = std.testing;
 
+const check = effects.format.check;
+
+/// A format for the tests below, whose items say the events of a stream:
+/// a visible delta of the data, after a hidden one of the name when the
+/// event has one. An event named `end` ends the answer.
+const echo: effects.format.Format = .{
+    .measure = undefined,
+    .encode = undefined,
+    .frame = frame,
+    .decode = Reader(Echo).decode,
+    .refuse = refuseNothing,
+};
+
+const Echo = struct {
+    pub fn take(state: *Echo, arena: Allocator, items: *std.ArrayList(Item), event: Event) DecodeError!?Item {
+        _ = state;
+
+        if (std.mem.eql(u8, event.name, "end")) return .finished;
+
+        if (event.name.len != 0) try items.append(arena, .{ .delta = .{ .part = 0, .hidden = true, .text = event.name } });
+
+        try items.append(arena, .{ .delta = .{ .part = 0, .hidden = false, .text = event.data } });
+
+        return null;
+    }
+};
+
+fn refuseNothing(arena: Allocator, status: u16, body: []const u8) effects.Category {
+    _ = arena;
+    _ = status;
+    _ = body;
+
+    return .invalid_response;
+}
+
 const stream = ": a comment\n" ++
     "event: message_start\n" ++
     "data: {\"type\":\"message_start\"}\n" ++
@@ -259,26 +283,40 @@ const stream = ": a comment\n" ++
     "data:  two spaces\n" ++
     "\n";
 
-fn expectStream(events: []const Event) !void {
-    try testing.expectEqual(@as(usize, 4), events.len);
-    try testing.expectEqualStrings("message_start", events[0].name);
-    try testing.expectEqualStrings("{\"type\":\"message_start\"}", events[0].data);
-    try testing.expectEqualStrings("", events[1].name);
-    try testing.expectEqualStrings("first\nsecond", events[1].data);
-    try testing.expectEqualStrings("ping", events[2].name);
-    try testing.expectEqualStrings("", events[2].data);
-    try testing.expectEqualStrings("", events[3].name);
-    try testing.expectEqualStrings(" two spaces", events[3].data);
+fn expectStream(items: []const Item) !void {
+    const expected = [_]struct { bool, []const u8 }{
+        .{ true, "message_start" },
+        .{ false, "{\"type\":\"message_start\"}" },
+        .{ false, "first\nsecond" },
+        .{ true, "ping" },
+        .{ false, "" },
+        .{ false, " two spaces" },
+    };
+
+    try testing.expectEqual(expected.len, items.len);
+
+    for (expected, items) |one, item| {
+        const hidden, const text = one;
+
+        try testing.expectEqual(hidden, item.delta.hidden);
+        try testing.expectEqualStrings(text, item.delta.text);
+    }
 }
 
 test "a stream is read into its events" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const parsed = try parse(arena.allocator(), stream);
+    const events = try parse(arena.allocator(), stream);
 
-    try expectStream(parsed.events);
-    try testing.expectEqual(@as(usize, 0), parsed.pending.len);
+    try testing.expectEqual(@as(usize, 4), events.len);
+    try testing.expectEqualStrings("message_start", events[0].name);
+    try testing.expectEqualStrings("first\nsecond", events[1].data);
+    try testing.expectEqualStrings("ping", events[2].name);
+    try testing.expectEqualStrings("", events[2].data);
+    try testing.expectEqualStrings(" two spaces", events[3].data);
+
+    try expectStream(try check.read(arena.allocator(), echo, &.{stream}));
 }
 
 test "a stream cut anywhere is read into the same events" {
@@ -286,13 +324,7 @@ test "a stream cut anywhere is read into the same events" {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
 
-        const head = try parse(arena.allocator(), stream[0..cut]);
-        const rest = try std.mem.concat(arena.allocator(), u8, &.{ head.pending, stream[cut..] });
-        const tail = try parse(arena.allocator(), rest);
-        const events = try std.mem.concat(arena.allocator(), Event, &.{ head.events, tail.events });
-
-        try expectStream(events);
-        try testing.expectEqual(@as(usize, 0), tail.pending.len);
+        try expectStream(try check.read(arena.allocator(), echo, &.{ stream[0..cut], stream[cut..] }));
     }
 }
 
@@ -300,69 +332,105 @@ test "an event without data is dropped, and its name with it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const parsed = try parse(arena.allocator(), "event: lost\n\n\n: only a comment\n\ndata: kept\n\n");
+    const events = try parse(arena.allocator(), "event: lost\n\n\n: only a comment\n\ndata: kept\n\n");
 
-    try testing.expectEqual(@as(usize, 1), parsed.events.len);
-    try testing.expectEqualStrings("", parsed.events[0].name);
-    try testing.expectEqualStrings("kept", parsed.events[0].data);
+    try testing.expectEqual(@as(usize, 1), events.len);
+    try testing.expectEqualStrings("", events[0].name);
+    try testing.expectEqualStrings("kept", events[0].data);
 }
 
-test "an event waits for the empty line that ends it" {
+test "an event waits for the empty line that ends it, and for no byte after that" {
+    const unfinished = [_][]const u8{ "", "data: a", "data: a\n", "data: a\r", "data: a\r\n", "data: a\ndata: b\n" };
+
+    for (unfinished) |text| try testing.expectEqual(@as(usize, 0), (try frame(.start, text)).done);
+
+    // A carriage return ends the empty line, whether a line feed follows
+    // it or the stream ends there.
+    const finished = [_][]const u8{ "data: a\n\n", "data: a\n\r", "data: a\r\r", "data: a\r\n\r", "\n", "\r" };
+
+    for (finished) |text| try testing.expectEqual(text.len, (try frame(.start, text)).done);
+
+    try testing.expectEqual(@as(usize, 9), (try frame(.start, "data: a\n\ndata: b\n")).done);
+    try testing.expectEqual(@as(usize, 10), (try frame(.start, "data: a\r\n\r\ndata: b")).done);
+}
+
+test "a scan goes on where the chunk before it stopped" {
+    const texts = [_][]const u8{
+        stream,
+        "data: a\r\n\r\ndata: b\r\n\r\n",
+        "\xef\xbb\xbfdata: a\n\n",
+        "\xef\xbb\xbf\n\ndata: a\r\r",
+        "\xef\xbbdata: a\n\n\xef\xbb\xbf\n\n",
+        "\r\r\n\n\r\n",
+    };
+
+    for (texts) |text| {
+        const whole = try frame(.start, text);
+
+        for (0..text.len + 1) |cut| {
+            const head = try frame(.start, text[0..cut]);
+            const tail = try frame(head.scan, text[cut..]);
+
+            try testing.expectEqual(whole.scan, tail.scan);
+            try testing.expectEqual(whole.done, if (tail.done != 0) cut + tail.done else head.done);
+        }
+    }
+
+    try testing.expectError(error.Malformed, frame(@fromBackingInt(@intCast(99)), "data: a\n\n"));
+}
+
+test "the mark that may begin a stream is passed over, and a part of it is text" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const unfinished = [_][]const u8{
-        "data: a",
-        "data: a\n",
-        "data: a\ndata: b\n",
-        // The carriage return may be half of the end of the line before it.
-        "data: a\n\r",
-    };
+    const marked = "\xef\xbb\xbfdata: a\n\ndata: b\n\n";
 
-    for (unfinished) |text| {
-        const parsed = try parse(arena.allocator(), text);
+    for (0..marked.len + 1) |cut| {
+        const items = try check.read(arena.allocator(), echo, &.{ marked[0..cut], marked[cut..] });
 
-        try testing.expectEqual(@as(usize, 0), parsed.events.len);
-        try testing.expectEqualStrings(text, parsed.pending);
+        try testing.expectEqual(@as(usize, 2), items.len);
+        try testing.expectEqualStrings("a", items[0].delta.text);
+        try testing.expectEqualStrings("b", items[1].delta.text);
     }
+
+    // The field of the first line is not `data` then, and a mark anywhere
+    // but at the start is text too.
+    const partial = try check.read(arena.allocator(), echo, &.{"\xef\xbbdata: a\n\ndata: \xef\xbb\xbfb\n\n"});
+
+    try testing.expectEqual(@as(usize, 1), partial.len);
+    try testing.expectEqualStrings("\xef\xbb\xbfb", partial[0].delta.text);
 }
 
-test "the mark that may begin a stream is passed over once it is whole" {
-    try testing.expectEqual(null, begin(""));
-    try testing.expectEqual(null, begin("\xef"));
-    try testing.expectEqual(null, begin("\xef\xbb"));
-    try testing.expectEqualStrings("data: a\n", begin("\xef\xbb\xbfdata: a\n").?);
-    try testing.expectEqualStrings("", begin("\xef\xbb\xbf").?);
-    try testing.expectEqualStrings("d", begin("d").?);
-    try testing.expectEqualStrings("\xefd", begin("\xefd").?);
+test "a stream that ends its lines with a carriage return alone loses no event" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const items = try check.read(arena.allocator(), echo, &.{ "data: a\r\rdata: ", "b\r", "\r" });
+
+    try testing.expectEqual(@as(usize, 2), items.len);
+    try testing.expectEqualStrings("a", items[0].delta.text);
+    try testing.expectEqualStrings("b", items[1].delta.text);
+}
+
+test "nothing is read after the event that ends an answer" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const items = try check.read(arena.allocator(), echo, &.{ "data: a\n\nevent: end\ndata: x\n\ndata: b\n\n", "data: c\n\n" });
+
+    try testing.expectEqual(@as(usize, 2), items.len);
+    try testing.expectEqualStrings("a", items[0].delta.text);
+    try testing.expectEqual(.finished, std.meta.activeTag(items[1]));
+}
+
+test "what a reader carries is its own, and anything else is not it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    try testing.expectError(error.Malformed, echo.decode(arena.allocator(), "not a state", "data: a\n\n"));
+    try testing.expectError(error.Malformed, echo.decode(arena.allocator(), "[]", "data: a\n\n"));
 }
 
 test "reading arbitrary bytes does not crash, and a cut does not change the events" {
-    try testing.fuzz({}, fuzzParse, .{ .corpus = &.{effects.format.check.seed(stream, stream.len / 3)} });
-}
-
-fn fuzzParse(context: void, smith: *testing.Smith) !void {
-    _ = context;
-
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    var bytes: [512]u8 = undefined;
-
-    const len = smith.slice(&bytes);
-    const cut = smith.valueRangeAtMost(u32, 0, len);
-    const whole = try parse(arena.allocator(), bytes[0..len]);
-    const head = try parse(arena.allocator(), bytes[0..cut]);
-    const rest = try std.mem.concat(arena.allocator(), u8, &.{ head.pending, bytes[cut..len] });
-    const tail = try parse(arena.allocator(), rest);
-
-    try testing.expectEqual(whole.events.len, head.events.len + tail.events.len);
-    try testing.expectEqualStrings(whole.pending, tail.pending);
-
-    for (whole.events, 0..) |event, index| {
-        const other = if (index < head.events.len) head.events[index] else tail.events[index - head.events.len];
-
-        try testing.expectEqualStrings(event.name, other.name);
-        try testing.expectEqualStrings(event.data, other.data);
-    }
+    try testing.fuzz(echo, check.fuzz, .{ .corpus = &.{check.seed(stream, stream.len / 3)} });
 }
