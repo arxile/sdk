@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The scripted wire format, which stands where the format of a provider
-//! will. A call carries the speaker and the transcript as one JSON value.
-//! The answer is lines of JSON, one item to a line, each written as the
-//! union it is: `{"delta":{"part":0,"hidden":false,"text":"Hello."}}`,
-//! `{"input":12}`, `{"finished":{}}`, `{"failed":"refused"}`.
+//! The scripted wire format, which answers a call from a script and not
+//! from a provider. A call carries the speaker, the limit of the reply,
+//! and the transcript as one JSON value. The answer is lines of JSON, one
+//! item to a line, each written as the union it is:
+//! `{"delta":{"part":0,"hidden":false,"text":"Hello."}}`, `{"input":12}`,
+//! `{"finished":{}}`, `{"truncated":{}}`, `{"failed":"refused"}`.
 
 const std = @import("std");
 const effects = @import("effects");
@@ -13,13 +14,21 @@ const Allocator = std.mem.Allocator;
 const DecodeError = effects.format.DecodeError;
 const Decoded = effects.format.Decoded;
 
-pub const format: effects.format.Format = .{ .measure = measure, .encode = encode, .decode = decode };
+pub const format: effects.format.Format = .{
+    .measure = measure,
+    .encode = encode,
+    .decode = decode,
+    .refuse = refuse,
+};
 
 /// The bytes of text a token stands for. The format has no tokenizer, so
 /// its count is an estimate.
 const token_len = 4;
 
-fn measure(turn: effects.Request.Turn) effects.format.Cost {
+/// A call carries every part of a turn, whoever speaks.
+fn measure(speaker: effects.ParticipantId, turn: effects.Request.Turn) effects.format.Cost {
+    _ = speaker;
+
     var len: usize = 0;
 
     for (turn.parts) |part| {
@@ -35,12 +44,32 @@ fn measure(turn: effects.Request.Turn) effects.format.Cost {
 }
 
 /// The generation is left out: it names the call to the runtime layer, and
-/// a provider knows nothing of it.
-fn encode(arena: Allocator, request: effects.Request.Generate) Allocator.Error![]const u8 {
-    return std.json.Stringify.valueAlloc(arena, .{
+/// a provider knows nothing of it. A script answers whatever model is
+/// asked, so the target is left out as well.
+fn encode(
+    arena: Allocator,
+    target: effects.format.Target,
+    request: effects.Request.Generate,
+) Allocator.Error!effects.format.Call {
+    _ = target;
+
+    const body = try std.json.Stringify.valueAlloc(arena, .{
         .speaker = request.speaker,
+        .reply = request.reply,
         .transcript = request.transcript,
     }, .{});
+
+    return .{ .body = body };
+}
+
+/// A script refuses no call, so an answer that is no success is none of
+/// its own.
+fn refuse(arena: Allocator, status: u16, body: []const u8) effects.Category {
+    _ = arena;
+    _ = status;
+    _ = body;
+
+    return .invalid_response;
 }
 
 fn decode(arena: Allocator, pending: []const u8, chunk: []const u8) DecodeError!Decoded {
@@ -86,13 +115,14 @@ fn expectAnswer(items: []const effects.Item) !void {
     try testing.expectEqual(.finished, std.meta.activeTag(items[3]));
 }
 
-test "a call carries the speaker and the transcript" {
+test "a call carries the speaker, the limit of the reply, and the transcript" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const body = try format.encode(arena.allocator(), .{
+    const call = try format.encode(arena.allocator(), .{}, .{
         .generation = .{ .bytes = @splat(0x9e) },
         .speaker = .{ .bytes = @splat(0xb0) },
+        .reply = 512,
         .transcript = &.{.{
             .author = .{ .bytes = @splat(0xa1) },
             .name = "Ann",
@@ -101,11 +131,14 @@ test "a call carries the speaker and the transcript" {
     });
 
     try testing.expectEqualStrings(
-        "{\"speaker\":\"b0b0b0b0-b0b0-b0b0-b0b0-b0b0b0b0b0b0\",\"transcript\":[{" ++
+        "{\"speaker\":\"b0b0b0b0-b0b0-b0b0-b0b0-b0b0b0b0b0b0\",\"reply\":512,\"transcript\":[{" ++
             "\"author\":\"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1\",\"name\":\"Ann\"," ++
             "\"parts\":[{\"visibility\":{\"all\":{}},\"content\":{\"text\":\"Hello.\"}}]}]}",
-        body,
+        call.body,
     );
+
+    try testing.expectEqualStrings("", call.path);
+    try testing.expectEqual(null, call.key);
 }
 
 test "a turn costs a token to every four bytes of its text" {
@@ -116,8 +149,8 @@ test "a turn costs a token to every four bytes of its text" {
         .{ .visibility = .all, .content = .{ .text = "o" } },
     } };
 
-    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, format.measure(none));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 2, .exact = false }, format.measure(two));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, format.measure(none.author, none));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 2, .exact = false }, format.measure(two.author, two));
 }
 
 test "an answer decodes into its items" {
@@ -130,14 +163,15 @@ test "an answer decodes into its items" {
     try testing.expectEqual(@as(usize, 0), decoded.pending.len);
 }
 
-test "an answer may say what the provider took for its request" {
+test "an answer may say what the provider took for its request and that its reply was cut" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const decoded = try format.decode(arena.allocator(), "", "{\"input\":12}\n{\"finished\":{}}\n");
+    const decoded = try format.decode(arena.allocator(), "", "{\"input\":12}\n{\"truncated\":{}}\n");
 
     try testing.expectEqual(@as(usize, 2), decoded.items.len);
     try testing.expectEqual(@as(u64, 12), decoded.items[0].input);
+    try testing.expectEqual(.truncated, std.meta.activeTag(decoded.items[1]));
     try testing.expectError(error.Malformed, format.decode(arena.allocator(), "", "{\"input\":-1}\n"));
 }
 

@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The kind of extension that speaks a provider's wire format. It turns a
-//! request for a generation into the body of a call, and the chunks of the
-//! answer into items. It performs no call itself: the runtime layer does.
-//!
-//! This interface is provisional. It takes its final shape from the formats
-//! of real providers.
+//! request for a generation into a call, and the chunks of the answer into
+//! items. It performs no call itself: the runtime layer does.
 
 const std = @import("std");
 const effects = @import("root.zig");
 
-pub const DecodeError = error{Malformed} || std.mem.Allocator.Error;
+const Allocator = std.mem.Allocator;
+
+pub const DecodeError = error{Malformed} || Allocator.Error;
 
 pub const Decoded = struct {
     items: []const effects.Item,
-    /// The end of the chunk that does not yet form an item. The caller
-    /// passes it back with the next chunk.
+    /// What the format carries to the next chunk: the bytes that do not yet
+    /// form an item, and whatever it must remember of the answer so far.
+    /// The caller passes it back as it is, and the first chunk has none.
     pending: []const u8,
 };
 
@@ -26,24 +26,65 @@ pub const Cost = struct {
     exact: bool,
 };
 
-/// Counts a turn as a call would carry it. It is a pure function, because
-/// the kernel calls it and performs no input or output.
-pub const Measure = *const fn (turn: effects.Request.Turn) Cost;
+/// Counts a turn as a call by `speaker` would carry it. It is a pure
+/// function, because the kernel calls it and performs no input or output.
+pub const Measure = *const fn (speaker: effects.ParticipantId, turn: effects.Request.Turn) Cost;
+
+/// What a call takes from the connection it is made over.
+pub const Target = struct {
+    /// The model, as the endpoint names it.
+    model: []const u8 = "",
+    /// The endpoint continues a reply that ends its request. Without it a
+    /// request never ends with a turn of the speaker.
+    prefill: bool = false,
+};
+
+pub const Header = struct {
+    name: []const u8,
+    value: []const u8,
+};
+
+/// A call as the transport makes it.
+pub const Call = struct {
+    /// What follows the address of the connection.
+    path: []const u8 = "",
+    headers: []const Header = &.{},
+    /// Null for a call that carries no key.
+    key: ?Key = null,
+    body: []const u8,
+
+    /// How the key of the connection travels. A format never holds the key:
+    /// the transport writes it after `prefix` as the value of `header`.
+    pub const Key = struct {
+        header: []const u8,
+        prefix: []const u8 = "",
+    };
+};
 
 pub const Format = struct {
     measure: Measure,
 
     /// The result lives in `arena`.
     encode: *const fn (
-        arena: std.mem.Allocator,
+        arena: Allocator,
+        target: Target,
         request: effects.Request.Generate,
-    ) std.mem.Allocator.Error![]const u8,
+    ) Allocator.Error!Call,
 
     /// The result lives in `arena`. A chunk may end anywhere, so `pending`
     /// carries what the previous one left.
     decode: *const fn (
-        arena: std.mem.Allocator,
+        arena: Allocator,
         pending: []const u8,
         chunk: []const u8,
     ) DecodeError!Decoded,
+
+    /// Reads an answer that is no success into the kind of its fault. A
+    /// body that the format cannot read leaves the status to say it, so
+    /// `arena` running out is no error.
+    refuse: *const fn (
+        arena: Allocator,
+        status: u16,
+        body: []const u8,
+    ) effects.Category,
 };

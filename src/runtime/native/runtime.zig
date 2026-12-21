@@ -121,7 +121,7 @@ pub const Runtime = struct {
     last_connection: u32 = 0,
 
     pub fn init(gpa: Allocator, options: Options, ports: Ports) Runtime {
-        const format = extensions.scripted.format;
+        const format = extensions.format.scripted.format;
 
         return .{
             .gpa = gpa,
@@ -292,10 +292,10 @@ pub const Runtime = struct {
     fn execute(runtime: *Runtime, request: effects.Request) Allocator.Error!void {
         switch (request) {
             .generate => |generate| {
-                const body = try runtime.format.encode(runtime.step_arena.allocator(), generate);
+                const call = try runtime.format.encode(runtime.step_arena.allocator(), .{}, generate);
 
                 try runtime.calls.ensureUnusedCapacity(runtime.gpa, 1);
-                try runtime.ports.transport.start(generate.generation, body);
+                try runtime.ports.transport.start(generate.generation, call.body);
 
                 runtime.calls.putAssumeCapacityNoClobber(generate.generation, .{});
             },
@@ -344,7 +344,7 @@ pub const Runtime = struct {
             // something about the answer leaves the call to go on.
             switch (item) {
                 .delta, .input => {},
-                .finished, .failed => runtime.drop(generation),
+                .finished, .truncated, .failed => runtime.drop(generation),
             }
 
             try runtime.report(generation, item);

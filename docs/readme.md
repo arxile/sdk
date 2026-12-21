@@ -54,6 +54,7 @@ The SDK calls no provider: a generation is answered from the script. A script is
 | `{"send": {"delta": {"part": 0, "hidden": false, "text": "Hello."}}}` | Adds text to a part of the node; a hidden part is seen by its speaker and the operators |
 | `{"send": {"input": 12}}` | Reports the tokens the provider took for the request; the first report counts |
 | `{"send": {"finished": {}}}` | Ends the generation |
+| `{"send": {"truncated": {}}}` | Ends the generation as a provider that cut the reply at its limit; the node is marked `incomplete` |
 | `{"send": {"failed": "refused"}}` | Fails the generation, as a provider that reports an error |
 | `{"hold": {}}` | Stalls the answer until the next command has been handled |
 | `{"fail": "unavailable"}` | Fails the call, as a provider that cannot be reached |

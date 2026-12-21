@@ -5,7 +5,11 @@
 
 const std = @import("std");
 
-pub const scripted = @import("scripted.zig");
+/// The wire formats.
+pub const format = struct {
+    pub const scripted = @import("format/scripted.zig");
+};
+
 pub const sse = @import("sse.zig");
 
 test {

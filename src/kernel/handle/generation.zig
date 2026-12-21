@@ -26,6 +26,8 @@ const model = protocol.model;
 
 const Outcome = union(enum) {
     finished,
+    /// The provider cut the reply at its limit.
+    truncated,
     canceled,
     failed: Category,
 };
@@ -86,6 +88,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
     try step.requests.append(step.arena, .{ .generate = .{
         .generation = id,
         .speaker = params.as,
+        .reply = params.budget.reserve,
         .transcript = assembled.turns,
     } });
 
@@ -142,6 +145,7 @@ pub fn report(step: *Step, result: effects.Result) Allocator.Error!void {
             if (input.reported == null) input.reported = tokens;
         },
         .finished => try finish(step, running, .finished),
+        .truncated => try finish(step, running, .truncated),
         .failed => |category| try finish(step, running, .{ .failed = category }),
     }
 }
@@ -206,7 +210,9 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
 }
 
 /// Ends a generation. It adds a node when text arrived, and marks the node
-/// incomplete unless the generation finished.
+/// incomplete unless the reply came to its own end. A reply that the
+/// provider cut finished all the same: nothing failed, and its author may
+/// continue it.
 fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!void {
     const kernel = step.kernel;
     const tree = running.tree;
@@ -223,7 +229,7 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
     const node_id: ?NodeId = if (added) |composed| composed.node.id else null;
 
     try step.emit(tree, switch (outcome) {
-        .finished => .{ .@"generation.finished" = .{ .generation = running.id, .node = node_id } },
+        .finished, .truncated => .{ .@"generation.finished" = .{ .generation = running.id, .node = node_id } },
         .canceled => .{ .@"generation.canceled" = .{ .generation = running.id, .node = node_id } },
         .failed => |category| .{ .@"generation.failed" = .{
             .generation = running.id,
@@ -321,7 +327,7 @@ fn assemble(
                 .parts = projected.parts,
             };
 
-            try seen.append(step.arena, .{ .node = id, .turn = turn, .cost = step.kernel.measure(turn) });
+            try seen.append(step.arena, .{ .node = id, .turn = turn, .cost = step.kernel.measure(speaker, turn) });
         }
 
         // A request that held no node recorded none, and the walk then

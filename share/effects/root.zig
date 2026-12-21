@@ -8,8 +8,11 @@ const protocol = @import("protocol");
 
 pub const format = @import("format.zig");
 
+/// The kind of a fault that ends a generation.
+pub const Category = protocol.event.Body.GenerationFailed.Category;
+pub const ParticipantId = protocol.id.ParticipantId;
+
 const GenerationId = protocol.id.GenerationId;
-const ParticipantId = protocol.id.ParticipantId;
 
 /// What the kernel asks the runtime layer to do.
 pub const Request = union(enum) {
@@ -20,6 +23,8 @@ pub const Request = union(enum) {
         generation: GenerationId,
         /// The participant that speaks.
         speaker: ParticipantId,
+        /// The tokens the reply may take at most.
+        reply: u32,
         /// The window of the path that the budget lets in, up to the head
         /// and projected for the speaker.
         transcript: []const Turn,
@@ -48,7 +53,10 @@ pub const Item = union(enum) {
     /// at any point of an answer; the first time counts.
     input: u64,
     finished,
-    failed: protocol.event.Body.GenerationFailed.Category,
+    /// The provider cut the answer at the limit of the reply, so the text
+    /// stops where the reply did not.
+    truncated,
+    failed: Category,
 
     /// Text added to one part of the node being generated.
     pub const Delta = struct {

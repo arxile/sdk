@@ -30,7 +30,9 @@ const cy_side: ConnectionId = @fromBackingInt(3);
 /// A token to a byte of text, so that a test reads a cost off the length of
 /// what was said. The kernel may not import the extensions, so its tests
 /// bring a measure of their own.
-pub fn byByte(turn: effects.Request.Turn) effects.format.Cost {
+pub fn byByte(speaker: ParticipantId, turn: effects.Request.Turn) effects.format.Cost {
+    _ = speaker;
+
     var tokens: u32 = 0;
 
     for (turn.parts) |part| tokens += @intCast(part.content.text.len);
@@ -635,6 +637,29 @@ test "a generation that produced no text adds no node" {
 
     // The chat is free again.
     _ = try bench.reply(ann_side, scene.say(scene.root, scene.ann, "Hello?"));
+}
+
+test "a reply that the provider cut finishes with its node marked incomplete" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+    const started = try bench.send(operator, scene.start(scene.root, scene.bo, roomy));
+    const generation = started.answer.?.reply.@"generation.start".generation;
+
+    // The reply may take what the budget reserves for it.
+    try testing.expectEqual(roomy.reserve, started.effects[0].generate.reply);
+
+    _ = try bench.report(generation, delta(0, false, "Good mor"));
+
+    const done = try bench.report(generation, .truncated);
+    const finished = (try first(done, operator, .@"generation.finished")).@"generation.finished";
+    const node = (try first(done, operator, .@"node.added")).@"node.added".node;
+
+    try testing.expect(finished.node.?.eql(node.id));
+    try testing.expect(node.incomplete);
+    try testing.expectEqual(@as(usize, 0), received(done, operator, .@"generation.failed"));
+    try testing.expect((try bench.head(scene)).eql(node.id));
 }
 
 test "a delta without text is a fault of the format" {

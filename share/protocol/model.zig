@@ -96,7 +96,9 @@ pub const Node = struct {
     /// Milliseconds since the Unix epoch.
     created: i64,
     origin: Origin,
-    /// Set on what a canceled or failed generation left behind.
+    /// Set on a reply that did not come to its own end: what a canceled or
+    /// failed generation left behind, and what a provider cut at the limit
+    /// of the reply.
     incomplete: bool,
     /// Set on a node that a generation added.
     provenance: ?Provenance = null,
