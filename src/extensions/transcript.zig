@@ -99,40 +99,59 @@ fn speaks(speaker: effects.ParticipantId, turn: Turn) bool {
     return false;
 }
 
-/// The bytes of text a token stands for. The providers count with
-/// tokenizers of their own, so the count is an estimate. It is set below
-/// what plain English takes, since a count under what a provider takes
-/// cuts a history too late; a script of three bytes to a character can
-/// still take more.
-const token_len = 3;
+/// The bytes of text that a number of tokens stands for. The providers
+/// count with tokenizers of their own, so a count is an estimate, and a
+/// format sets its rate below what plain English takes at its provider: a
+/// count under what the provider takes cuts a history too late.
+pub const Rate = struct {
+    bytes: usize,
+    tokens: usize,
+};
+
+/// Three bytes to a token, below the 3.8 and more that the tokenizers of
+/// most providers were seen to take; a script of three bytes to a
+/// character can still take more.
+const common: Rate = .{ .bytes = 3, .tokens = 1 };
 
 /// The tokens a message takes beside its text.
 const message_cost = 4;
 
-/// The measure of every chat format. What it adds to a request is the turn
-/// that `messages` adds: one at most, the opening one or either of the two
-/// that close.
-pub const measure: effects.format.Measure = .{
-    .turn = cost,
-    .added = .{ .tokens = estimate(@max(opening.len, continuing.len, closing.len)) + message_cost, .exact = false },
-};
+const Common = Measured(common);
 
-/// What a turn takes of a context window as a call by `speaker` carries
-/// it. A turn of which the call carries nothing forms no message, and
-/// neither does one of blank texts alone, whose bytes still count, since
-/// they may go on in a reply cut short.
-fn cost(speaker: effects.ParticipantId, turn: Turn) effects.format.Cost {
-    const beside: u32 = if (speaks(speaker, turn)) message_cost else 0;
+/// The measure of a chat format that counts at the common rate.
+pub const measure = Common.measure;
 
-    return .{ .tokens = estimate(textLen(speaker, turn)) +| beside, .exact = false };
-}
+/// The measure of a chat format whose provider takes `rate`.
+pub fn Measured(comptime rate: Rate) type {
+    return struct {
+        /// What the format adds to a request is the turn that `messages`
+        /// adds: one at most, the opening one or either of the two that
+        /// close.
+        pub const measure: effects.format.Measure = .{
+            .turn = cost,
+            .added = .{ .tokens = estimate(@max(opening.len, continuing.len, closing.len)) + message_cost, .exact = false },
+        };
 
-/// The tokens of `len` bytes of text, and more than any window holds for a
-/// text too long to count.
-fn estimate(len: usize) u32 {
-    const tokens = len / token_len + @intFromBool(len % token_len != 0);
+        /// What a turn takes of a context window as a call by `speaker`
+        /// carries it. A turn of which the call carries nothing forms no
+        /// message, and neither does one of blank texts alone, whose bytes
+        /// still count, since they may go on in a reply cut short.
+        fn cost(speaker: effects.ParticipantId, turn: Turn) effects.format.Cost {
+            const beside: u32 = if (speaks(speaker, turn)) message_cost else 0;
 
-    return std.math.cast(u32, tokens) orelse std.math.maxInt(u32);
+            return .{ .tokens = estimate(textLen(speaker, turn)) +| beside, .exact = false };
+        }
+
+        /// The tokens of `len` bytes of text, rounded up, and more than
+        /// any window holds for a text too long to count.
+        fn estimate(len: usize) u32 {
+            const most = std.math.maxInt(u32);
+            const scaled = std.math.mul(usize, len, rate.tokens) catch return most;
+            const tokens = scaled / rate.bytes + @intFromBool(scaled % rate.bytes != 0);
+
+            return std.math.cast(u32, tokens) orelse most;
+        }
+    };
 }
 
 /// The messages of a request. Consecutive turns of one role form one
@@ -287,11 +306,11 @@ test "what the speaker hid for some is no thought, and a call carries it" {
 }
 
 test "a turn costs its text and what a message takes, and nothing when a call carries none of it" {
-    try testing.expectEqual(effects.format.Cost{ .tokens = 2 + message_cost, .exact = false }, cost(bo, said(ann, "Hello.")));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 3 + message_cost, .exact = false }, cost(bo, said(ann, "Hello!!")));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 5 + message_cost, .exact = false }, cost(bo, thoughtful));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 9 + message_cost, .exact = false }, cost(ann, thoughtful));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, cost(bo, said(ann, "")));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 2 + message_cost, .exact = false }, Common.cost(bo, said(ann, "Hello.")));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 3 + message_cost, .exact = false }, Common.cost(bo, said(ann, "Hello!!")));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 5 + message_cost, .exact = false }, Common.cost(bo, thoughtful));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 9 + message_cost, .exact = false }, Common.cost(ann, thoughtful));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, Common.cost(bo, said(ann, "")));
 }
 
 test "what the measure adds to a request is the longest turn that the format adds to one" {
@@ -324,7 +343,7 @@ test "what the measure adds to a request is the longest turn that the format add
 
         const turn: Turn = .{ .author = ann, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
 
-        most = @max(most, cost(bo, turn).tokens);
+        most = @max(most, Common.cost(bo, turn).tokens);
     }
 
     try testing.expectEqual(effects.format.Cost{ .tokens = most, .exact = false }, measure.added);
@@ -385,8 +404,8 @@ test "a blank text forms no message, and goes on in a reply cut short" {
 
     // A blank text counts its bytes, and a turn of blank texts alone
     // nothing beside them.
-    try testing.expectEqual(effects.format.Cost{ .tokens = 6 + message_cost, .exact = false }, cost(bo, spaced));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 1, .exact = false }, cost(bo, said(bo, "\n\n")));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 6 + message_cost, .exact = false }, Common.cost(bo, spaced));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 1, .exact = false }, Common.cost(bo, said(bo, "\n\n")));
 
     // A request of blank turns alone holds no message.
     const opened = try messages(arena.allocator(), false, asked(bo, &.{said(ann, " ")}));
@@ -512,11 +531,22 @@ test "a turn that continues a reply cut short goes on in its text" {
 }
 
 test "an estimate rounds up, and a text too long to count takes more than any window" {
-    try testing.expectEqual(@as(u32, 0), estimate(0));
-    try testing.expectEqual(@as(u32, 1), estimate(1));
-    try testing.expectEqual(@as(u32, 1), estimate(token_len));
-    try testing.expectEqual(@as(u32, 2), estimate(token_len + 1));
+    try testing.expectEqual(@as(u32, 0), Common.estimate(0));
+    try testing.expectEqual(@as(u32, 1), Common.estimate(1));
+    try testing.expectEqual(@as(u32, 1), Common.estimate(common.bytes));
+    try testing.expectEqual(@as(u32, 2), Common.estimate(common.bytes + 1));
+
+    // A rate of five bytes to two tokens counts a part of a pair as a
+    // token of its own.
+    const dense = Measured(.{ .bytes = 5, .tokens = 2 });
+
+    try testing.expectEqual(@as(u32, 1), dense.estimate(1));
+    try testing.expectEqual(@as(u32, 2), dense.estimate(5));
+    try testing.expectEqual(@as(u32, 3), dense.estimate(6));
+    try testing.expectEqual(@as(u32, 400), dense.estimate(1000));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 3 + message_cost, .exact = false }, dense.measure.turn(bo, said(ann, "Hello.")));
+    try testing.expectEqual(@as(u32, 20 + message_cost), dense.measure.added.tokens);
 
     // Only a length wider than the count can pass it.
-    if (@bitSizeOf(usize) > 32) try testing.expectEqual(@as(u32, std.math.maxInt(u32)), estimate(std.math.maxInt(usize)));
+    if (@bitSizeOf(usize) > 32) try testing.expectEqual(@as(u32, std.math.maxInt(u32)), Common.estimate(std.math.maxInt(usize)));
 }

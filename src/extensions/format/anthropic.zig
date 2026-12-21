@@ -18,8 +18,12 @@ const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
 const Item = effects.Item;
 
+/// The tokenizer of the newest models was seen to take 2.8 bytes to a
+/// token of plain English, the least of any provider.
+const rate: transcript.Rate = .{ .bytes = 5, .tokens = 2 };
+
 pub const format: effects.format.Format = .{
-    .measure = transcript.measure,
+    .measure = transcript.Measured(rate).measure,
     .encode = encode,
     .frame = sse.frame,
     .decode = sse.Reader(State).decode,
