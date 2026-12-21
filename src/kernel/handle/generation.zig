@@ -324,6 +324,7 @@ fn assemble(
             const turn: effects.Request.Turn = .{
                 .author = author,
                 .name = tree.participant(author).?.name,
+                .incomplete = node.incomplete,
                 .parts = projected.parts,
             };
 

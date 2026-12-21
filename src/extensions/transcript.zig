@@ -82,19 +82,39 @@ pub fn estimate(len: usize, token_len: usize) u32 {
 
 /// The messages of a request. Consecutive turns of one role form one
 /// message, and a turn of which the call carries nothing forms none. A
-/// request that would end with a reply of the speaker is closed with a
-/// message of its own, unless the endpoint continues a reply: `prefill`.
-/// The result lives in `arena`.
+/// turn that continues a reply cut short begins where that reply stopped,
+/// in the same text. A request that would end with a reply of the speaker
+/// is closed with a message of its own, unless the endpoint continues a
+/// reply: `prefill`. The result lives in `arena`.
 pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Error![]const Message {
     var list: std.ArrayList(Message) = .empty;
     var texts: std.ArrayList([]const u8) = .empty;
     var current: ?Role = null;
+    // The turn that the last text is of.
+    var spoke: ?usize = null;
 
-    for (request.transcript) |turn| {
+    for (request.transcript, 0..) |turn, index| {
         const of = role(request.speaker, turn);
+
+        // The turn before was cut short by this author, and its text is
+        // the last, so the first text here goes on in it.
+        var continues = index != 0 and spoke == index - 1 and
+            request.transcript[index - 1].incomplete and
+            request.transcript[index - 1].author.eql(turn.author);
 
         for (turn.parts) |part| {
             const text = carried(request.speaker, turn, part) orelse continue;
+
+            spoke = index;
+
+            if (continues) {
+                const cut = &texts.items[texts.items.len - 1];
+
+                cut.* = try std.mem.concat(arena, u8, &.{ cut.*, text });
+                continues = false;
+
+                continue;
+            }
 
             if (current) |before| {
                 if (before != of) try list.append(arena, .{ .role = before, .texts = try texts.toOwnedSlice(arena) });
@@ -236,6 +256,53 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
 
     // To another speaker the same reply is a turn of someone else.
     try testing.expectEqual(@as(usize, 1), (try messages(arena.allocator(), false, asked(cy, &turns))).len);
+}
+
+test "a turn that continues a reply cut short goes on in its text" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    var cut = said(bo, "Good mor");
+
+    cut.incomplete = true;
+
+    // The second part of the continuation is a text of its own.
+    const rest: Turn = .{ .author = bo, .name = "Bo", .parts = &.{
+        .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "Where was I?" } },
+        .{ .visibility = .all, .content = .{ .text = "ning" } },
+        .{ .visibility = .all, .content = .{ .text = "You are early." } },
+    } };
+
+    var again = said(bo, ", Ann.");
+
+    again.incomplete = true;
+
+    const joined = try messages(arena.allocator(), true, asked(bo, &.{ said(ann, "Hello."), cut, rest }));
+
+    try testing.expectEqual(@as(usize, 2), joined.len);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Good morning", "You are early." }), joined[1].texts);
+
+    // A reply cut twice goes on twice.
+    const twice = try messages(arena.allocator(), true, asked(bo, &.{ cut, again, said(bo, " Sit.") }));
+
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor, Ann. Sit."}), twice[0].texts);
+
+    // A reply that came to its end is not continued, and neither is one
+    // that another author follows or of which the call carries nothing.
+    const whole = try messages(arena.allocator(), true, asked(bo, &.{ said(bo, "Good morning."), said(bo, "Sit.") }));
+
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Good morning.", "Sit." }), whole[0].texts);
+
+    var silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
+
+    silent.incomplete = true;
+
+    const apart = try messages(arena.allocator(), true, asked(bo, &.{ cut, said(ann, "Yes?"), said(bo, "Hm."), silent, said(bo, "Sit.") }));
+
+    try testing.expectEqual(@as(usize, 3), apart.len);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor"}), apart[0].texts);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"Yes?"}), apart[1].texts);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hm.", "Sit." }), apart[2].texts);
 }
 
 test "an estimate rounds up, and a text too long to count takes more than any window" {

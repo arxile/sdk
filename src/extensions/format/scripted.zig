@@ -132,7 +132,7 @@ test "a call carries the speaker, the limit of the reply, and the transcript" {
 
     try testing.expectEqualStrings(
         "{\"speaker\":\"b0b0b0b0-b0b0-b0b0-b0b0-b0b0b0b0b0b0\",\"reply\":512,\"transcript\":[{" ++
-            "\"author\":\"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1\",\"name\":\"Ann\"," ++
+            "\"author\":\"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1\",\"name\":\"Ann\",\"incomplete\":false," ++
             "\"parts\":[{\"visibility\":{\"all\":{}},\"content\":{\"text\":\"Hello.\"}}]}]}",
         call.body,
     );

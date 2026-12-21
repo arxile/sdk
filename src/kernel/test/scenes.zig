@@ -660,6 +660,14 @@ test "a reply that the provider cut finishes with its node marked incomplete" {
     try testing.expect(node.incomplete);
     try testing.expectEqual(@as(usize, 0), received(done, operator, .@"generation.failed"));
     try testing.expect((try bench.head(scene)).eql(node.id));
+
+    // The request that continues the reply says that it was cut.
+    const next = try bench.send(operator, scene.start(node.id, scene.bo, roomy));
+    const transcript = next.effects[0].generate.transcript;
+
+    try testing.expectEqual(@as(usize, 1), transcript.len);
+    try testing.expect(transcript[0].incomplete);
+    try testing.expect(transcript[0].author.eql(scene.bo));
 }
 
 test "a delta without text is a fault of the format" {

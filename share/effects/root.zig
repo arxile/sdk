@@ -34,6 +34,9 @@ pub const Request = union(enum) {
     pub const Turn = struct {
         author: ParticipantId,
         name: []const u8,
+        /// The node did not come to its own end, and what its author says
+        /// in the next turn continues it.
+        incomplete: bool = false,
         parts: []const Part,
     };
 
