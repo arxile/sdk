@@ -58,22 +58,34 @@ fn carried(speaker: effects.ParticipantId, turn: Turn, part: effects.Part) ?[]co
     };
 }
 
-/// Whether a text is of whitespace alone. A provider refuses a message
-/// that holds no other text, and the set is the one the Messages API was
-/// seen to count as whitespace.
-fn blank(text: []const u8) bool {
-    const view = std.unicode.Utf8View.init(text) catch return false;
+/// Whether a character is whitespace, by the set that the Messages API was
+/// seen to count as such.
+fn white(codepoint: u21) bool {
+    return switch (codepoint) {
+        0x09...0x0d, 0x1c...0x20, 0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 => true,
+        else => false,
+    };
+}
+
+/// A text without the whitespace at its end. Bytes that are no text are
+/// not judged.
+fn trimmed(text: []const u8) []const u8 {
+    const view = std.unicode.Utf8View.init(text) catch return text;
 
     var codepoints = view.iterator();
+    var end: usize = 0;
 
     while (codepoints.nextCodepoint()) |codepoint| {
-        switch (codepoint) {
-            0x09...0x0d, 0x1c...0x20, 0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 => {},
-            else => return false,
-        }
+        if (!white(codepoint)) end = codepoints.i;
     }
 
-    return true;
+    return text[0..end];
+}
+
+/// Whether a text is of whitespace alone. A provider refuses a message
+/// that holds no other text.
+fn blank(text: []const u8) bool {
+    return trimmed(text).len == 0;
 }
 
 /// The bytes of text that a call by `speaker` carries of a turn.
@@ -159,9 +171,11 @@ pub fn Measured(comptime rate: Rate) type {
 /// blank text is passed over, unless it parts two pieces of a reply cut
 /// short. A turn that continues a reply cut short begins where that reply
 /// stopped, in the same text. A request that would end with a reply of the
-/// speaker is closed with a message of its own, unless the endpoint
-/// continues a reply: `prefill`. A request that would hold no message is
-/// opened with one. The result lives in `arena` or in static memory.
+/// speaker is closed with a message of its own. One reply ends its request:
+/// the one cut short, for an endpoint that continues a reply, `prefill`,
+/// and it goes without the whitespace at its end. A request that would
+/// hold no message is opened with one. The result lives in `arena` or in
+/// static memory.
 pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Error![]const Message {
     var list: std.ArrayList(Message) = .empty;
     var texts: std.ArrayList([]const u8) = .empty;
@@ -215,12 +229,19 @@ pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Er
     }
 
     const last = current orelse return &.{.{ .role = .other, .texts = &.{opening} }};
+    const cut = last == .speaker and request.transcript[spoke.?].incomplete;
+
+    // The endpoint goes on in a reply cut short, and may refuse one that
+    // ends with whitespace, which it writes again as it goes on.
+    if (cut and prefill) {
+        const end = &texts.items[texts.items.len - 1];
+
+        end.* = trimmed(end.*);
+    }
 
     try list.append(arena, .{ .role = last, .texts = try texts.toOwnedSlice(arena) });
 
-    if (last == .speaker and !prefill) {
-        const cut = request.transcript[spoke.?].incomplete;
-
+    if (last == .speaker and !(cut and prefill)) {
         try list.append(arena, .{ .role = .other, .texts = if (cut) &.{continuing} else &.{closing} });
     }
 
@@ -300,7 +321,7 @@ test "what the speaker hid for some is no thought, and a call carries it" {
 
     const made = try messages(arena.allocator(), true, asked(bo, &.{aside}));
 
-    try testing.expectEqual(@as(usize, 1), made.len);
+    try testing.expectEqual(@as(usize, 2), made.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Meet me at noon.", "Nobody sees this." }), made[0].texts);
     try testing.expectEqual(@as(usize, 33), textLen(bo, aside));
 }
@@ -444,24 +465,27 @@ test "a blank text forms no message, and goes on in a reply cut short" {
     // A blank text that nothing goes on in is gone with the next text.
     const apart = try messages(arena.allocator(), true, asked(bo, &.{ trailed, said(ann, "Well?"), said(bo, "Found it.") }));
 
-    try testing.expectEqual(@as(usize, 3), apart.len);
+    try testing.expectEqual(@as(usize, 4), apart.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Let me look."}), apart[0].texts);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Found it."}), apart[2].texts);
 }
 
-test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply" {
+test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply cut short" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const turns = [_]Turn{ said(ann, "Hello."), said(bo, "Good mor") };
-    const closed = try messages(arena.allocator(), false, asked(bo, &turns));
-    const open = try messages(arena.allocator(), true, asked(bo, &turns));
+    // A reply that came to its end is followed by the next message,
+    // whatever the endpoint continues.
+    const turns = [_]Turn{ said(ann, "Hello."), said(bo, "Good mor \n") };
 
-    try testing.expectEqual(@as(usize, 3), closed.len);
-    try testing.expectEqual(Role.other, closed[2].role);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{closing}), closed[2].texts);
-    try testing.expectEqual(@as(usize, 2), open.len);
-    try testing.expectEqual(Role.speaker, open[1].role);
+    for ([_]bool{ false, true }) |prefill| {
+        const closed = try messages(arena.allocator(), prefill, asked(bo, &turns));
+
+        try testing.expectEqual(@as(usize, 3), closed.len);
+        try testing.expectEqual(Role.other, closed[2].role);
+        try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor \n"}), closed[1].texts);
+        try testing.expectEqualDeep(@as([]const []const u8, &.{closing}), closed[2].texts);
+    }
 
     // A reply that was cut short is asked to go on, and no new one.
     var cut = turns;
@@ -470,7 +494,18 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
 
     const resumed = try messages(arena.allocator(), false, asked(bo, &cut));
 
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor \n"}), resumed[1].texts);
     try testing.expectEqualDeep(@as([]const []const u8, &.{continuing}), resumed[2].texts);
+
+    // An endpoint that continues a reply is given the cut one as the end
+    // of its request, without the whitespace at the end of the reply.
+    const open = try messages(arena.allocator(), true, asked(bo, &cut));
+
+    try testing.expectEqual(@as(usize, 2), open.len);
+    try testing.expectEqual(Role.speaker, open[1].role);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor"}), open[1].texts);
+    try testing.expectEqualStrings("Good\u{a0}mor", trimmed("Good\u{a0}mor\u{3000}\t"));
+    try testing.expectEqualStrings("mor\xff ", trimmed("mor\xff "));
 
     // The cut reply is the one that the last text is of, whatever follows
     // it without a text of its own.
@@ -504,7 +539,7 @@ test "a turn that continues a reply cut short goes on in its text" {
 
     const joined = try messages(arena.allocator(), true, asked(bo, &.{ said(ann, "Hello."), cut, rest }));
 
-    try testing.expectEqual(@as(usize, 2), joined.len);
+    try testing.expectEqual(@as(usize, 3), joined.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Good morning", "You are early." }), joined[1].texts);
 
     // A reply cut twice goes on twice.
@@ -524,7 +559,7 @@ test "a turn that continues a reply cut short goes on in its text" {
 
     const apart = try messages(arena.allocator(), true, asked(bo, &.{ cut, said(ann, "Yes?"), said(bo, "Hm."), silent, said(bo, "Sit.") }));
 
-    try testing.expectEqual(@as(usize, 3), apart.len);
+    try testing.expectEqual(@as(usize, 4), apart.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor"}), apart[0].texts);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Yes?"}), apart[1].texts);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hm.", "Sit." }), apart[2].texts);

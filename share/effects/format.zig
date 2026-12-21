@@ -58,8 +58,9 @@ pub const Measure = struct {
 pub const Target = struct {
     /// The model, as the endpoint names it.
     model: []const u8 = "",
-    /// The endpoint continues a reply that ends its request. Without it a
-    /// request never ends with a turn of the speaker.
+    /// The endpoint continues a reply that ends its request, so a request
+    /// ends with a reply that was cut short. Without it a request never
+    /// ends with a turn of the speaker.
     prefill: bool = false,
     /// The endpoint knows the limit of a reply only as `max_tokens`, the
     /// name that Chat Completions gave it first.

@@ -300,13 +300,18 @@ test "a request becomes the body of a call that names how its key travels" {
     try testing.expect(std.mem.startsWith(u8, older.body, "{\"model\":\"a-model\",\"max_tokens\":512,\"stream\":true,"));
 }
 
-test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply" {
+test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply cut short" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
     const turns = [_]effects.Request.Turn{ said(ann, "Hello."), said(bo, "Good mor") };
+
+    var cut = turns;
+
+    cut[1].incomplete = true;
+
     const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(&turns));
-    const open = try format.encode(arena.allocator(), .{ .model = "m", .prefill = true }, asked(&turns));
+    const open = try format.encode(arena.allocator(), .{ .model = "m", .prefill = true }, asked(&cut));
 
     try testing.expect(std.mem.endsWith(u8, closed.body, "{\"role\":\"user\",\"content\":\"" ++ transcript.closing ++ "\"}]}"));
     try testing.expect(std.mem.endsWith(u8, open.body, "{\"role\":\"assistant\",\"content\":\"Good mor\"}]}"));
