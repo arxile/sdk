@@ -51,6 +51,37 @@ pub const Origin = union(enum) {
     copy_of: id.NodeId,
 };
 
+/// How much of a history a generation may send, in tokens.
+pub const Budget = struct {
+    /// The context window of the model.
+    window: u32,
+    /// The part of the window left for the reply; below the window.
+    reserve: u32,
+    /// The share of the window less the reserve that a cut leaves, in
+    /// thousandths: above zero and at most a thousand.
+    keep: u32 = 500,
+};
+
+/// How the request of a generated node was made.
+pub const Provenance = struct {
+    /// The version of the assembler that made the request.
+    assembler: u32,
+    /// The first node of the history the request held. Null when the
+    /// speaker saw no node of the path.
+    first: ?id.NodeId,
+    /// Null for a receiver that is neither an operator nor the author: the
+    /// counts measure what the author sees, hidden parts included.
+    input: ?Input,
+
+    /// The tokens of the request.
+    pub const Input = struct {
+        /// What the core counted before the call.
+        estimate: u64,
+        /// What the provider said it took. Null when it said nothing.
+        reported: ?u64,
+    };
+};
+
 pub const Node = struct {
     id: id.NodeId,
     /// Null only for the root of a tree.

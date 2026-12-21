@@ -22,6 +22,7 @@ test {
     std.testing.refAllDecls(@This());
 
     _ = @import("ids.zig");
+    _ = @import("context/window.zig");
     _ = @import("state/tree.zig");
     _ = @import("test/scenes.zig");
     _ = @import("test/allocation.zig");

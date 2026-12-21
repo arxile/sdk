@@ -19,7 +19,18 @@ pub const Decoded = struct {
     pending: []const u8,
 };
 
+/// What a turn takes of a context window.
+pub const Cost = struct {
+    tokens: u32,
+    /// False for an estimate, for which a budget keeps a margin.
+    exact: bool,
+};
+
 pub const Format = struct {
+    /// Counts a turn as a call would carry it. It is a pure function,
+    /// because the kernel calls it and performs no input or output.
+    measure: *const fn (turn: effects.Request.Turn) Cost,
+
     /// The result lives in `arena`.
     encode: *const fn (
         arena: std.mem.Allocator,

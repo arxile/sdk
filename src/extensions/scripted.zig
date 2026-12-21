@@ -13,7 +13,26 @@ const Allocator = std.mem.Allocator;
 const DecodeError = effects.format.DecodeError;
 const Decoded = effects.format.Decoded;
 
-pub const format: effects.format.Format = .{ .encode = encode, .decode = decode };
+pub const format: effects.format.Format = .{ .measure = measure, .encode = encode, .decode = decode };
+
+/// The bytes of text a token stands for. The format has no tokenizer, so
+/// its count is an estimate.
+const token_len = 4;
+
+fn measure(turn: effects.Request.Turn) effects.format.Cost {
+    var len: usize = 0;
+
+    for (turn.parts) |part| {
+        switch (part.content) {
+            .text => |text| len += text.len,
+        }
+    }
+
+    const tokens = len / token_len + @intFromBool(len % token_len != 0);
+
+    // A text too long for the count takes more than any window holds.
+    return .{ .tokens = std.math.cast(u32, tokens) orelse std.math.maxInt(u32), .exact = false };
+}
 
 /// The generation is left out: it names the call to the runtime layer, and
 /// a provider knows nothing of it.
@@ -87,6 +106,18 @@ test "a call carries the speaker and the transcript" {
             "\"parts\":[{\"visibility\":{\"all\":{}},\"content\":{\"text\":\"Hello.\"}}]}]}",
         body,
     );
+}
+
+test "a turn costs a token to every four bytes of its text" {
+    const none: effects.Request.Turn = .{ .author = .{ .bytes = @splat(0xa1) }, .name = "Ann", .parts = &.{} };
+
+    const two: effects.Request.Turn = .{ .author = .{ .bytes = @splat(0xa1) }, .name = "Ann", .parts = &.{
+        .{ .visibility = .all, .content = .{ .text = "Hell" } },
+        .{ .visibility = .all, .content = .{ .text = "o" } },
+    } };
+
+    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, format.measure(none));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 2, .exact = false }, format.measure(two));
 }
 
 test "an answer decodes into its items" {
