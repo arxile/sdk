@@ -51,6 +51,8 @@ pub const Draft = struct {
     author: protocol.id.ParticipantId,
     parts: []const protocol.model.Part,
     incomplete: bool,
+    /// Set for a node that a generation adds.
+    provenance: ?protocol.model.Provenance = null,
 };
 
 /// A node composed at the head of a chat, with the events that tell of
@@ -223,6 +225,7 @@ pub const Step = struct {
             .created = step.now,
             .origin = .plain,
             .incomplete = draft.incomplete,
+            .provenance = draft.provenance,
         };
 
         try step.emit(tree, .{ .@"node.added" = .{ .node = node } }, .durable);

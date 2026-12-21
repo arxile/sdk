@@ -26,10 +26,12 @@ pub const Cost = struct {
     exact: bool,
 };
 
+/// Counts a turn as a call would carry it. It is a pure function, because
+/// the kernel calls it and performs no input or output.
+pub const Measure = *const fn (turn: effects.Request.Turn) Cost;
+
 pub const Format = struct {
-    /// Counts a turn as a call would carry it. It is a pure function,
-    /// because the kernel calls it and performs no input or output.
-    measure: *const fn (turn: effects.Request.Turn) Cost,
+    measure: Measure,
 
     /// The result lives in `arena`.
     encode: *const fn (

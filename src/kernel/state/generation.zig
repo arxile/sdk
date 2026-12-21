@@ -14,6 +14,8 @@ pub const Generation = struct {
     tree: *Tree,
     chat: protocol.id.ChatId,
     speaker: protocol.id.ParticipantId,
+    /// How its request was made, for the node it will add.
+    provenance: protocol.model.Provenance,
     parts: std.ArrayList(Building) = .empty,
     /// The bytes of text received in all parts.
     size: usize = 0,

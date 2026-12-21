@@ -9,6 +9,7 @@ const effects = @import("effects");
 
 const step_zig = @import("../step.zig");
 const tree_zig = @import("../state/tree.zig");
+const window_zig = @import("../context/window.zig");
 const Generation = @import("../state/generation.zig").Generation;
 
 const Allocator = std.mem.Allocator;
@@ -38,39 +39,61 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
     // A human writes; only a character is generated.
     if (speaker.kind != .character) return error.InvalidParams;
 
+    if (!window_zig.valid(params.budget)) return error.InvalidParams;
+
     try step.expectIdle(located.chat, params.expect);
 
     if (tree.nodes.count() >= kernel.limits.nodes or tree.size >= kernel.limits.tree_len) return error.Full;
+
+    const assembled = try assemble(step, tree, located.chat.chat.head, params.as, params.budget);
+    const id = step.fresh(protocol.id.GenerationId, kernel.generations);
+
+    try step.emit(tree, .{ .@"generation.started" = .{
+        .generation = id,
+        .chat = params.chat,
+        .as = params.as,
+    } }, .transient);
+
+    // The generation ends where it began: it makes no call, holds no chat,
+    // and leaves nothing in the state.
+    if (assembled.window.overflows) {
+        try step.emit(tree, .{ .@"generation.failed" = .{
+            .generation = id,
+            .category = .context_overflow,
+            .node = null,
+        } }, .transient);
+
+        return .{ .generation = id };
+    }
 
     const running = try kernel.gpa.create(Generation);
     errdefer kernel.gpa.destroy(running);
 
     running.* = .{
-        .id = step.fresh(protocol.id.GenerationId, kernel.generations),
+        .id = id,
         .tree = tree,
         .chat = params.chat,
         .speaker = params.as,
+        .provenance = .{
+            .assembler = window_zig.version,
+            .first = assembled.first,
+            .input = .{ .estimate = assembled.window.total, .reported = null },
+        },
     };
 
     try kernel.generations.ensureUnusedCapacity(kernel.gpa, 1);
 
-    try step.emit(tree, .{ .@"generation.started" = .{
-        .generation = running.id,
-        .chat = params.chat,
-        .as = params.as,
-    } }, .transient);
-
     try step.requests.append(step.arena, .{ .generate = .{
-        .generation = running.id,
+        .generation = id,
         .speaker = params.as,
-        .transcript = try transcript(step.arena, tree, located.chat.chat.head, params.as),
+        .transcript = assembled.turns,
     } });
 
-    kernel.generations.putAssumeCapacityNoClobber(running.id, running);
-    located.chat.state = .{ .generating = running.id };
+    kernel.generations.putAssumeCapacityNoClobber(id, running);
+    located.chat.state = .{ .generating = id };
     step.commit(tree);
 
-    return .{ .generation = running.id };
+    return .{ .generation = id };
 }
 
 pub fn cancel(step: *Step, params: Command.GenerationCancel) HandleError!Reply.Empty {
@@ -164,6 +187,7 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
         .author = running.speaker,
         .parts = try borrow(step.arena, running),
         .incomplete = outcome != .finished,
+        .provenance = running.provenance,
     }) else null;
     errdefer if (added) |composed| composed.discard();
 
@@ -210,15 +234,35 @@ fn visibility(allocator: Allocator, hidden: bool, speaker: ParticipantId) Alloca
     return .{ .only = try allocator.dupe(ParticipantId, &.{speaker}) };
 }
 
-/// The path from the root to `head` as the speaker sees it. The root and
-/// the nodes of which the speaker sees nothing are left out.
-fn transcript(
-    arena: Allocator,
+/// A node of the path that the speaker sees.
+const Seen = struct {
+    node: NodeId,
+    turn: effects.Request.Turn,
+    cost: effects.format.Cost,
+};
+
+const Assembled = struct {
+    /// What enters the request, up to the head. It lives in the arena of
+    /// the step.
+    turns: []const effects.Request.Turn,
+    /// The node of the first turn; null when no turn enters.
+    first: ?NodeId,
+    window: window_zig.Window,
+};
+
+/// The history of a request by `speaker` at `head`. The walk goes back to
+/// where the last request of the speaker on this path began, so a request
+/// continues the one before it; the root and the nodes of which the speaker
+/// sees nothing are left out.
+fn assemble(
+    step: *Step,
     tree: *const Tree,
     head: NodeId,
     speaker: ParticipantId,
-) Allocator.Error![]const effects.Request.Turn {
-    var turns: std.ArrayList(effects.Request.Turn) = .empty;
+    budget: model.Budget,
+) Allocator.Error!Assembled {
+    var seen: std.MultiArrayList(Seen) = .empty;
+    var began: ?model.Provenance = null;
     var at: ?NodeId = head;
 
     while (at) |id| {
@@ -227,18 +271,37 @@ fn transcript(
         at = node.parent;
 
         const author = node.author orelse continue;
-        const seen = try tree_zig.project(arena, node, .{ .participant = speaker });
 
-        if (seen.parts.len == 0) continue;
+        if (began == null and author.eql(speaker) and node.origin == .plain) began = node.provenance;
 
-        try turns.append(arena, .{
-            .author = author,
-            .name = tree.participant(author).?.name,
-            .parts = seen.parts,
-        });
+        const projected = try tree_zig.project(step.arena, node, .{ .participant = speaker });
+
+        if (projected.parts.len != 0) {
+            const turn: effects.Request.Turn = .{
+                .author = author,
+                .name = tree.participant(author).?.name,
+                .parts = projected.parts,
+            };
+
+            try seen.append(step.arena, .{ .node = id, .turn = turn, .cost = step.kernel.measure(turn) });
+        }
+
+        // A request that held no node recorded none, and the walk then
+        // goes to the root as it does without a request.
+        const first = (began orelse continue).first orelse continue;
+
+        if (first.eql(id)) break;
     }
 
-    std.mem.reverse(effects.Request.Turn, turns.items);
+    std.mem.reverse(NodeId, seen.items(.node));
+    std.mem.reverse(effects.Request.Turn, seen.items(.turn));
+    std.mem.reverse(effects.format.Cost, seen.items(.cost));
 
-    return turns.items;
+    const window = window_zig.assemble(seen.items(.cost), null, budget, step.kernel.limits.margin);
+
+    return .{
+        .turns = seen.items(.turn)[window.start..],
+        .first = if (window.start < seen.len) seen.items(.node)[window.start] else null,
+        .window = window,
+    };
 }

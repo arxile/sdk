@@ -20,7 +20,8 @@ pub const Request = union(enum) {
         generation: GenerationId,
         /// The participant that speaks.
         speaker: ParticipantId,
-        /// The path from the root to the head, projected for the speaker.
+        /// The window of the path that the budget lets in, up to the head
+        /// and projected for the speaker.
         transcript: []const Turn,
     };
 

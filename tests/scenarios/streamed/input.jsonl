@@ -1,6 +1,6 @@
 {"jsonrpc":"2.0","id":1,"method":"hello","params":{"versions":[0]}}
 {"jsonrpc":"2.0","id":2,"method":"tree.create","params":{"participants":[{"kind":"human","name":"Ann"},{"kind":"character","name":"Bo"}],"chat":"main"}}
 {"jsonrpc":"2.0","id":3,"method":"node.append","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6802-7223-b604-aa90bab2c77d","author":"018bcfe5-6802-7607-9693-6dfb8ee6c11b","parts":[{"visibility":{"all":{}},"content":{"text":"Hello."}}]}}
-{"jsonrpc":"2.0","id":4,"method":"generation.start","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6803-7e44-9938-abf39baa97e9","as":"018bcfe5-6802-7d17-b151-fa1e527793bb"}}
+{"jsonrpc":"2.0","id":4,"method":"generation.start","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6803-7e44-9938-abf39baa97e9","as":"018bcfe5-6802-7d17-b151-fa1e527793bb","budget":{"window":8192,"reserve":1024}}}
 {"jsonrpc":"2.0","id":5,"method":"chat.read","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","limit":10}}
 {"jsonrpc":"2.0","id":6,"method":"tree.read","params":{"tree":"018bcfe5-6802-7cb1-b89d-a268a12019bf"}}

@@ -94,4 +94,6 @@ pub const Node = struct {
     origin: Origin,
     /// Set on what a canceled or failed generation left behind.
     incomplete: bool,
+    /// Set on a node that a generation added.
+    provenance: ?Provenance = null,
 };

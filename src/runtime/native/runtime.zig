@@ -107,7 +107,9 @@ pub const Runtime = struct {
     gpa: Allocator,
     options: Options,
     ports: Ports,
-    format: effects.format.Format = extensions.scripted.format,
+    /// The kernel counts with the measure of the format that carries the
+    /// calls, so the two are set together.
+    format: effects.format.Format,
     kernel: kernel_zig.Kernel,
     /// Holds what one step of the kernel yields, until the next step.
     step_arena: std.heap.ArenaAllocator,
@@ -119,11 +121,14 @@ pub const Runtime = struct {
     last_connection: u32 = 0,
 
     pub fn init(gpa: Allocator, options: Options, ports: Ports) Runtime {
+        const format = extensions.scripted.format;
+
         return .{
             .gpa = gpa,
             .options = options,
             .ports = ports,
-            .kernel = .init(gpa, options.limits),
+            .format = format,
+            .kernel = .init(gpa, options.limits, format.measure),
             .step_arena = .init(gpa),
             .scratch = .init(gpa),
         };

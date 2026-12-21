@@ -77,6 +77,8 @@ pub const Command = union(Name) {
         expect: id.NodeId,
         /// The participant that speaks.
         as: id.ParticipantId,
+        /// How much of the history the request may hold.
+        budget: model.Budget,
     };
 
     pub const GenerationCancel = struct {

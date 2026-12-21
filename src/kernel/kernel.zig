@@ -49,6 +49,9 @@ pub const Limits = struct {
     /// The bytes of text in the nodes of one tree. A generation that began
     /// under the bound may end above it by what it produced.
     tree_len: usize = 256 << 20,
+    /// The share of a budget held back while a count in it is an estimate,
+    /// in thousandths and at most a thousand.
+    margin: u32 = 100,
 };
 
 pub const Input = struct {
@@ -104,6 +107,9 @@ pub const Output = struct {
 pub const Kernel = struct {
     gpa: Allocator,
     limits: Limits,
+    /// Counts a turn for the format that will carry it. It is pure, so a
+    /// step that calls it stays a function of its input.
+    measure: effects.format.Measure,
     connections: std.array_hash_map.Auto(ConnectionId, Connection) = .empty,
     trees: std.array_hash_map.Auto(protocol.id.TreeId, *Tree) = .empty,
     /// The tree of each chat and of each participant.
@@ -111,8 +117,8 @@ pub const Kernel = struct {
     participants: std.array_hash_map.Auto(protocol.id.ParticipantId, *Tree) = .empty,
     generations: std.array_hash_map.Auto(protocol.id.GenerationId, *Generation) = .empty,
 
-    pub fn init(gpa: Allocator, limits: Limits) Kernel {
-        return .{ .gpa = gpa, .limits = limits };
+    pub fn init(gpa: Allocator, limits: Limits, measure: effects.format.Measure) Kernel {
+        return .{ .gpa = gpa, .limits = limits, .measure = measure };
     }
 
     pub fn deinit(kernel: *Kernel) void {

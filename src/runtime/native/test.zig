@@ -20,6 +20,9 @@ const Value = std.json.Value;
 /// The form of a variant without a payload.
 const Empty = struct {};
 
+/// A budget that no test here fills.
+const roomy: protocol.model.Budget = .{ .window = 1 << 20, .reserve = 1 << 10 };
+
 const Bench = struct {
     /// Holds the lines the test writes and the lines it reads.
     arena: std.heap.ArenaAllocator,
@@ -151,6 +154,7 @@ const Scene = struct {
             .chat = scene.chat,
             .expect = head,
             .as = scene.bo,
+            .budget = roomy,
         }));
 
         try operator.bench.runtime.pump();
@@ -654,6 +658,7 @@ fn sweepAnswer(run: usize) !Tally {
             .chat = scene.chat,
             .expect = scene.root,
             .as = scene.bo,
+            .budget = roomy,
         }));
 
         faults.countdown = countdown;
@@ -734,6 +739,7 @@ test "a generation whose call cannot begin ends as an internal failure" {
             .chat = scene.chat,
             .expect = scene.root,
             .as = scene.bo,
+            .budget = roomy,
         });
 
         faults.countdown = null;

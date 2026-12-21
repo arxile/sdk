@@ -14,13 +14,13 @@ const Tree = @import("state/tree.zig").Tree;
 const Kernel = kernel_zig.Kernel;
 
 comptime {
-    // The allocators, the arena, and the limits are no state: the first
-    // three hold memory, and the limits are set once.
-    expectFields(Kernel, &.{ "gpa", "limits", "connections", "trees", "chats", "participants", "generations" });
+    // The allocators, the arena, the limits, and the measure are no state:
+    // the first three hold memory, and the last two are set once.
+    expectFields(Kernel, &.{ "gpa", "limits", "measure", "connections", "trees", "chats", "participants", "generations" });
     expectFields(kernel_zig.Connection, &.{ "role", "stage" });
     expectFields(Tree, &.{ "gpa", "arena", "id", "root", "seq", "size", "participants", "nodes", "chats" });
     expectFields(Tree.Chat, &.{ "chat", "state" });
-    expectFields(Generation, &.{ "id", "tree", "chat", "speaker", "parts", "size" });
+    expectFields(Generation, &.{ "id", "tree", "chat", "speaker", "provenance", "parts", "size" });
     expectFields(Generation.Building, &.{ "hidden", "text" });
 }
 
@@ -61,6 +61,7 @@ pub fn fingerprint(kernel: *const Kernel) u64 {
         hasher.update(&running.tree.id.bytes);
         hasher.update(&running.chat.bytes);
         hasher.update(&running.speaker.bytes);
+        mixDeep(&hasher, running.provenance);
         mix(&hasher, running.size);
 
         for (running.parts.items) |part| {

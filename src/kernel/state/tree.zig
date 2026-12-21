@@ -113,7 +113,10 @@ pub fn sees(role: model.Role, visibility: model.Visibility) bool {
 /// node keeps its place in the tree even when the receiver sees none of
 /// its parts, because the path runs through it.
 pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.Error!model.Node {
-    if (role == .operator) return node;
+    const viewer = switch (role) {
+        .operator => return node,
+        .participant => |id| id,
+    };
 
     var visible: std.ArrayList(model.Part) = .empty;
 
@@ -124,6 +127,13 @@ pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.E
     var projected = node;
 
     projected.parts = visible.items;
+
+    // The counts of a request measure what its speaker sees, hidden parts
+    // included, so another participant could take the size of what is
+    // hidden from it out of them.
+    if (projected.provenance) |*provenance| {
+        if (!viewer.eql(node.author.?)) provenance.input = null;
+    }
 
     return projected;
 }
@@ -244,4 +254,32 @@ test "a participant sees the open parts and the parts that name it" {
     try testing.expectEqual(@as(usize, 2), for_author.parts.len);
     try testing.expectEqual(@as(usize, 1), for_other.parts.len);
     try testing.expectEqualStrings("Hello.", for_other.parts[0].content.text);
+}
+
+test "the counts of a provenance reach its author and an operator alone" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const author: ParticipantId = .{ .bytes = @splat(1) };
+    const other: ParticipantId = .{ .bytes = @splat(2) };
+    const first: NodeId = .{ .bytes = @splat(8) };
+
+    const node: model.Node = .{
+        .id = .{ .bytes = @splat(9) },
+        .parent = first,
+        .author = author,
+        .parts = &.{.{ .visibility = .all, .content = .{ .text = "Hello." } }},
+        .created = 0,
+        .origin = .plain,
+        .incomplete = false,
+        .provenance = .{ .assembler = 1, .first = first, .input = .{ .estimate = 40, .reported = 44 } },
+    };
+
+    const for_operator = try project(arena.allocator(), node, .operator);
+    const for_author = try project(arena.allocator(), node, .{ .participant = author });
+    const for_other = try project(arena.allocator(), node, .{ .participant = other });
+
+    try testing.expectEqualDeep(node.provenance, for_operator.provenance);
+    try testing.expectEqualDeep(node.provenance, for_author.provenance);
+    try testing.expectEqualDeep(model.Provenance{ .assembler = 1, .first = first, .input = null }, for_other.provenance.?);
 }

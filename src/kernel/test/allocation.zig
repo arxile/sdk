@@ -30,6 +30,12 @@ const Sweep = enum { none, step, state };
 /// an arena.
 const long: [1 << 16]u8 = @splat('a');
 
+/// A token to a byte of text.
+const measure = @import("scenes.zig").byByte;
+
+/// Holds everything the scenario says.
+const roomy: protocol.model.Budget = .{ .window = 1 << 20, .reserve = 1 << 10 };
+
 const Rig = struct {
     /// The kernel allocates its state from this one.
     state: testing.FailingAllocator,
@@ -50,7 +56,7 @@ const Rig = struct {
             .sweep = sweep,
         };
 
-        rig.kernel = .init(rig.state.allocator(), .{});
+        rig.kernel = .init(rig.state.allocator(), .{}, measure);
     }
 
     fn tearDown(rig: *Rig) void {
@@ -156,6 +162,7 @@ fn scenario(sweep: Sweep) !usize {
         .chat = chat,
         .expect = rig.head,
         .as = bo,
+        .budget = roomy,
     } })).@"generation.start".generation;
 
     try rig.report(finished, .{ .delta = .{ .part = 0, .hidden = true, .text = "She is early." } });
@@ -167,6 +174,7 @@ fn scenario(sweep: Sweep) !usize {
         .chat = chat,
         .expect = rig.head,
         .as = bo,
+        .budget = roomy,
     } })).@"generation.start".generation;
 
     try rig.report(canceled, .{ .delta = .{ .part = 0, .hidden = false, .text = "And " } });
@@ -177,10 +185,36 @@ fn scenario(sweep: Sweep) !usize {
         .chat = chat,
         .expect = rig.head,
         .as = bo,
+        .budget = roomy,
     } })).@"generation.start".generation;
 
     try rig.report(failed, .{ .delta = .{ .part = 0, .hidden = false, .text = "So " } });
     try rig.report(failed, .{ .failed = .unavailable });
+
+    // A window that holds the two short nodes at the head and neither of
+    // the long ones before them, so the request is cut.
+    const cut = try rig.settle(.{ .command = .{ .connection = operator, .command = .{ .@"generation.start" = .{
+        .chat = chat,
+        .expect = rig.head,
+        .as = bo,
+        .budget = .{ .window = long.len, .reserve = 16 },
+    } } } });
+
+    try testing.expectEqual(@as(usize, 2), cut.effects[0].generate.transcript.len);
+
+    _ = try rig.command(operator, .{ .@"generation.cancel" = .{
+        .generation = cut.answer.?.reply.@"generation.start".generation,
+    } });
+
+    // A window that does not hold the node at the head.
+    const overflowed = try rig.settle(.{ .command = .{ .connection = operator, .command = .{ .@"generation.start" = .{
+        .chat = chat,
+        .expect = rig.head,
+        .as = bo,
+        .budget = .{ .window = 2, .reserve = 1 },
+    } } } });
+
+    try testing.expectEqual(@as(usize, 0), overflowed.effects.len);
 
     _ = try rig.command(operator, .{ .@"chat.move" = .{ .chat = chat, .expect = rig.head, .to = created.root } });
     _ = try rig.settle(.{ .closed = ann_side });
