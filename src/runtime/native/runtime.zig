@@ -63,11 +63,13 @@ pub const Provider = struct {
 pub const Dialect = enum {
     scripted,
     anthropic,
+    chat_completions,
 
     pub fn format(dialect: Dialect) effects.format.Format {
         return switch (dialect) {
             .scripted => extensions.scripted.format,
             .anthropic => extensions.anthropic.format,
+            .chat_completions => extensions.chat_completions.format,
         };
     }
 };

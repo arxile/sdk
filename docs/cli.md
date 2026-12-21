@@ -5,10 +5,10 @@
 | Flag | Does |
 |---|---|
 | `--endpoint <address>` | Calls the provider at `<address>` for each generation |
-| `--format <name>` | Writes the calls in this wire format: `scripted`, which is the default, or `anthropic` |
+| `--format <name>` | Writes the calls in this wire format: `scripted`, which is the default, `anthropic`, or `chat_completions` |
 | `--model <name>` | Asks for this model; a format other than `scripted` needs it |
 | `--key-env <variable>` | Sends the key held in this variable of the environment |
-| `--quirk <name>` | Says what the endpoint does: `prefill`, it continues a reply that ends its request |
+| `--quirk <name>` | Says what the endpoint does, once for each quirk |
 | `--script <file>` | Answers each generation from the script in `<file>` |
 | `--time <milliseconds>` | Starts the clock at this time since the Unix epoch and moves it one millisecond at every step |
 | `--seed <number>` | Derives every id from this number |
@@ -20,12 +20,24 @@ Without `--endpoint` the client calls nobody, and a generation is answered from 
 ```
 $ export PROVIDER_KEY=...
 $ arxile --endpoint https://api.anthropic.com --format anthropic --model <model> --key-env PROVIDER_KEY
+$ arxile --endpoint http://127.0.0.1:8080/v1 --format chat_completions --model <model>
 ```
 
-- The address is `https`, or `http` to the machine itself. The format appends its own path, `/v1/messages` for `anthropic`.
+| Format | Speaks | Appends to the address | Sends the key as |
+|---|---|---|---|
+| `anthropic` | The Anthropic Messages API | `/v1/messages` | `x-api-key` |
+| `chat_completions` | The OpenAI Chat Completions API, as the servers of many providers and the local ones speak it | `/chat/completions` | `authorization: Bearer` |
+
+| Quirk | The endpoint |
+|---|---|
+| `prefill` | Continues a reply that ends its request |
+| `max_tokens` | Knows the limit of a reply only by that name, and not as `max_completion_tokens` |
+
+- The address is `https`, or `http` to the machine itself.
 - The key is read from the environment and is never an argument. An endpoint that asks for none is given none.
 - A call carries the history of the chat as its speaker sees it, the model, and the `reserve` of the budget as the limit of the reply. The thoughts of the speaker stay out of it.
 - A history that ends with a reply of the speaker is closed with a turn that asks to continue. With `--quirk prefill` the request ends with that reply.
+- A reply that continues one cut short is sent as one text with it.
 - A redirect is not followed, and a call whose provider stays silent for two minutes ends as `unavailable`.
 
 | The provider | The generation |
@@ -61,4 +73,4 @@ A script is a JSON array of answers, one to a generation in the order they start
 | `{"hold": {}}` | Stalls the answer until the next command has been handled |
 | `{"fail": "unavailable"}` | Fails the call, as a provider that cannot be reached |
 
-The `send` steps are the answer of the `scripted` format. With `--format anthropic` a script answers in the format of the provider, through `text` and `refuse`. A generation past the last answer fails as `unavailable`. The directories under `tests/scenarios/` each hold a script, the lines of a session, and the lines it must produce.
+The `send` steps are the answer of the `scripted` format. With another format a script answers as its provider would, through `text` and `refuse`. A generation past the last answer fails as `unavailable`. The directories under `tests/scenarios/` each hold a script, the lines of a session, and the lines it must produce.

@@ -9,7 +9,7 @@ The core of Arxile, a harness for roleplay with language models. It is a library
 | `share/protocol/` | The types of commands, replies, events, and errors, and their JSON-RPC 2.0 framing |
 | `share/effects/` | The types the kernel exchanges with the runtime layer and the extensions |
 | `src/kernel/` | A deterministic automaton: it takes commands and the results of effects, and yields replies, events, and requests for effects. It performs no input or output |
-| `src/extensions/` | Pure transforms: the wire formats, scripted and Anthropic Messages, and what they share |
+| `src/extensions/` | Pure transforms: the wire formats, scripted, Anthropic Messages, and OpenAI Chat Completions, and what they share |
 | `src/runtime/` | The runtime layer: it drives the kernel, stores its changes, writes to the clients, and executes the effects, a call to a provider among them |
 | `apps/cli/` | The command-line client |
 | `tests/` | The purity check and the scenarios of the command-line client |

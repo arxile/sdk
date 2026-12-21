@@ -37,6 +37,9 @@ pub const Target = struct {
     /// The endpoint continues a reply that ends its request. Without it a
     /// request never ends with a turn of the speaker.
     prefill: bool = false,
+    /// The endpoint knows the limit of a reply only as `max_tokens`, the
+    /// name that Chat Completions gave it first.
+    max_tokens: bool = false,
 };
 
 pub const Header = struct {

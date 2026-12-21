@@ -25,12 +25,15 @@ const usage =
     \\  --endpoint <address>   call the provider at <address> for each generation;
     \\                         https, or http to this machine alone
     \\  --format <name>        write the calls in this wire format: scripted,
-    \\                         which is the default, or anthropic
+    \\                         which is the default, anthropic, or
+    \\                         chat_completions
     \\  --model <name>         ask for this model
     \\  --key-env <variable>   send the key held in this variable of the
     \\                         environment; a key is never an argument
-    \\  --quirk <name>         say what the endpoint does: prefill, it continues
-    \\                         a reply that ends its request
+    \\  --quirk <name>         say what the endpoint does, once for each:
+    \\                         prefill, it continues a reply that ends its
+    \\                         request; max_tokens, it knows the limit of a
+    \\                         reply only by that name
     \\
 ;
 
@@ -53,7 +56,7 @@ const Flag = enum {
 };
 
 /// What a user may say of an endpoint.
-const Quirk = enum { prefill };
+const Quirk = enum { prefill, max_tokens };
 
 const Arguments = struct {
     script: ?[]const u8 = null,
@@ -64,6 +67,7 @@ const Arguments = struct {
     model: []const u8 = "",
     key_env: ?[]const u8 = null,
     prefill: bool = false,
+    max_tokens: bool = false,
 
     fn parse(args: []const [:0]const u8) error{Invalid}!Arguments {
         var arguments: Arguments = .{};
@@ -86,6 +90,7 @@ const Arguments = struct {
                 .@"--key-env" => arguments.key_env = value,
                 .@"--quirk" => switch (std.meta.stringToEnum(Quirk, value) orelse return error.Invalid) {
                     .prefill => arguments.prefill = true,
+                    .max_tokens => arguments.max_tokens = true,
                 },
             }
         }
@@ -120,7 +125,11 @@ pub fn main(init: std.process.Init) !void {
         .transport = try transport(init, arguments),
     }, .{
         .format = arguments.format.format(),
-        .target = .{ .model = arguments.model, .prefill = arguments.prefill },
+        .target = .{
+            .model = arguments.model,
+            .prefill = arguments.prefill,
+            .max_tokens = arguments.max_tokens,
+        },
     });
     defer runtime.deinit();
 
@@ -198,6 +207,19 @@ test "a provider is an endpoint, a format, and a model, with a key and quirks wh
     try testing.expectEqualStrings("a-model", arguments.model);
     try testing.expectEqualStrings("EXAMPLE_KEY", arguments.key_env.?);
     try testing.expect(arguments.prefill);
+    try testing.expect(!arguments.max_tokens);
+
+    const local = try Arguments.parse(&.{
+        "--endpoint", "http://127.0.0.1:8080/v1",
+        "--format",   "chat_completions",
+        "--model",    "a-model",
+        "--quirk",    "max_tokens",
+        "--quirk",    "prefill",
+    });
+
+    try testing.expectEqual(native.Dialect.chat_completions, local.format);
+    try testing.expectEqual(null, local.key_env);
+    try testing.expect(local.prefill and local.max_tokens);
 
     // A real format reads a script as well, which answers it as a
     // provider would.
