@@ -16,13 +16,12 @@ const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
-const Decoded = effects.format.Decoded;
 const Item = effects.Item;
 
 pub const format: effects.format.Format = .{
     .measure = transcript.measure,
     .encode = encode,
-    .decode = decode,
+    .decode = sse.Reader(State).decode,
     .refuse = refuse,
 };
 
@@ -82,14 +81,63 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
     };
 }
 
-/// What the format remembers of an answer from chunk to chunk.
+/// What the format remembers of an answer from event to event.
 const State = struct {
     /// Consecutive blocks of one kind are one part.
     parts: answer_zig.Parts = .{},
     /// Why the answer stops, which it says before the event that ends it.
     stop: Stop = .none,
-    /// The answer has ended, and what follows it tells nothing.
-    ended: bool = false,
+
+    pub fn take(state: *State, arena: Allocator, items: *std.ArrayList(Item), event: sse.Event) DecodeError!?Item {
+        const data = event.data;
+
+        switch (try sse.kind(Kind, arena, event) orelse return null) {
+            .message_start => {
+                const told = try sse.json(struct { message: struct { usage: Usage = .{} } }, arena, data, sse.lenient);
+                const input = told.message.usage.input();
+
+                // A provider that does not count says zero, which is no report.
+                if (input != 0) try items.append(arena, .{ .input = input });
+            },
+            .content_block_start => {
+                const told = try sse.json(struct { content_block: Piece }, arena, data, sse.lenient);
+
+                try state.add(arena, items, told.content_block);
+            },
+            .content_block_delta => {
+                const told = try sse.json(struct { delta: Piece }, arena, data, sse.lenient);
+
+                try state.add(arena, items, told.delta);
+            },
+            .message_delta => {
+                const told = try sse.json(struct { delta: struct { stop_reason: ?[]const u8 = null } }, arena, data, sse.lenient);
+
+                if (told.delta.stop_reason) |reason| state.stop = std.meta.stringToEnum(Stop, reason) orelse .unknown;
+            },
+            .message_stop => return state.stop.item(),
+            .@"error" => {
+                const told = try sse.json(struct { @"error": Fault = .{} }, arena, data, sse.lenient);
+
+                // A fault of a type that the format does not know, in the
+                // middle of an answer, is one of the provider.
+                return .{ .failed = told.@"error".category() orelse .unavailable };
+            },
+            .content_block_stop, .ping => {},
+        }
+
+        return null;
+    }
+
+    /// Adds the text of a piece to the part of its kind.
+    fn add(state: *State, arena: Allocator, items: *std.ArrayList(Item), piece: Piece) DecodeError!void {
+        const hidden, const text = switch (std.meta.stringToEnum(Piece.Type, piece.type) orelse return) {
+            .text, .text_delta => .{ false, piece.text orelse return },
+            .thinking, .thinking_delta => .{ true, piece.thinking orelse return },
+        };
+
+        // A block starts with a text of nothing, which adds none.
+        if (try state.parts.add(hidden, text)) |delta| try items.append(arena, delta);
+    }
 };
 
 const Stop = enum {
@@ -181,83 +229,8 @@ const Fault = struct {
     }
 };
 
-const lenient: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
-
-fn decode(arena: Allocator, pending: []const u8, chunk: []const u8) DecodeError!Decoded {
-    var stream: sse.Carried(State) = try .open(arena, pending, chunk);
-    var items: std.ArrayList(Item) = .empty;
-
-    for (stream.events) |event| try take(arena, &stream.state, &items, event);
-
-    return .{ .items = items.items, .pending = try stream.close(arena) };
-}
-
-fn take(arena: Allocator, state: *State, items: *std.ArrayList(Item), event: sse.Event) DecodeError!void {
-    if (state.ended) return;
-
-    const data = event.data;
-
-    const head = sse.json(struct { type: []const u8 }, arena, data, lenient) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // An event of a kind that the format does not know may carry
-        // anything, and the stream names the kind of an event as well.
-        error.Malformed => return if (std.meta.stringToEnum(Kind, event.name) == null) {} else error.Malformed,
-    };
-
-    switch (std.meta.stringToEnum(Kind, head.type) orelse return) {
-        .message_start => {
-            const told = try sse.json(struct { message: struct { usage: Usage = .{} } }, arena, data, lenient);
-            const input = told.message.usage.input();
-
-            // A provider that does not count says zero, which is no report.
-            if (input != 0) try items.append(arena, .{ .input = input });
-        },
-        .content_block_start => {
-            const told = try sse.json(struct { content_block: Piece }, arena, data, lenient);
-
-            try add(arena, state, items, told.content_block);
-        },
-        .content_block_delta => {
-            const told = try sse.json(struct { delta: Piece }, arena, data, lenient);
-
-            try add(arena, state, items, told.delta);
-        },
-        .message_delta => {
-            const told = try sse.json(struct { delta: struct { stop_reason: ?[]const u8 = null } }, arena, data, lenient);
-
-            if (told.delta.stop_reason) |reason| state.stop = std.meta.stringToEnum(Stop, reason) orelse .unknown;
-        },
-        .message_stop => try end(arena, state, items, state.stop.item()),
-        .@"error" => {
-            const told = try sse.json(struct { @"error": Fault = .{} }, arena, data, lenient);
-
-            // A fault of a type that the format does not know, in the
-            // middle of an answer, is one of the provider.
-            try end(arena, state, items, .{ .failed = told.@"error".category() orelse .unavailable });
-        },
-        .content_block_stop, .ping => {},
-    }
-}
-
-/// Adds the text of a piece to the part of its kind.
-fn add(arena: Allocator, state: *State, items: *std.ArrayList(Item), piece: Piece) DecodeError!void {
-    const hidden, const text = switch (std.meta.stringToEnum(Piece.Type, piece.type) orelse return) {
-        .text, .text_delta => .{ false, piece.text orelse return },
-        .thinking, .thinking_delta => .{ true, piece.thinking orelse return },
-    };
-
-    // A block starts with a text of nothing, which adds none.
-    if (try state.parts.add(hidden, text)) |delta| try items.append(arena, delta);
-}
-
-fn end(arena: Allocator, state: *State, items: *std.ArrayList(Item), item: Item) Allocator.Error!void {
-    try items.append(arena, item);
-
-    state.ended = true;
-}
-
 fn refuse(arena: Allocator, status: u16, body: []const u8) Category {
-    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, lenient) catch
+    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
         return status_zig.category(status);
 
     return refused.@"error".category() orelse status_zig.category(status);
@@ -575,27 +548,5 @@ test "an event that is not what its type says is malformed" {
 }
 
 test "decoding arbitrary bytes does not crash, and a cut does not change the items" {
-    try testing.fuzz({}, fuzzDecode, .{ .corpus = &.{sse.seed(answer, answer.len / 3)} });
-}
-
-fn fuzzDecode(context: void, smith: *testing.Smith) !void {
-    _ = context;
-
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    var bytes: [2048]u8 = undefined;
-
-    const len = smith.slice(&bytes);
-    const cut = smith.valueRangeAtMost(u32, 0, len);
-
-    _ = format.refuse(arena.allocator(), 400, bytes[0..len]);
-
-    // What decodes whole decodes in two pieces, into the same items.
-    const whole = format.decode(arena.allocator(), "", bytes[0..len]) catch return;
-    const head = try format.decode(arena.allocator(), "", bytes[0..cut]);
-    const tail = try format.decode(arena.allocator(), head.pending, bytes[cut..len]);
-    const items = try std.mem.concat(arena.allocator(), Item, &.{ head.items, tail.items });
-
-    try testing.expectEqualDeep(whole.items, items);
+    try testing.fuzz(format, effects.format.check.fuzz, .{ .corpus = &.{effects.format.check.seed(answer, answer.len / 3)} });
 }

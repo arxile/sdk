@@ -218,22 +218,7 @@ test "a line without its end waits for the rest" {
     try testing.expectEqualStrings("not JSON", decoded.pending);
 }
 
-test "decoding arbitrary bytes does not crash" {
+test "decoding arbitrary bytes does not crash, and a cut does not change the items" {
     // Random bytes seldom pass for JSON, so the search starts from an answer.
-    try testing.fuzz({}, fuzzDecode, .{ .corpus = &.{@import("../sse.zig").seed(answer, answer.len / 3)} });
-}
-
-fn fuzzDecode(context: void, smith: *testing.Smith) !void {
-    _ = context;
-
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    var bytes: [512]u8 = undefined;
-
-    const len = smith.slice(&bytes);
-    const cut = smith.valueRangeAtMost(u32, 0, len);
-    const head = format.decode(arena.allocator(), "", bytes[0..cut]) catch return;
-
-    _ = format.decode(arena.allocator(), head.pending, bytes[cut..len]) catch return;
+    try testing.fuzz(format, effects.format.check.fuzz, .{ .corpus = &.{effects.format.check.seed(answer, answer.len / 3)} });
 }

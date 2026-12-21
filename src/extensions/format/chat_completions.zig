@@ -17,13 +17,12 @@ const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
-const Decoded = effects.format.Decoded;
 const Item = effects.Item;
 
 pub const format: effects.format.Format = .{
     .measure = transcript.measure,
     .encode = encode,
-    .decode = decode,
+    .decode = sse.Reader(State).decode,
     .refuse = refuse,
 };
 
@@ -92,13 +91,46 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
     };
 }
 
-/// What the format remembers of an answer from chunk to chunk.
+/// What the format remembers of an answer from event to event.
 const State = struct {
     parts: answer_zig.Parts = .{},
     /// Why the answer stops, which a chunk says before the stream ends.
     stop: Stop = .none,
-    /// The answer has ended, and what follows it tells nothing.
-    ended: bool = false,
+
+    pub fn take(state: *State, arena: Allocator, items: *std.ArrayList(Item), event: sse.Event) DecodeError!?Item {
+        if (std.mem.eql(u8, event.data, done)) return state.stop.item();
+
+        const chunk = try sse.json(Chunk, arena, event.data, sse.lenient);
+
+        // A fault in the middle of an answer is one of the provider, unless
+        // it says otherwise.
+        if (chunk.@"error") |fault| return .{ .failed = fault.category() orelse .unavailable };
+
+        if (chunk.usage) |usage| {
+            // A server that does not count says zero, which is no report.
+            if (usage.prompt_tokens) |input| if (input != 0) try items.append(arena, .{ .input = input });
+        }
+
+        // A request asks for one reply.
+        if (chunk.choices.len == 0) return null;
+
+        const choice = chunk.choices[0];
+
+        for ([_]std.json.Value{ choice.delta.reasoning_content, choice.delta.reasoning }) |thought| {
+            switch (thought) {
+                .string => |text| if (try state.parts.add(true, text)) |delta| try items.append(arena, delta),
+                else => {},
+            }
+        }
+
+        if (choice.delta.content) |text| {
+            if (try state.parts.add(false, text)) |delta| try items.append(arena, delta);
+        }
+
+        if (choice.finish_reason) |reason| state.stop = std.meta.stringToEnum(Stop, reason) orelse .unknown;
+
+        return null;
+    }
 };
 
 const Stop = enum {
@@ -202,60 +234,8 @@ pub const Fault = struct {
     }
 };
 
-const lenient: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
-
-fn decode(arena: Allocator, pending: []const u8, chunk: []const u8) DecodeError!Decoded {
-    var stream: sse.Carried(State) = try .open(arena, pending, chunk);
-    var items: std.ArrayList(Item) = .empty;
-
-    for (stream.events) |event| try take(arena, &stream.state, &items, event.data);
-
-    return .{ .items = items.items, .pending = try stream.close(arena) };
-}
-
-fn take(arena: Allocator, state: *State, items: *std.ArrayList(Item), data: []const u8) DecodeError!void {
-    if (state.ended) return;
-
-    if (std.mem.eql(u8, data, done)) return end(arena, state, items, state.stop.item());
-
-    const chunk = try sse.json(Chunk, arena, data, lenient);
-
-    // A fault in the middle of an answer is one of the provider, unless
-    // it says otherwise.
-    if (chunk.@"error") |fault| return end(arena, state, items, .{ .failed = fault.category() orelse .unavailable });
-
-    if (chunk.usage) |usage| {
-        // A server that does not count says zero, which is no report.
-        if (usage.prompt_tokens) |input| if (input != 0) try items.append(arena, .{ .input = input });
-    }
-
-    // A request asks for one reply.
-    if (chunk.choices.len == 0) return;
-
-    const choice = chunk.choices[0];
-
-    for ([_]std.json.Value{ choice.delta.reasoning_content, choice.delta.reasoning }) |thought| {
-        switch (thought) {
-            .string => |text| if (try state.parts.add(true, text)) |delta| try items.append(arena, delta),
-            else => {},
-        }
-    }
-
-    if (choice.delta.content) |text| {
-        if (try state.parts.add(false, text)) |delta| try items.append(arena, delta);
-    }
-
-    if (choice.finish_reason) |reason| state.stop = std.meta.stringToEnum(Stop, reason) orelse .unknown;
-}
-
-fn end(arena: Allocator, state: *State, items: *std.ArrayList(Item), item: Item) Allocator.Error!void {
-    try items.append(arena, item);
-
-    state.ended = true;
-}
-
 fn refuse(arena: Allocator, status: u16, body: []const u8) Category {
-    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, lenient) catch
+    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
         return status_zig.category(status);
 
     return refused.@"error".category() orelse status_zig.category(status);
@@ -518,27 +498,5 @@ test "a chunk that is not what the format reads is malformed" {
 }
 
 test "decoding arbitrary bytes does not crash, and a cut does not change the items" {
-    try testing.fuzz({}, fuzzDecode, .{ .corpus = &.{sse.seed(answer, answer.len / 3)} });
-}
-
-fn fuzzDecode(context: void, smith: *testing.Smith) !void {
-    _ = context;
-
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    var bytes: [2048]u8 = undefined;
-
-    const len = smith.slice(&bytes);
-    const cut = smith.valueRangeAtMost(u32, 0, len);
-
-    _ = format.refuse(arena.allocator(), 400, bytes[0..len]);
-
-    // What decodes whole decodes in two pieces, into the same items.
-    const whole = format.decode(arena.allocator(), "", bytes[0..len]) catch return;
-    const head = try format.decode(arena.allocator(), "", bytes[0..cut]);
-    const tail = try format.decode(arena.allocator(), head.pending, bytes[cut..len]);
-    const items = try std.mem.concat(arena.allocator(), Item, &.{ head.items, tail.items });
-
-    try testing.expectEqualDeep(whole.items, items);
+    try testing.fuzz(format, effects.format.check.fuzz, .{ .corpus = &.{effects.format.check.seed(answer, answer.len / 3)} });
 }

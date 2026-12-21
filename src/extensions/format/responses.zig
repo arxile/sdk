@@ -19,13 +19,12 @@ const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
-const Decoded = effects.format.Decoded;
 const Item = effects.Item;
 
 pub const format: effects.format.Format = .{
     .measure = transcript.measure,
     .encode = encode,
-    .decode = decode,
+    .decode = sse.Reader(State).decode,
     .refuse = refuse,
 };
 
@@ -59,14 +58,67 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
     };
 }
 
-/// What the format remembers of an answer from chunk to chunk.
+/// What the format remembers of an answer from event to event.
 const State = struct {
     parts: answer_zig.Parts = .{},
     /// The model declined to reply, which it says in a text of its own
     /// before the answer ends as any other.
     refused: bool = false,
-    /// The answer has ended, and what follows it tells nothing.
-    ended: bool = false,
+
+    /// An event of a kind that the format does not read may carry
+    /// anything, the marker that some servers end a stream with among it.
+    pub fn take(state: *State, arena: Allocator, items: *std.ArrayList(Item), event: sse.Event) DecodeError!?Item {
+        const data = event.data;
+
+        switch (try sse.kind(Kind, arena, event) orelse return null) {
+            .@"response.output_text.delta" => try state.add(arena, items, false, data),
+            .@"response.reasoning_summary_text.delta", .@"response.reasoning_text.delta" => try state.add(arena, items, true, data),
+            .@"response.refusal.delta" => {
+                state.refused = true;
+
+                try state.add(arena, items, false, data);
+            },
+            .@"response.completed" => {
+                const told = try sse.json(struct { response: Response = .{} }, arena, data, sse.lenient);
+
+                try count(arena, items, told.response);
+
+                return if (state.refused) .{ .failed = .refused } else .finished;
+            },
+            .@"response.incomplete" => {
+                const told = try sse.json(struct { response: Response = .{} }, arena, data, sse.lenient);
+
+                try count(arena, items, told.response);
+
+                return if (state.refused) .{ .failed = .refused } else told.response.incomplete();
+            },
+            .@"response.failed" => {
+                const told = try sse.json(struct { response: Response = .{} }, arena, data, sse.lenient);
+                const fault = told.response.@"error" orelse chat.Fault{};
+
+                return .{ .failed = fault.category() orelse .unavailable };
+            },
+            .@"error" => {
+                // The event holds the fault itself, or holds it as the body
+                // of an answer that is no success does.
+                const told = try sse.json(struct { code: std.json.Value = .null, @"error": ?chat.Fault = null }, arena, data, sse.lenient);
+                const fault = told.@"error" orelse chat.Fault{ .code = told.code };
+
+                // A fault in the middle of an answer is one of the provider,
+                // unless it says otherwise.
+                return .{ .failed = fault.category() orelse .unavailable };
+            },
+        }
+
+        return null;
+    }
+
+    /// Adds the text that a delta carries to the part of its kind.
+    fn add(state: *State, arena: Allocator, items: *std.ArrayList(Item), hidden: bool, data: []const u8) DecodeError!void {
+        const told = try sse.json(struct { delta: []const u8 }, arena, data, sse.lenient);
+
+        if (try state.parts.add(hidden, told.delta)) |delta| try items.append(arena, delta);
+    }
 };
 
 /// The events of an answer that the format reads. Every other kind, and
@@ -100,76 +152,6 @@ const Response = struct {
     }
 };
 
-const lenient: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
-
-fn decode(arena: Allocator, pending: []const u8, chunk: []const u8) DecodeError!Decoded {
-    var stream: sse.Carried(State) = try .open(arena, pending, chunk);
-    var items: std.ArrayList(Item) = .empty;
-
-    for (stream.events) |event| try take(arena, &stream.state, &items, event);
-
-    return .{ .items = items.items, .pending = try stream.close(arena) };
-}
-
-fn take(arena: Allocator, state: *State, items: *std.ArrayList(Item), event: sse.Event) DecodeError!void {
-    if (state.ended) return;
-
-    const data = event.data;
-
-    const head = sse.json(struct { type: []const u8 }, arena, data, lenient) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // An event of a kind that the format does not read may carry
-        // anything, the marker that some servers end a stream with among
-        // it; the stream names the kind of an event as well.
-        error.Malformed => return if (std.meta.stringToEnum(Kind, event.name) == null) {} else error.Malformed,
-    };
-
-    switch (std.meta.stringToEnum(Kind, head.type) orelse return) {
-        .@"response.output_text.delta" => try add(arena, state, items, false, data),
-        .@"response.reasoning_summary_text.delta", .@"response.reasoning_text.delta" => try add(arena, state, items, true, data),
-        .@"response.refusal.delta" => {
-            state.refused = true;
-
-            try add(arena, state, items, false, data);
-        },
-        .@"response.completed" => {
-            const told = try sse.json(struct { response: Response = .{} }, arena, data, lenient);
-
-            try count(arena, items, told.response);
-            try end(arena, state, items, if (state.refused) .{ .failed = .refused } else .finished);
-        },
-        .@"response.incomplete" => {
-            const told = try sse.json(struct { response: Response = .{} }, arena, data, lenient);
-
-            try count(arena, items, told.response);
-            try end(arena, state, items, if (state.refused) .{ .failed = .refused } else told.response.incomplete());
-        },
-        .@"response.failed" => {
-            const told = try sse.json(struct { response: Response = .{} }, arena, data, lenient);
-            const fault = told.response.@"error" orelse chat.Fault{};
-
-            try end(arena, state, items, .{ .failed = fault.category() orelse .unavailable });
-        },
-        .@"error" => {
-            // The event holds the fault itself, or holds it as the body
-            // of an answer that is no success does.
-            const told = try sse.json(struct { code: std.json.Value = .null, @"error": ?chat.Fault = null }, arena, data, lenient);
-            const fault = told.@"error" orelse chat.Fault{ .code = told.code };
-
-            // A fault in the middle of an answer is one of the provider,
-            // unless it says otherwise.
-            try end(arena, state, items, .{ .failed = fault.category() orelse .unavailable });
-        },
-    }
-}
-
-/// Adds the text that a delta carries to the part of its kind.
-fn add(arena: Allocator, state: *State, items: *std.ArrayList(Item), hidden: bool, data: []const u8) DecodeError!void {
-    const told = try sse.json(struct { delta: []const u8 }, arena, data, lenient);
-
-    if (try state.parts.add(hidden, told.delta)) |delta| try items.append(arena, delta);
-}
-
 /// Reports what the request took, which the end of an answer tells.
 fn count(arena: Allocator, items: *std.ArrayList(Item), response: Response) Allocator.Error!void {
     const usage = response.usage orelse return;
@@ -179,14 +161,8 @@ fn count(arena: Allocator, items: *std.ArrayList(Item), response: Response) Allo
     if (input != 0) try items.append(arena, .{ .input = input });
 }
 
-fn end(arena: Allocator, state: *State, items: *std.ArrayList(Item), item: Item) Allocator.Error!void {
-    try items.append(arena, item);
-
-    state.ended = true;
-}
-
 fn refuse(arena: Allocator, status: u16, body: []const u8) Category {
-    const refused = sse.json(struct { @"error": chat.Fault = .{} }, arena, body, lenient) catch
+    const refused = sse.json(struct { @"error": chat.Fault = .{} }, arena, body, sse.lenient) catch
         return status_zig.category(status);
 
     return refused.@"error".category() orelse status_zig.category(status);
@@ -432,27 +408,5 @@ test "an event that is not what its type says is malformed" {
 }
 
 test "decoding arbitrary bytes does not crash, and a cut does not change the items" {
-    try testing.fuzz({}, fuzzDecode, .{ .corpus = &.{sse.seed(answer, answer.len / 3)} });
-}
-
-fn fuzzDecode(context: void, smith: *testing.Smith) !void {
-    _ = context;
-
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    var bytes: [2048]u8 = undefined;
-
-    const len = smith.slice(&bytes);
-    const cut = smith.valueRangeAtMost(u32, 0, len);
-
-    _ = format.refuse(arena.allocator(), 400, bytes[0..len]);
-
-    // What decodes whole decodes in two pieces, into the same items.
-    const whole = format.decode(arena.allocator(), "", bytes[0..len]) catch return;
-    const head = try format.decode(arena.allocator(), "", bytes[0..cut]);
-    const tail = try format.decode(arena.allocator(), head.pending, bytes[cut..len]);
-    const items = try std.mem.concat(arena.allocator(), Item, &.{ head.items, tail.items });
-
-    try testing.expectEqualDeep(whole.items, items);
+    try testing.fuzz(format, effects.format.check.fuzz, .{ .corpus = &.{effects.format.check.seed(answer, answer.len / 3)} });
 }

@@ -91,3 +91,46 @@ pub const Format = struct {
         body: []const u8,
     ) effects.Category,
 };
+
+/// What the tests of the formats share. Outside a test it is nothing,
+/// because `std.testing` compiles in a test alone.
+pub const check = if (@import("builtin").is_test) struct {
+    /// An input for `fuzz`, as that takes it apart again: the length of
+    /// the text, the text, and where it is cut.
+    pub fn seed(comptime text: []const u8, comptime cut: u64) []const u8 {
+        const whole = comptime whole: {
+            var len: [4]u8 = undefined;
+            var at: [8]u8 = undefined;
+
+            std.mem.writeInt(u32, &len, text.len, .little);
+            std.mem.writeInt(u64, &at, cut, .little);
+
+            break :whole len ++ text[0..text.len].* ++ at;
+        };
+
+        return &whole;
+    }
+
+    /// The check that every format passes, which a test hands to
+    /// `std.testing.fuzz` with the format: reading arbitrary bytes does
+    /// not crash, and what decodes whole decodes in two pieces into the
+    /// same items.
+    pub fn fuzz(format: Format, smith: *std.testing.Smith) anyerror!void {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+
+        var bytes: [2048]u8 = undefined;
+
+        const len = smith.slice(&bytes);
+        const cut = smith.valueRangeAtMost(u32, 0, len);
+
+        _ = format.refuse(arena.allocator(), 400, bytes[0..len]);
+
+        const whole = format.decode(arena.allocator(), "", bytes[0..len]) catch return;
+        const head = try format.decode(arena.allocator(), "", bytes[0..cut]);
+        const tail = try format.decode(arena.allocator(), head.pending, bytes[cut..len]);
+        const items = try std.mem.concat(arena.allocator(), effects.Item, &.{ head.items, tail.items });
+
+        try std.testing.expectEqualDeep(whole.items, items);
+    }
+} else struct {};

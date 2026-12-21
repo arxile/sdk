@@ -9,6 +9,7 @@ const effects = @import("effects");
 
 const Allocator = std.mem.Allocator;
 const DecodeError = effects.format.DecodeError;
+const Item = effects.Item;
 
 pub const Event = struct {
     /// The `event` field; empty when the event has none.
@@ -118,6 +119,56 @@ pub fn Carried(comptime State: type) type {
     };
 }
 
+/// The decoder of a format whose answer is an event stream. `State` is what
+/// the format remembers of an answer from event to event; it begins as
+/// `.{}` and has a method
+/// `take(*State, Allocator, *std.ArrayList(Item), Event) DecodeError!?Item`,
+/// which adds what an event tells to the items and returns the item that
+/// ends the answer, when the event ends it. What follows that end tells
+/// nothing, and the format is not asked about it.
+pub fn Reader(comptime State: type) type {
+    return struct {
+        const Kept = struct { ended: bool = false, state: State = .{} };
+
+        pub fn decode(arena: Allocator, pending: []const u8, chunk: []const u8) DecodeError!effects.format.Decoded {
+            var carried: Carried(Kept) = try .open(arena, pending, chunk);
+            var items: std.ArrayList(Item) = .empty;
+
+            const kept = &carried.state;
+
+            for (carried.events) |event| {
+                if (kept.ended) break;
+
+                const last = try kept.state.take(arena, &items, event) orelse continue;
+
+                try items.append(arena, last);
+
+                kept.ended = true;
+            }
+
+            return .{ .items = items.items, .pending = try carried.close(arena) };
+        }
+    };
+}
+
+/// How the formats read what a provider wrote: a field they do not know
+/// is one the provider added since.
+pub const lenient: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+
+/// The kind of an event whose data names it in a `type`, or null for a
+/// kind that `Kind` lacks, since a provider adds kinds without a new
+/// version. An event of such a kind may carry anything, data that is no
+/// JSON among it, and is told from a broken event of a known kind by the
+/// name the stream gives it.
+pub fn kind(comptime Kind: type, arena: Allocator, event: Event) DecodeError!?Kind {
+    const head = json(struct { type: []const u8 }, arena, event.data, lenient) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Malformed => return if (std.meta.stringToEnum(Kind, event.name) == null) null else error.Malformed,
+    };
+
+    return std.meta.stringToEnum(Kind, head.type);
+}
+
 /// Reads JSON that a provider or a format wrote into `T`. The result lives
 /// in `arena` and in `text`.
 pub fn json(comptime T: type, arena: Allocator, text: []const u8, options: std.json.ParseOptions) DecodeError!T {
@@ -189,22 +240,6 @@ const Data = struct {
         return if (data.joined.items.len == 0) first else data.joined.items;
     }
 };
-
-/// An input for the fuzz test of a reader of a stream, as the test takes
-/// it apart again: the length of the text, the text, and where it is cut.
-pub fn seed(comptime text: []const u8, comptime cut: u64) []const u8 {
-    const whole = comptime whole: {
-        var len: [4]u8 = undefined;
-        var at: [8]u8 = undefined;
-
-        std.mem.writeInt(u32, &len, text.len, .little);
-        std.mem.writeInt(u64, &at, cut, .little);
-
-        break :whole len ++ text[0..text.len].* ++ at;
-    };
-
-    return &whole;
-}
 
 const testing = std.testing;
 
@@ -303,7 +338,7 @@ test "the mark that may begin a stream is passed over once it is whole" {
 }
 
 test "reading arbitrary bytes does not crash, and a cut does not change the events" {
-    try testing.fuzz({}, fuzzParse, .{ .corpus = &.{seed(stream, stream.len / 3)} });
+    try testing.fuzz({}, fuzzParse, .{ .corpus = &.{effects.format.check.seed(stream, stream.len / 3)} });
 }
 
 fn fuzzParse(context: void, smith: *testing.Smith) !void {
