@@ -933,6 +933,44 @@ test "a stream that ends ends its generation as the format of the provider says"
     try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
 }
 
+/// What a client sends to a runtime layer whose clock and entropy are
+/// those of the two tests below: a tree, a turn of Ann, and a generation
+/// as Bo. The ids follow from the seed, so the commands can name them.
+const asked =
+    \\{"jsonrpc":"2.0","id":1,"method":"hello","params":{"versions":[0]}}
+    \\{"jsonrpc":"2.0","id":2,"method":"tree.create","params":{"participants":[{"kind":"human","name":"Ann"},{"kind":"character","name":"Bo"}],"chat":"main"}}
+    \\{"jsonrpc":"2.0","id":3,"method":"node.append","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6802-7223-b604-aa90bab2c77d","author":"018bcfe5-6802-7607-9693-6dfb8ee6c11b","parts":[{"visibility":{"all":{}},"content":{"text":"Hello."}}]}}
+    \\{"jsonrpc":"2.0","id":4,"method":"generation.start","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6803-7e44-9938-abf39baa97e9","as":"018bcfe5-6802-7d17-b151-fa1e527793bb","budget":{"window":8192,"reserve":1024}}}
+    \\
+;
+
+test "a call beyond the bound of the host fails its generation as unavailable" {
+    const io = testing.io;
+
+    // Nothing is called, so nobody need be at the address.
+    var runtime: Runtime = .init(testing.allocator, io, .{}, .{
+        .clock = .{ .stepping = 1_700_000_000_000 },
+        .entropy = .{ .seeded = .init(1) },
+        .storage = .init(testing.allocator, 1 << 20),
+        .transport = .{ .http = .init(testing.allocator, io, try .init("http://127.0.0.1:9", null), .{ .calls = 0 }) },
+    }, messages);
+    defer runtime.deinit();
+
+    var reader: std.Io.Reader = .fixed(asked);
+
+    var written: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer written.deinit();
+
+    try serve(&runtime, .operator, &reader, &written.writer);
+
+    const lines = written.writer.buffered();
+
+    try testing.expect(std.mem.find(u8, lines, "\"id\":4,\"result\":{\"generation\":") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"method\":\"generation.failed\"") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"category\":\"unavailable\"") != null);
+    try testing.expectEqual(@as(usize, 0), runtime.calls.count());
+}
+
 test "a generation is carried to a provider over HTTP and back" {
     const io = testing.io;
 
@@ -951,15 +989,7 @@ test "a generation is carried to a provider over HTTP and back" {
     }, messages);
     defer runtime.deinit();
 
-    // A tree, a turn of Ann, and a generation as Bo. The ids follow from
-    // the seed, so the commands can name them.
-    var reader: std.Io.Reader = .fixed(
-        \\{"jsonrpc":"2.0","id":1,"method":"hello","params":{"versions":[0]}}
-        \\{"jsonrpc":"2.0","id":2,"method":"tree.create","params":{"participants":[{"kind":"human","name":"Ann"},{"kind":"character","name":"Bo"}],"chat":"main"}}
-        \\{"jsonrpc":"2.0","id":3,"method":"node.append","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6802-7223-b604-aa90bab2c77d","author":"018bcfe5-6802-7607-9693-6dfb8ee6c11b","parts":[{"visibility":{"all":{}},"content":{"text":"Hello."}}]}}
-        \\{"jsonrpc":"2.0","id":4,"method":"generation.start","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6803-7e44-9938-abf39baa97e9","as":"018bcfe5-6802-7d17-b151-fa1e527793bb","budget":{"window":8192,"reserve":1024}}}
-        \\
-    );
+    var reader: std.Io.Reader = .fixed(asked);
 
     var written: std.Io.Writer.Allocating = .init(testing.allocator);
     defer written.deinit();

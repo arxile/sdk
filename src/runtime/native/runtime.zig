@@ -338,17 +338,24 @@ pub const Runtime = struct {
         // A step starts one generation at most. One whose call cannot
         // begin ends after the loop, because its end is a step of its own,
         // and a step takes back the memory `output` lies in.
-        var stillborn: ?GenerationId = null;
+        var stillborn: ?struct { GenerationId, transport_zig.Transport.StartError } = null;
 
         for (output.effects) |request| {
-            runtime.execute(request) catch {
+            runtime.execute(request) catch |err| {
                 std.debug.assert(stillborn == null);
 
-                stillborn = request.generate.generation;
+                stillborn = .{ request.generate.generation, err };
             };
         }
 
-        if (stillborn) |generation| try runtime.abandon(generation);
+        const generation, const fault = stillborn orelse return;
+
+        switch (fault) {
+            // The transport is as busy as the host allows, which a client
+            // answers by trying again, as it does a provider that is busy.
+            error.TooManyCalls => try runtime.fail(generation, .unavailable),
+            error.OutOfMemory, error.ConcurrencyUnavailable => try runtime.abandon(generation),
+        }
     }
 
     fn execute(runtime: *Runtime, request: effects.Request) transport_zig.Transport.StartError!void {

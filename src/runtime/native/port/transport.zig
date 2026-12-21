@@ -20,7 +20,7 @@ pub const Transport = union(enum) {
     /// Calls a provider, and reports through the inbox as an answer arrives.
     http: http.Http,
 
-    pub const StartError = std.mem.Allocator.Error || std.Io.ConcurrentError;
+    pub const StartError = http.Http.StartError;
 
     pub fn deinit(transport: *Transport) void {
         switch (transport.*) {

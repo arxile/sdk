@@ -102,7 +102,8 @@ pub const Limits = struct {
     /// The calls that may live at once. A call that the host ended lives
     /// on until its task returns, which a lookup of its host delays, so
     /// the bound holds such calls and their threads as well: two to a
-    /// call, beside what the lookup of a host takes.
+    /// call, beside what the lookup of a host takes. A call beyond the
+    /// bound does not begin.
     calls: u32 = 16,
 };
 
@@ -122,6 +123,11 @@ pub const Http = struct {
     keepers: Io.Group = .init,
     /// The calls whose memory lives, those that the host ended included.
     live: std.atomic.Value(u32) = .init(0),
+
+    pub const StartError = Allocator.Error || Io.ConcurrentError || error{
+        /// As many calls live as the host allows.
+        TooManyCalls,
+    };
 
     pub fn init(gpa: Allocator, io: Io, endpoint: Endpoint, limits: Limits) Http {
         return .{
@@ -153,15 +159,13 @@ pub const Http = struct {
 
     /// Begins a call, whose reports go to `inbox`. The transport stays
     /// where it is from the first call on, because the tasks point to it.
-    /// A call beyond the bound of the host is refused as one that no task
-    /// could be made for.
     pub fn start(
         http: *Http,
         inbox: *Inbox,
         generation: GenerationId,
         call: effects.format.Call,
-    ) (Allocator.Error || Io.ConcurrentError)!void {
-        if (http.live.load(.acquire) >= http.limits.calls) return error.ConcurrencyUnavailable;
+    ) StartError!void {
+        if (http.live.load(.acquire) >= http.limits.calls) return error.TooManyCalls;
 
         try http.tasks.ensureUnusedCapacity(http.gpa, 1);
 
@@ -758,7 +762,7 @@ test "a call that still looks its host up is ended at once, and freed when the l
 
     // The call lives while its lookup does, and the bound counts it.
     try testing.expectEqual(@as(u32, 1), bench.http.live.load(.acquire));
-    try testing.expectError(error.ConcurrencyUnavailable, bench.call());
+    try testing.expectError(error.TooManyCalls, bench.call());
 
     Stuck.released.set(io);
 
