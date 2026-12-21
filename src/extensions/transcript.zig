@@ -83,9 +83,30 @@ fn trimmed(text: []const u8) []const u8 {
 }
 
 /// Whether a text is of whitespace alone. A provider refuses a message
-/// that holds no other text.
+/// that holds no other text. It stops at the first character that is
+/// none, since every turn of a history is asked with every count.
 fn blank(text: []const u8) bool {
-    return trimmed(text).len == 0;
+    var rest = text;
+
+    while (rest.len != 0) {
+        const len = std.unicode.utf8ByteSequenceLength(rest[0]) catch return false;
+
+        if (len > rest.len) return false;
+
+        const codepoint: u21 = switch (len) {
+            1 => rest[0],
+            2 => std.unicode.utf8Decode2(rest[0..2].*) catch return false,
+            3 => std.unicode.utf8Decode3(rest[0..3].*) catch return false,
+            // No whitespace takes four bytes.
+            else => return false,
+        };
+
+        if (!white(codepoint)) return false;
+
+        rest = rest[len..];
+    }
+
+    return true;
 }
 
 /// The bytes of text that a call by `speaker` carries of a turn.
