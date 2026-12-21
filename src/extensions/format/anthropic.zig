@@ -301,7 +301,7 @@ test "a request becomes the body of a call that names how its key travels" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const call = try format.encode(arena.allocator(), .{ .model = "claude-opus-5-5" }, asked(&.{
+    const call = try format.encode(arena.allocator(), .{ .model = "a-model" }, asked(&.{
         said(ann, "Hello."),
         thoughtful,
         said(ann, "You are early."),
@@ -315,7 +315,7 @@ test "a request becomes the body of a call that names how its key travels" {
     try testing.expectEqualStrings("2026-10-21", call.headers[0].value);
 
     try testing.expectEqualStrings(
-        "{\"model\":\"claude-opus-5-5\",\"max_tokens\":512,\"stream\":true,\"messages\":[" ++
+        "{\"model\":\"a-model\",\"max_tokens\":512,\"stream\":true,\"messages\":[" ++
             "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello.\"}]}," ++
             "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Good \\\"morning\\\".\"}]}," ++
             "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"You are early.\"}]}]}",
@@ -348,7 +348,7 @@ test "a turn costs its text at three bytes to a token and what a message takes, 
 /// with its signature, then the reply in two deltas.
 const answer =
     \\event: message_start
-    \\data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-opus-5-5","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":25,"cache_creation_input_tokens":0,"cache_read_input_tokens":100,"output_tokens":1}}}
+    \\data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"a-model","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":25,"cache_creation_input_tokens":0,"cache_read_input_tokens":100,"output_tokens":1}}}
     \\
     \\event: content_block_start
     \\data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
