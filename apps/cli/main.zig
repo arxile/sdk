@@ -148,8 +148,13 @@ fn transport(init: std.process.Init, arguments: Arguments) !native.transport.Tra
         } else null;
 
         const endpoint = native.transport.http.Endpoint.init(address, key) catch |err| switch (err) {
-            error.InvalidAddress => std.process.fatal("{s} is no address of an endpoint", .{address}),
+            // The address is not repeated: what is wrong with it may be a
+            // password written into it.
+            error.InvalidAddress => std.process.fatal("--endpoint takes an address such as https://host/path", .{}),
             error.PlainAddress => std.process.fatal("{s} is plain HTTP to another machine; use https", .{address}),
+            error.InvalidKey => std.process.fatal("the variable {s} holds what is no key, such as the end of a line", .{
+                arguments.key_env.?,
+            }),
         };
 
         return .{ .http = .init(init.gpa, init.io, endpoint, .{}) };

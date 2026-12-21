@@ -899,7 +899,7 @@ test "a generation is carried to a provider over HTTP and back" {
 
     var peer: Peer = undefined;
 
-    try peer.start(io, .{ .say = comptime spoken("end_turn") });
+    try peer.start(io, &.{.{ .say = comptime spoken("end_turn") }});
     defer peer.deinit();
 
     var runtime: Runtime = .init(testing.allocator, io, .{}, .{

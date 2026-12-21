@@ -5,8 +5,8 @@
 //! storage takes the changes first, the clients hear of them after, and
 //! the effects run last.
 //!
-//! It steps the kernel on one thread, the one of its host, and never waits
-//! there. What the tasks beside that thread bring, the messages of a
+//! It steps the kernel on one thread, the one of its host, and waits there
+//! only for a task that it ends. What the tasks beside that thread bring, the messages of a
 //! client and the answers of a provider, reaches it through the inbox, and
 //! the host hands each arrival over as it takes it.
 

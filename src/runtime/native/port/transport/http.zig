@@ -42,10 +42,19 @@ pub const Endpoint = struct {
         /// The address is plain HTTP to another machine, which would show
         /// the key and the conversation to everyone between the two.
         PlainAddress,
+        /// The key holds a byte that no header carries, such as the end
+        /// of a line that a variable of the environment was set with.
+        InvalidKey,
     };
 
     /// `address` and `key` outlive the endpoint.
     pub fn init(address: []const u8, key: ?[]const u8) Error!Endpoint {
+        // A key travels as the value of a header, where the end of a line
+        // would begin a header of its own.
+        for (key orelse "") |byte| {
+            if (!std.ascii.isPrint(byte) or byte == ' ') return error.InvalidKey;
+        }
+
         const trimmed = std.mem.trimEnd(u8, address, "/");
         const uri = std.Uri.parse(trimmed) catch return error.InvalidAddress;
 
@@ -69,13 +78,14 @@ pub const Endpoint = struct {
         return .{ .address = trimmed, .key = key };
     }
 
-    /// Whether a host is this machine.
+    /// Whether a host is this machine. The name of a host holds no address
+    /// of the sixth version, which an address writes in brackets.
     fn local(host: []const u8) bool {
         const address = Io.net.IpAddress.parse(host, 0) catch return std.ascii.eqlIgnoreCase(host, "localhost");
 
         return switch (address) {
             .ip4 => |ip4| ip4.bytes[0] == 127,
-            .ip6 => |ip6| std.mem.eql(u8, &ip6.bytes, &Io.net.Ip6Address.loopback(0).bytes),
+            .ip6 => false,
         };
     }
 };
@@ -108,7 +118,10 @@ pub const Http = struct {
             .io = io,
             .endpoint = endpoint,
             .limits = limits,
-            .client = .{ .allocator = gpa, .io = io },
+            // The client keeps no connection for a later call. It would
+            // keep one whose request failed while it was sent, and give
+            // that dead connection to every call after it.
+            .client = .{ .allocator = gpa, .io = io, .connection_pool = .{ .free_size = 0 } },
         };
     }
 
@@ -164,7 +177,9 @@ const Task = struct {
     arena: std.heap.ArenaAllocator,
     url: []const u8,
     headers: []const std.http.Header,
-    /// The value of the header that carries the key; wiped with the task.
+    /// The value of the header that carries the key. The task wipes this
+    /// copy when it ends; the key of the endpoint and the buffers of the
+    /// connection hold others.
     secret: []u8,
     body: []u8,
     stop: inbox_zig.Stop = .init(false),
@@ -195,6 +210,7 @@ const Task = struct {
 
             break :secret value;
         } else &.{};
+        errdefer std.crypto.secureZero(u8, secret);
 
         const url = try std.mem.concat(allocator, u8, &.{ http.endpoint.address, call.path });
         const body = try allocator.dupe(u8, call.body);
@@ -226,7 +242,9 @@ const Task = struct {
 
     /// Ends both tasks and frees the call. The word to stop goes first,
     /// since a task that was canceled inside a read hears of a failure
-    /// and would wait to report it.
+    /// and would wait to report it. The thread waits here for the tasks
+    /// to end, which a read and a write do at once; a call that still
+    /// looks its host up ends when the resolver of the system answers.
     fn end(task: *Task) void {
         const io = task.http.io;
 
@@ -268,8 +286,8 @@ const Task = struct {
             // the standard client keeps the key across hosts of one
             // parent domain, and a provider has no reason to redirect.
             .redirect_behavior = .unhandled,
-            // A connection of its own: one that a pool kept may have been
-            // closed by the provider, and the call would fail for it.
+            // The connection closes with the call, so that ending a call
+            // in the middle of its answer reads nothing more of it.
             .keep_alive = false,
             .headers = .{
                 .user_agent = .{ .override = client_name },
@@ -347,7 +365,6 @@ fn category(fault: anyerror) Category {
         // The core could not make the call.
         error.OutOfMemory,
         error.CertificateBundleLoadFailure,
-        error.TlsInitializationFailed,
         error.UnsupportedUriScheme,
         error.UriMissingHost,
         error.InvalidHostName,
@@ -360,7 +377,8 @@ fn category(fault: anyerror) Category {
         => .invalid_response,
         // Everything else is a provider that could not be reached or
         // went away: a name that does not resolve, a refused connection,
-        // a certificate that does not hold, a read that failed.
+        // a read that failed, and a handshake that failed, which is all
+        // the standard client tells of a certificate that does not hold.
         else => .unavailable,
     };
 }
@@ -401,6 +419,12 @@ test "an address is checked before any call goes to it" {
 
     for (plain) |address| try testing.expectError(error.PlainAddress, Endpoint.init(address, null));
 
+    const keys = [_][]const u8{ "sk-1\r\n", "sk-1\n", "sk 1", "sk-\x00", "sk-\xff", "sk-1\r\nx-other: 1" };
+
+    for (keys) |key| try testing.expectError(error.InvalidKey, Endpoint.init("https://api.example.com", key));
+
+    _ = try Endpoint.init("https://api.example.com", "sk-A_b.9+/=~");
+
     try testing.expectEqualStrings("https://api.example.com/v1", (try Endpoint.init("https://api.example.com/v1//", null)).address);
 }
 
@@ -428,10 +452,10 @@ const Bench = struct {
     const patient: Limits = .{ .silence = .fromSeconds(5) };
 
     /// The tasks point to the bench, so it is set up where it stays.
-    fn start(bench: *Bench, behavior: Peer.Behavior, key: ?[]const u8, limits: Limits) !void {
+    fn start(bench: *Bench, behaviors: []const Peer.Behavior, key: ?[]const u8, limits: Limits) !void {
         const io = testing.io;
 
-        try bench.peer.start(io, behavior);
+        try bench.peer.start(io, behaviors);
         errdefer bench.peer.deinit();
 
         bench.inbox = .{ .gpa = testing.allocator, .io = io };
@@ -477,7 +501,7 @@ const Bench = struct {
 test "an answer arrives as it is sent, and the call carries its key and names its client" {
     var bench: Bench = undefined;
 
-    try bench.start(.stream, "secret", Bench.patient);
+    try bench.start(&.{.stream}, "secret", Bench.patient);
     defer bench.deinit();
 
     try bench.call();
@@ -502,7 +526,7 @@ test "an answer arrives as it is sent, and the call carries its key and names it
 test "an endpoint without a key is sent none" {
     var bench: Bench = undefined;
 
-    try bench.start(.stream, null, Bench.patient);
+    try bench.start(&.{.stream}, null, Bench.patient);
     defer bench.deinit();
 
     try bench.call();
@@ -517,7 +541,7 @@ test "an endpoint without a key is sent none" {
 test "an answer that is no success is handed over with its status and its body" {
     var bench: Bench = undefined;
 
-    try bench.start(.refuse, "secret", Bench.patient);
+    try bench.start(&.{.refuse}, "secret", Bench.patient);
     defer bench.deinit();
 
     try bench.call();
@@ -532,7 +556,7 @@ test "an answer that is no success is handed over with its status and its body" 
 test "a redirect is handed over and not followed" {
     var bench: Bench = undefined;
 
-    try bench.start(.redirect, "secret", Bench.patient);
+    try bench.start(&.{.redirect}, "secret", Bench.patient);
     defer bench.deinit();
 
     try bench.call();
@@ -545,7 +569,7 @@ test "a redirect is handed over and not followed" {
 test "a call that waits in a read is canceled at once, and leaves nothing" {
     var bench: Bench = undefined;
 
-    try bench.start(.stall, "secret", Bench.patient);
+    try bench.start(&.{.stall}, "secret", Bench.patient);
     defer bench.deinit();
 
     try bench.call();
@@ -569,7 +593,7 @@ test "a provider that stays silent ends its call as unavailable" {
     for ([_]Peer.Behavior{ .silent, .stall }) |behavior| {
         var bench: Bench = undefined;
 
-        try bench.start(behavior, "secret", .{ .silence = .fromMilliseconds(150) });
+        try bench.start(&.{behavior}, "secret", .{ .silence = .fromMilliseconds(150) });
         defer bench.deinit();
 
         try bench.call();
@@ -583,7 +607,7 @@ test "a provider that stays silent ends its call as unavailable" {
 test "an answer that is cut, and a provider that is not there, fail the call" {
     var bench: Bench = undefined;
 
-    try bench.start(.cut, "secret", Bench.patient);
+    try bench.start(&.{.cut}, "secret", Bench.patient);
     defer bench.deinit();
 
     try bench.call();
@@ -610,11 +634,46 @@ test "an answer that is cut, and a provider that is not there, fail the call" {
     bench.peer.listener = try loopback.listen(testing.io, .{});
 }
 
+test "a call that failed leaves the next one a connection of its own" {
+    var bench: Bench = undefined;
+
+    try bench.start(&.{ .drop, .stream }, "secret", Bench.patient);
+    defer bench.deinit();
+
+    // A body too long for the buffers between the two, so that the peer
+    // goes away while the call still sends it.
+    const long = try testing.allocator.alloc(u8, 16 << 20);
+    defer testing.allocator.free(long);
+
+    @memset(long, 'x');
+
+    var asked = Bench.asked;
+
+    asked.body = long;
+
+    try bench.http.start(&bench.inbox, Bench.generation, asked);
+
+    const dropped, _ = try bench.outcome();
+
+    try testing.expectEqual(Category.unavailable, dropped.failed);
+
+    bench.http.cancel(Bench.generation);
+
+    // A connection that the failed call left behind would fail this one.
+    try bench.call();
+
+    const what, const text = try bench.outcome();
+
+    try testing.expectEqual(.ended, std.meta.activeTag(what));
+    try testing.expectEqualStrings("data: one\n\ndata: two\n\n", text);
+}
+
 test "a fault of a call is told by its kind" {
     try testing.expectEqual(Category.internal, category(error.OutOfMemory));
     try testing.expectEqual(Category.internal, category(error.CertificateBundleLoadFailure));
     try testing.expectEqual(Category.invalid_response, category(error.HttpHeadersInvalid));
     try testing.expectEqual(Category.unavailable, category(error.HttpChunkTruncated));
+    try testing.expectEqual(Category.unavailable, category(error.TlsInitializationFailed));
     try testing.expectEqual(Category.unavailable, category(error.ConnectionRefused));
     try testing.expectEqual(Category.unavailable, category(error.ReadFailed));
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A provider on a port of this machine, for the tests of the transport
-//! and of what drives it. It answers one call as a test tells it to.
+//! and of what drives it. It answers each call as a test tells it to.
 
 const std = @import("std");
 
@@ -14,14 +14,17 @@ const clock: Io.Clock = .awake;
 pub const Peer = struct {
     io: Io,
     listener: Io.net.Server,
-    behavior: Behavior,
-    /// Holds the address and what the peer saw of the call.
+    /// What the peer does with each connection it accepts, in their order.
+    behaviors: []const Behavior,
+    /// Holds the address and what the peer saw of its last call.
     arena: std.heap.ArenaAllocator,
     address: []const u8,
     seen: Seen = .{},
     serving: Io.Future(void) = undefined,
 
     pub const Behavior = union(enum) {
+        /// The connection closes before the peer read anything.
+        drop,
         /// Two chunks with a pause between them, and a proper end.
         stream,
         /// This answer in one chunk, and a proper end.
@@ -50,13 +53,14 @@ pub const Peer = struct {
     const Named = enum { @"x-api-key", @"user-agent", @"content-type", @"accept-encoding" };
 
     /// The task of the peer points to it, so it is set up where it stays.
-    pub fn start(peer: *Peer, io: Io, behavior: Behavior) !void {
+    /// `behaviors` outlives the peer.
+    pub fn start(peer: *Peer, io: Io, behaviors: []const Behavior) !void {
         const loopback: Io.net.IpAddress = try .parseIp4("127.0.0.1", 0);
 
         peer.* = .{
             .io = io,
             .listener = try loopback.listen(io, .{ .reuse_address = true }),
-            .behavior = behavior,
+            .behaviors = behaviors,
             .arena = .init(testing.allocator),
             .address = "",
         };
@@ -82,15 +86,23 @@ pub const Peer = struct {
     }
 
     fn run(peer: *Peer) void {
-        // The test ended the peer, or the call went away.
-        peer.answer() catch {};
+        for (peer.behaviors) |behavior| {
+            peer.answer(behavior) catch |err| switch (err) {
+                // The test ended the peer.
+                error.Canceled => return,
+                // The call went away, and the next one is answered.
+                else => {},
+            };
+        }
     }
 
-    fn answer(peer: *Peer) !void {
+    fn answer(peer: *Peer, behavior: Behavior) !void {
         const io = peer.io;
         const arena = peer.arena.allocator();
         const stream = try peer.listener.accept(io);
         defer stream.close(io);
+
+        if (behavior == .drop) return;
 
         var in: [8192]u8 = undefined;
         var out: [1024]u8 = undefined;
@@ -121,7 +133,8 @@ pub const Peer = struct {
         const streaming = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
         const end = "0\r\n\r\n";
 
-        switch (peer.behavior) {
+        switch (behavior) {
+            .drop => unreachable,
             .stream => {
                 try w.writeAll(streaming);
                 try chunk(w, "data: one\n\n");
