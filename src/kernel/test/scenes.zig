@@ -636,11 +636,27 @@ test "a generation that produced no text adds no node" {
     const finished = (try first(done, operator, .@"generation.finished")).@"generation.finished";
 
     try testing.expectEqual(null, finished.node);
+    try testing.expect(!finished.cut);
     try testing.expectEqual(@as(usize, 0), done.records.len);
     try testing.expect((try bench.head(scene)).eql(scene.root));
 
     // The chat is free again.
     _ = try bench.reply(ann_side, scene.say(scene.root, scene.ann, "Hello?"));
+}
+
+test "a reply that the provider cut before any text finishes with no node and says so" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+    const generation = try scene.generate(&bench, scene.bo);
+    const done = try bench.report(generation, .truncated);
+    const finished = (try first(done, operator, .@"generation.finished")).@"generation.finished";
+
+    try testing.expectEqual(null, finished.node);
+    try testing.expect(finished.cut);
+    try testing.expectEqual(@as(usize, 0), received(done, operator, .@"generation.failed"));
+    try testing.expect((try bench.head(scene)).eql(scene.root));
 }
 
 test "a reply that the provider cut finishes with its node marked incomplete" {
@@ -661,6 +677,7 @@ test "a reply that the provider cut finishes with its node marked incomplete" {
     const node = (try first(done, operator, .@"node.added")).@"node.added".node;
 
     try testing.expect(finished.node.?.eql(node.id));
+    try testing.expect(finished.cut);
     try testing.expect(node.incomplete);
     try testing.expectEqual(@as(usize, 0), received(done, operator, .@"generation.failed"));
     try testing.expect((try bench.head(scene)).eql(node.id));

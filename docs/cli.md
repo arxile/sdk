@@ -52,7 +52,7 @@ The address of an endpoint ends where the path of its format begins: `https://ap
 | Replies | Adds an open part |
 | Says what the request took | Records it in the `provenance` of the node |
 | Ends its reply | Finishes |
-| Cuts the reply at its limit | Finishes, and the node is marked `incomplete` |
+| Cuts the reply at its limit | Finishes with `cut` set in `generation.finished`, and the node is marked `incomplete`; a reply cut before any text arrived leaves no node |
 | Declines to reply | Fails as `refused` |
 | Fills its context window | Fails as `context_overflow` |
 | Rejects the key or the account | Fails as `auth` |

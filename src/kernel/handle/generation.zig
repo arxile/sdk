@@ -212,7 +212,8 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
 /// Ends a generation. It adds a node when text arrived, and marks the node
 /// incomplete unless the reply came to its own end. A reply that the
 /// provider cut finished all the same: nothing failed, and its author may
-/// continue it.
+/// continue it. The event says that it was cut, since a reply cut before
+/// any text arrived leaves no node to say so.
 fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!void {
     const kernel = step.kernel;
     const tree = running.tree;
@@ -229,7 +230,11 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
     const node_id: ?NodeId = if (added) |composed| composed.node.id else null;
 
     try step.emit(tree, switch (outcome) {
-        .finished, .truncated => .{ .@"generation.finished" = .{ .generation = running.id, .node = node_id } },
+        .finished, .truncated => .{ .@"generation.finished" = .{
+            .generation = running.id,
+            .node = node_id,
+            .cut = outcome == .truncated,
+        } },
         .canceled => .{ .@"generation.canceled" = .{ .generation = running.id, .node = node_id } },
         .failed => |category| .{ .@"generation.failed" = .{
             .generation = running.id,

@@ -35,8 +35,8 @@ pub const Body = union(Name) {
     @"node.added": NodeAdded,
     @"generation.started": GenerationStarted,
     @"generation.delta": GenerationDelta,
-    @"generation.finished": GenerationStopped,
-    @"generation.canceled": GenerationStopped,
+    @"generation.finished": GenerationFinished,
+    @"generation.canceled": GenerationCanceled,
     @"generation.failed": GenerationFailed,
 
     pub const TreeCreated = struct {
@@ -73,7 +73,17 @@ pub const Body = union(Name) {
         text: []const u8,
     };
 
-    pub const GenerationStopped = struct {
+    pub const GenerationFinished = struct {
+        generation: id.GenerationId,
+        /// The node that holds the text received; null when none arrived.
+        node: ?id.NodeId,
+        /// The provider cut the reply at its limit. The node is then
+        /// marked incomplete, and where no text arrived this alone tells
+        /// of the cut.
+        cut: bool,
+    };
+
+    pub const GenerationCanceled = struct {
         generation: id.GenerationId,
         /// The node that holds the text received; null when none arrived.
         node: ?id.NodeId,
