@@ -55,7 +55,8 @@ pub const Origin = union(enum) {
 pub const Budget = struct {
     /// The context window of the model.
     window: u32,
-    /// The part of the window left for the reply; below the window.
+    /// The part of the window left for the reply, which is also the most
+    /// the reply may take; above zero and below the window.
     reserve: u32,
     /// The share of the window less the reserve that a cut leaves, in
     /// thousandths: above zero and at most a thousand.

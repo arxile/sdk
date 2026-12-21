@@ -19,8 +19,11 @@ pub const version: u32 = 1;
 /// a fraction.
 const whole = 1000;
 
+/// A budget reserves room for a reply, leaves room for a history, and
+/// keeps a share of it. A reserve of nothing would ask a provider for a
+/// reply of no token, which none gives.
 pub fn valid(budget: Budget) bool {
-    return budget.reserve < budget.window and budget.keep != 0 and budget.keep <= whole;
+    return budget.reserve != 0 and budget.reserve < budget.window and budget.keep != 0 and budget.keep <= whole;
 }
 
 /// The request before this one by the same speaker, whose window began
@@ -129,8 +132,9 @@ test "a budget leaves room for a history and keeps a share of it" {
     try testing.expect(!valid(.{ .window = 0, .reserve = 0 }));
     try testing.expect(!valid(.{ .window = 8, .reserve = 8 }));
     try testing.expect(!valid(.{ .window = 8, .reserve = 9 }));
-    try testing.expect(!valid(.{ .window = 8, .reserve = 0, .keep = 0 }));
-    try testing.expect(!valid(.{ .window = 8, .reserve = 0, .keep = 1001 }));
+    try testing.expect(!valid(.{ .window = 8, .reserve = 0 }));
+    try testing.expect(!valid(.{ .window = 8, .reserve = 1, .keep = 0 }));
+    try testing.expect(!valid(.{ .window = 8, .reserve = 1, .keep = 1001 }));
 }
 
 test "a total at the limit enters whole" {
