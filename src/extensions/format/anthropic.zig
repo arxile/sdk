@@ -15,13 +15,12 @@ const transcript = @import("../transcript.zig");
 const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
-const Cost = effects.format.Cost;
 const DecodeError = effects.format.DecodeError;
 const Decoded = effects.format.Decoded;
 const Item = effects.Item;
 
 pub const format: effects.format.Format = .{
-    .measure = measure,
+    .measure = transcript.measure,
     .encode = encode,
     .decode = decode,
     .refuse = refuse,
@@ -31,20 +30,6 @@ const headers = [_]effects.format.Header{
     .{ .name = "anthropic-version", .value = "2026-10-21" },
     .{ .name = "content-type", .value = "application/json" },
 };
-
-/// The bytes of text a token stands for. The tokenizer of the provider is
-/// not public, so the count is an estimate. It is set below what plain
-/// English takes, since a count under what the provider takes cuts a
-/// history too late; a script of three bytes to a character can still
-/// take more.
-const token_len = 3;
-
-/// The tokens a message takes beside its text.
-const message_cost = 4;
-
-fn measure(speaker: effects.ParticipantId, turn: effects.Request.Turn) Cost {
-    return transcript.cost(speaker, turn, token_len, message_cost);
-}
 
 const Body = struct {
     model: []const u8,
@@ -335,13 +320,6 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
         transcript.closing ++ "\"}]}]}"));
 
     try testing.expect(std.mem.endsWith(u8, open.body, "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Good mor\"}]}]}"));
-}
-
-test "a turn costs its text at three bytes to a token and what a message takes, and no thought of its speaker" {
-    try testing.expectEqual(Cost{ .tokens = 2 + message_cost, .exact = false }, format.measure(bo, said(ann, "Hello.")));
-    try testing.expectEqual(Cost{ .tokens = 3 + message_cost, .exact = false }, format.measure(bo, said(ann, "Hello!!")));
-    try testing.expectEqual(Cost{ .tokens = 5 + message_cost, .exact = false }, format.measure(bo, thoughtful));
-    try testing.expectEqual(Cost{ .tokens = 0, .exact = false }, format.measure(bo, said(ann, "")));
 }
 
 /// An answer as the documentation of the provider writes one: a thought

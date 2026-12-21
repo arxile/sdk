@@ -59,7 +59,7 @@ fn carried(speaker: effects.ParticipantId, turn: Turn, part: effects.Part) ?[]co
 }
 
 /// The bytes of text that a call by `speaker` carries of a turn.
-pub fn textLen(speaker: effects.ParticipantId, turn: Turn) usize {
+fn textLen(speaker: effects.ParticipantId, turn: Turn) usize {
     var len: usize = 0;
 
     for (turn.parts) |part| {
@@ -69,19 +69,28 @@ pub fn textLen(speaker: effects.ParticipantId, turn: Turn) usize {
     return len;
 }
 
-/// What a turn takes of a context window as a call by `speaker` carries
-/// it: its text at `token_len` bytes to a token, and what a message takes
-/// beside its text. Both numbers are the format's, and the count is an
-/// estimate. A turn of which the call carries nothing forms no message.
-pub fn cost(speaker: effects.ParticipantId, turn: Turn, token_len: usize, message_cost: u32) effects.format.Cost {
+/// The bytes of text a token stands for. The providers count with
+/// tokenizers of their own, so the count is an estimate. It is set below
+/// what plain English takes, since a count under what a provider takes
+/// cuts a history too late; a script of three bytes to a character can
+/// still take more.
+const token_len = 3;
+
+/// The tokens a message takes beside its text.
+const message_cost = 4;
+
+/// The measure of every chat format: what a turn takes of a context window
+/// as a call by `speaker` carries it. A turn of which the call carries
+/// nothing forms no message.
+pub fn measure(speaker: effects.ParticipantId, turn: Turn) effects.format.Cost {
     const len = textLen(speaker, turn);
 
-    return .{ .tokens = if (len == 0) 0 else estimate(len, token_len) +| message_cost, .exact = false };
+    return .{ .tokens = if (len == 0) 0 else estimate(len) +| message_cost, .exact = false };
 }
 
-/// The tokens of `len` bytes of text at `token_len` bytes to a token, and
-/// more than any window holds for a text too long to count.
-pub fn estimate(len: usize, token_len: usize) u32 {
+/// The tokens of `len` bytes of text, and more than any window holds for a
+/// text too long to count.
+fn estimate(len: usize) u32 {
     const tokens = len / token_len + @intFromBool(len % token_len != 0);
 
     return std.math.cast(u32, tokens) orelse std.math.maxInt(u32);
@@ -226,10 +235,11 @@ test "what the speaker hid for some is no thought, and a call carries it" {
 }
 
 test "a turn costs its text and what a message takes, and nothing when a call carries none of it" {
-    try testing.expectEqual(effects.format.Cost{ .tokens = 2 + 4, .exact = false }, cost(bo, said(ann, "Hello."), 3, 4));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 5 + 4, .exact = false }, cost(bo, thoughtful, 3, 4));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 9 + 4, .exact = false }, cost(ann, thoughtful, 3, 4));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, cost(bo, said(ann, ""), 3, 4));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 2 + message_cost, .exact = false }, measure(bo, said(ann, "Hello.")));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 3 + message_cost, .exact = false }, measure(bo, said(ann, "Hello!!")));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 5 + message_cost, .exact = false }, measure(bo, thoughtful));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 9 + message_cost, .exact = false }, measure(ann, thoughtful));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, measure(bo, said(ann, "")));
 }
 
 test "a turn of which a call carries nothing forms no message" {
@@ -349,9 +359,11 @@ test "a turn that continues a reply cut short goes on in its text" {
 }
 
 test "an estimate rounds up, and a text too long to count takes more than any window" {
-    try testing.expectEqual(@as(u32, 0), estimate(0, 3));
-    try testing.expectEqual(@as(u32, 1), estimate(1, 3));
-    try testing.expectEqual(@as(u32, 1), estimate(3, 3));
-    try testing.expectEqual(@as(u32, 2), estimate(4, 3));
-    try testing.expectEqual(@as(u32, std.math.maxInt(u32)), estimate(std.math.maxInt(usize), 1));
+    try testing.expectEqual(@as(u32, 0), estimate(0));
+    try testing.expectEqual(@as(u32, 1), estimate(1));
+    try testing.expectEqual(@as(u32, 1), estimate(token_len));
+    try testing.expectEqual(@as(u32, 2), estimate(token_len + 1));
+
+    // Only a length wider than the count can pass it.
+    if (@bitSizeOf(usize) > 32) try testing.expectEqual(@as(u32, std.math.maxInt(u32)), estimate(std.math.maxInt(usize)));
 }

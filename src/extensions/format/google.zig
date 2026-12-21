@@ -17,13 +17,12 @@ const transcript = @import("../transcript.zig");
 const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
-const Cost = effects.format.Cost;
 const DecodeError = effects.format.DecodeError;
 const Decoded = effects.format.Decoded;
 const Item = effects.Item;
 
 pub const format: effects.format.Format = .{
-    .measure = measure,
+    .measure = transcript.measure,
     .encode = encode,
     .decode = decode,
     .refuse = refuse,
@@ -32,16 +31,6 @@ pub const format: effects.format.Format = .{
 const headers = [_]effects.format.Header{
     .{ .name = "content-type", .value = "application/json" },
 };
-
-/// The bytes of text a token stands for, and the tokens a message takes
-/// beside its text. The count is an estimate: the provider counts with a
-/// tokenizer of its own.
-const token_len = 3;
-const message_cost = 4;
-
-fn measure(speaker: effects.ParticipantId, turn: effects.Request.Turn) Cost {
-    return transcript.cost(speaker, turn, token_len, message_cost);
-}
 
 const Body = struct {
     contents: []const Content,

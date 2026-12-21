@@ -16,13 +16,12 @@ const transcript = @import("../transcript.zig");
 const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
-const Cost = effects.format.Cost;
 const DecodeError = effects.format.DecodeError;
 const Decoded = effects.format.Decoded;
 const Item = effects.Item;
 
 pub const format: effects.format.Format = .{
-    .measure = measure,
+    .measure = transcript.measure,
     .encode = encode,
     .decode = decode,
     .refuse = refuse,
@@ -32,21 +31,9 @@ const headers = [_]effects.format.Header{
     .{ .name = "content-type", .value = "application/json" },
 };
 
-/// The bytes of text a token stands for. The servers that speak the format
-/// count with tokenizers of their own, so the count is an estimate, and it
-/// leans high: a count below what a server takes cuts a history too late.
-const token_len = 3;
-
-/// The tokens a message takes beside its text.
-const message_cost = 4;
-
 /// What stands between the texts of one message, which the format writes
 /// as one string.
 const between = "\n\n";
-
-fn measure(speaker: effects.ParticipantId, turn: effects.Request.Turn) Cost {
-    return transcript.cost(speaker, turn, token_len, message_cost);
-}
 
 const Body = struct {
     model: []const u8,
