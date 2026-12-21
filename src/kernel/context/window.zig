@@ -195,6 +195,13 @@ test "a reported input stands for the costs before its node" {
     try testing.expectEqual(@as(usize, 2), huge.start);
 }
 
+test "a reported input is exact and takes no margin" {
+    const costs = [_]Cost{ .{ .tokens = 50, .exact = true }, .{ .tokens = 30, .exact = true } };
+    const window = assemble(&costs, .{ .at = 1, .reported = 65 }, hundred, tenth);
+
+    try testing.expectEqual(Window{ .start = 0, .total = 95, .estimated = false, .limit = 100, .overflows = false }, window);
+}
+
 test "a cut moves the start forward even when the costs would fit" {
     // The provider took far more than the estimates say, so the sum of
     // all the costs is within the kept share and the total is not.

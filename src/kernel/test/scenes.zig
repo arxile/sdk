@@ -896,6 +896,36 @@ test "the input a provider reported stands for the estimates in the next total" 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 50, .reported = null }, three.provenance.input.?);
 }
 
+test "a reported input is counted from its node past what the speaker does not see" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+
+    // A note that Ann alone sees lies before Bo's answer and after it, so
+    // the place of the answer on the path is not its place in what Bo sees.
+    const aside: []const model.Part = &.{.{ .visibility = .{ .only = &.{scene.ann} }, .content = .{ .text = "An aside." } }};
+
+    const hello = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, comptime filled('a', 20)))).@"node.append".node;
+
+    _ = try bench.reply(operator, .{ .@"node.append" = .{ .chat = scene.chat, .expect = hello, .author = scene.ann, .parts = aside } });
+
+    const answered = try scene.answerReporting(&bench, scene.bo, tight, "0123456789", &.{30});
+
+    try testing.expectEqual(@as(usize, 1), answered.turns);
+
+    _ = try bench.reply(operator, .{ .@"node.append" = .{ .chat = scene.chat, .expect = answered.node, .author = scene.ann, .parts = aside } });
+    _ = try bench.reply(ann_side, scene.say(try bench.head(scene), scene.ann, comptime filled('b', 20)));
+
+    // Thirty reported for Ann's first line, ten for the answer, and twenty
+    // for her second line.
+    const next = try scene.answer(&bench, scene.bo, tight, "0123456789");
+
+    try testing.expectEqual(@as(usize, 3), next.turns);
+    try testing.expectEqual(@as(u64, 60), next.provenance.input.?.estimate);
+    try testing.expect(next.provenance.first.?.eql(hello));
+}
+
 test "a reported input stays with the node its generation leaves" {
     var bench: Bench = .init();
     defer bench.deinit();
