@@ -75,7 +75,9 @@ pub const Provenance = struct {
 
     /// The tokens of the request.
     pub const Input = struct {
-        /// What the core counted before the call.
+        /// What the core counted before the call. The count starts from
+        /// what the provider reported for the last request of the speaker,
+        /// when it reported, and estimates only what was added since.
         estimate: u64,
         /// What the provider said it took. Null when it said nothing.
         reported: ?u64,
