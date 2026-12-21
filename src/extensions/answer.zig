@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! What the chat formats share of an answer: the parts that its text opens.
+//! What the chat formats share of an answer: the parts that its text opens,
+//! and the count of tokens it tells.
 
 const std = @import("std");
 const effects = @import("effects");
@@ -27,7 +28,43 @@ pub const Parts = struct {
     }
 };
 
+/// The tokens that the member `name` of `usage` tells, or null when it
+/// tells none. A count is a whole number that is not negative. Anything
+/// else is no count and no fault: the core estimates what no provider
+/// tells, and an answer is not lost to its accounting.
+pub fn count(usage: std.json.Value, name: []const u8) ?u64 {
+    const members = switch (usage) {
+        .object => |members| members,
+        else => return null,
+    };
+
+    return switch (members.get(name) orelse return null) {
+        .integer => |tokens| std.math.cast(u64, tokens),
+        else => null,
+    };
+}
+
 const testing = std.testing;
+
+test "a count is a whole number that is not negative, and anything else is none" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const usage = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(),
+        \\{"whole":125,"none":0,"below":-1,"broken":12.5,"wide":1e30,"text":"125","absent":null,"nested":{"whole":1}}
+    , .{});
+
+    try testing.expectEqual(@as(?u64, 125), count(usage, "whole"));
+    try testing.expectEqual(@as(?u64, 0), count(usage, "none"));
+
+    for ([_][]const u8{ "below", "broken", "wide", "text", "absent", "nested", "missing" }) |name| {
+        try testing.expectEqual(null, count(usage, name));
+    }
+
+    for ([_]std.json.Value{ .null, .{ .integer = 125 }, .{ .string = "whole" }, .{ .bool = true } }) |other| {
+        try testing.expectEqual(null, count(other, "whole"));
+    }
+}
 
 test "text of one kind is one part, and text of the other kind opens the next" {
     var parts: Parts = .{};

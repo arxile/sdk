@@ -114,9 +114,9 @@ const State = struct {
         // it says otherwise.
         if (chunk.@"error") |fault| return .{ .failed = fault.category() orelse .unavailable };
 
-        if (chunk.usage) |usage| {
-            // A server that does not count says zero, which is no report.
-            if (usage.prompt_tokens) |input| if (input != 0) try items.append(arena, .{ .input = input });
+        // A server that does not count says zero, which is no report.
+        if (answer_zig.count(chunk.usage, "prompt_tokens")) |input| {
+            if (input != 0) try items.append(arena, .{ .input = input });
         }
 
         // A request asks for one reply.
@@ -168,7 +168,9 @@ const done = "[DONE]";
 
 const Chunk = struct {
     choices: []const Choice = &.{},
-    usage: ?Usage = null,
+    /// What the request took, read as any value: a count that is not one
+    /// is no report.
+    usage: std.json.Value = .null,
     /// A fault in the middle of an answer, as some servers tell it.
     @"error": ?Fault = null,
 
@@ -184,10 +186,6 @@ const Chunk = struct {
         content: ?[]const u8 = null,
         reasoning_content: std.json.Value = .null,
         reasoning: std.json.Value = .null,
-    };
-
-    const Usage = struct {
-        prompt_tokens: ?u64 = null,
     };
 };
 
@@ -461,6 +459,10 @@ test "an answer says its input once it counts any, and nothing after its end" {
         \\
         \\data: {"choices":[],"usage":{}}
         \\
+        \\data: {"choices":[],"usage":{"prompt_tokens":-1}}
+        \\
+        \\data: {"choices":[],"usage":"none"}
+        \\
         \\data: {"object":"a chunk of tomorrow"}
         \\
         \\
@@ -530,7 +532,6 @@ test "a chunk that is not what the format reads is malformed" {
         "data: {\"choices\":7}\n\n",
         "data: {\"choices\":[{\"delta\":{\"content\":7}}]}\n\n",
         "data: {\"choices\":[{\"finish_reason\":7}]}\n\n",
-        "data: {\"usage\":{\"prompt_tokens\":-1}}\n\n",
     };
 
     for (malformed) |text| {

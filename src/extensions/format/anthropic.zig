@@ -108,7 +108,7 @@ const State = struct {
 
         switch (try sse.kind(Kind, arena, event) orelse return null) {
             .message_start => {
-                const told = try sse.json(struct { message: struct { usage: Usage = .{} } }, arena, data, sse.lenient);
+                const told = try sse.json(struct { message: struct { usage: std.json.Value = .null } }, arena, data, sse.lenient);
 
                 try state.count(arena, items, told.message.usage);
             },
@@ -125,12 +125,12 @@ const State = struct {
             .message_delta => {
                 const told = try sse.json(struct {
                     delta: struct { stop_reason: ?[]const u8 = null },
-                    usage: ?Usage = null,
+                    usage: std.json.Value = .null,
                 }, arena, data, sse.lenient);
 
                 // A server that speaks this API for another provider learns
                 // the input only as the answer ends.
-                if (told.usage) |usage| try state.count(arena, items, usage);
+                try state.count(arena, items, told.usage);
 
                 if (told.delta.stop_reason) |reason| state.stop = std.meta.stringToEnum(Stop, reason) orelse .unknown;
             },
@@ -150,8 +150,8 @@ const State = struct {
 
     /// Reports what the request took, once. A provider that does not count
     /// yet says zero, which is no report.
-    fn count(state: *State, arena: Allocator, items: *std.ArrayList(Item), usage: Usage) Allocator.Error!void {
-        const input = usage.input();
+    fn count(state: *State, arena: Allocator, items: *std.ArrayList(Item), usage: std.json.Value) Allocator.Error!void {
+        const input = taken(usage);
 
         if (state.counted or input == 0) return;
 
@@ -219,19 +219,17 @@ const Piece = struct {
     const Type = enum { text, text_delta, thinking, thinking_delta };
 };
 
-const Usage = struct {
-    input_tokens: ?u64 = null,
-    cache_creation_input_tokens: ?u64 = null,
-    cache_read_input_tokens: ?u64 = null,
+/// The input a request held: what the provider read anew, wrote to its
+/// cache, and read from it. A count that is not one adds nothing.
+fn taken(usage: std.json.Value) u64 {
+    var input: u64 = 0;
 
-    /// The input a request held is what the provider read anew, wrote to
-    /// its cache, and read from it.
-    fn input(usage: Usage) u64 {
-        return (usage.input_tokens orelse 0) +|
-            (usage.cache_creation_input_tokens orelse 0) +|
-            (usage.cache_read_input_tokens orelse 0);
+    for ([_][]const u8{ "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens" }) |name| {
+        input +|= answer_zig.count(usage, name) orelse 0;
     }
-};
+
+    return input;
+}
 
 const Fault = struct {
     type: []const u8 = "",
@@ -472,6 +470,10 @@ test "an answer says its input once it counts any, and nothing after its end" {
         \\
         \\data: {"type":"message_start","message":{}}
         \\
+        \\data: {"type":"message_start","message":{"usage":{"input_tokens":-1,"cache_read_input_tokens":"many"}}}
+        \\
+        \\data: {"type":"message_delta","delta":{},"usage":7}
+        \\
         \\data: {"type":"an event of tomorrow","delta":7}
         \\
         \\event: tomorrow
@@ -595,7 +597,6 @@ test "an event that is not what its type says is malformed" {
         "event: message_start\ndata: not JSON\n\n",
         "event: ping\ndata: {}\n\n",
         "data: {\"type\":\"message_start\"}\n\n",
-        "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":-1}}}\n\n",
         "data: {\"type\":\"content_block_delta\"}\n\n",
         "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":7}}\n\n",
         "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":7}}\n\n",

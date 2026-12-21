@@ -125,9 +125,7 @@ const State = struct {
         // it says otherwise.
         if (chunk.@"error") |fault| return .{ .failed = fault.category() orelse .unavailable };
 
-        if (chunk.usageMetadata) |usage| count: {
-            const input = usage.promptTokenCount orelse break :count;
-
+        if (answer_zig.count(chunk.usageMetadata, "promptTokenCount")) |input| count: {
             // A chunk that does not count yet says zero, which is no report.
             if (state.counted or input == 0) break :count;
 
@@ -162,7 +160,8 @@ const Chunk = struct {
     candidates: []const Candidate = &.{},
     /// Set when the provider refused the request itself, and then alone.
     promptFeedback: ?struct { blockReason: ?[]const u8 = null } = null,
-    usageMetadata: ?struct { promptTokenCount: ?u64 = null } = null,
+    /// Read as any value: a count that is not one is no report.
+    usageMetadata: std.json.Value = .null,
     /// A fault in the middle of an answer.
     @"error": ?Fault = null,
 
@@ -485,6 +484,10 @@ test "an answer says its input once, and nothing after its end" {
         \\
         \\data: {"candidates":[],"usageMetadata":{}}
         \\
+        \\data: {"usageMetadata":{"promptTokenCount":-1}}
+        \\
+        \\data: {"usageMetadata":7}
+        \\
         \\data: {"candidates":[{"content":{"parts":[{"text":""},{"thoughtSignature":"EqQB"},{"inlineData":{}}]}},{"content":{"parts":[{"text":"another reply"}]}}]}
         \\
         \\data: {"promptFeedback":{}}
@@ -547,7 +550,6 @@ test "a chunk that is not what the format reads is malformed" {
         "data: {\"candidates\":7}\n\n",
         "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":7}]}}]}\n\n",
         "data: {\"candidates\":[{\"finishReason\":7}]}\n\n",
-        "data: {\"usageMetadata\":{\"promptTokenCount\":-1}}\n\n",
         "data: {\"error\":7}\n\n",
     };
 

@@ -167,7 +167,8 @@ const Kind = enum {
 
 /// The response as the event that ends an answer carries it.
 const Response = struct {
-    usage: ?struct { input_tokens: ?u64 = null } = null,
+    /// Read as any value: a count that is not one is no report.
+    usage: std.json.Value = .null,
     incomplete_details: ?struct { reason: ?[]const u8 = null } = null,
     @"error": ?chat.Fault = null,
 
@@ -185,8 +186,7 @@ const Response = struct {
 
 /// Reports what the request took, which the end of an answer tells.
 fn count(arena: Allocator, items: *std.ArrayList(Item), response: Response) Allocator.Error!void {
-    const usage = response.usage orelse return;
-    const input = usage.input_tokens orelse return;
+    const input = answer_zig.count(response.usage, "input_tokens") orelse return;
 
     // A server that does not count says zero, which is no report.
     if (input != 0) try items.append(arena, .{ .input = input });
@@ -460,12 +460,22 @@ test "an event that is not what its type says is malformed" {
         "data: {\"type\":\"response.output_text.delta\"}\n\n",
         "data: {\"type\":\"response.output_text.delta\",\"delta\":7}\n\n",
         "data: {\"type\":\"response.completed\",\"response\":7}\n\n",
-        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":-1}}}\n\n",
         "data: {\"type\":\"response.failed\",\"response\":{\"error\":7}}\n\n",
     };
 
     for (malformed) |text| {
         try testing.expectError(error.Malformed, format.decode(arena.allocator(), "", text));
+    }
+
+    // A count that is no count is no report, and the answer ends all the
+    // same.
+    for ([_][]const u8{ "{\"input_tokens\":-1}", "{\"input_tokens\":\"many\"}", "7" }) |usage| {
+        const ended = try effects.format.check.read(arena.allocator(), format, &.{
+            try std.mem.concat(arena.allocator(), u8, &.{ "data: {\"type\":\"response.completed\",\"response\":{\"usage\":", usage, "}}\n\n" }),
+        });
+
+        try testing.expectEqual(@as(usize, 1), ended.len);
+        try testing.expectEqual(.finished, std.meta.activeTag(ended[0]));
     }
 }
 
