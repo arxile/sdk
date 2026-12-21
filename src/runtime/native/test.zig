@@ -1003,7 +1003,7 @@ test "a generation is carried to a provider over HTTP and back" {
     try testing.expect(std.mem.find(u8, lines, "\"id\":4,\"result\":{\"generation\":") != null);
     try testing.expect(std.mem.find(u8, lines, "\"text\":\"She is early.\"") != null);
     try testing.expect(std.mem.find(u8, lines, "\"text\":\"Good morning.\"") != null);
-    try testing.expect(std.mem.find(u8, lines, "\"input\":{\"estimate\":6,\"reported\":42}") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"input\":{\"estimate\":27,\"reported\":42}") != null);
     try testing.expect(std.mem.find(u8, lines, "\"method\":\"generation.finished\"") != null);
     try testing.expect(std.mem.find(u8, lines, "generation.failed") == null);
 

@@ -79,10 +79,17 @@ const token_len = 3;
 /// The tokens a message takes beside its text.
 const message_cost = 4;
 
-/// The measure of every chat format: what a turn takes of a context window
-/// as a call by `speaker` carries it. A turn of which the call carries
-/// nothing forms no message.
-pub fn measure(speaker: effects.ParticipantId, turn: Turn) effects.format.Cost {
+/// The measure of every chat format. What it adds to a request is the turn
+/// that `messages` adds: one at most, the opening one or either of the two
+/// that close.
+pub const measure: effects.format.Measure = .{
+    .turn = cost,
+    .added = .{ .tokens = estimate(@max(opening.len, continuing.len, closing.len)) + message_cost, .exact = false },
+};
+
+/// What a turn takes of a context window as a call by `speaker` carries
+/// it. A turn of which the call carries nothing forms no message.
+fn cost(speaker: effects.ParticipantId, turn: Turn) effects.format.Cost {
     const len = textLen(speaker, turn);
 
     return .{ .tokens = if (len == 0) 0 else estimate(len) +| message_cost, .exact = false };
@@ -235,11 +242,48 @@ test "what the speaker hid for some is no thought, and a call carries it" {
 }
 
 test "a turn costs its text and what a message takes, and nothing when a call carries none of it" {
-    try testing.expectEqual(effects.format.Cost{ .tokens = 2 + message_cost, .exact = false }, measure(bo, said(ann, "Hello.")));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 3 + message_cost, .exact = false }, measure(bo, said(ann, "Hello!!")));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 5 + message_cost, .exact = false }, measure(bo, thoughtful));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 9 + message_cost, .exact = false }, measure(ann, thoughtful));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, measure(bo, said(ann, "")));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 2 + message_cost, .exact = false }, cost(bo, said(ann, "Hello.")));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 3 + message_cost, .exact = false }, cost(bo, said(ann, "Hello!!")));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 5 + message_cost, .exact = false }, cost(bo, thoughtful));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 9 + message_cost, .exact = false }, cost(ann, thoughtful));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, cost(bo, said(ann, "")));
+}
+
+test "what the measure adds to a request is the longest turn that the format adds to one" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    // Each request below gets one added turn and no second, and none
+    // costs more than the measure adds; the turn that asks to continue
+    // costs just that.
+    var cut = said(bo, "Good mor");
+
+    cut.incomplete = true;
+
+    const added = [_]struct { []const Turn, []const u8 }{
+        .{ &.{}, opening },
+        .{ &.{said(bo, "Good morning.")}, closing },
+        .{ &.{cut}, continuing },
+    };
+
+    var most: u32 = 0;
+
+    for (added) |one| {
+        const turns, const text = one;
+        const made = try messages(arena.allocator(), false, asked(bo, turns));
+        const last = made[made.len - 1];
+
+        try testing.expectEqual(turns.len + 1, made.len);
+        try testing.expectEqual(Role.other, last.role);
+        try testing.expectEqualDeep(@as([]const []const u8, &.{text}), last.texts);
+
+        const turn: Turn = .{ .author = ann, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
+
+        most = @max(most, cost(bo, turn).tokens);
+    }
+
+    try testing.expectEqual(effects.format.Cost{ .tokens = most, .exact = false }, measure.added);
+    try testing.expectEqual(@as(u32, 17 + message_cost), measure.added.tokens);
 }
 
 test "a turn of which a call carries nothing forms no message" {

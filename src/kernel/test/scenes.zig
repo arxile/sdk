@@ -61,7 +61,10 @@ const Bench = struct {
     }
 
     fn initWith(limits: kernel_zig.Limits) Bench {
-        return .{ .kernel = .init(testing.allocator, limits, byByte), .arena = .init(testing.allocator) };
+        return .{
+            .kernel = .init(testing.allocator, limits, .{ .turn = byByte, .added = .nothing }),
+            .arena = .init(testing.allocator),
+        };
     }
 
     fn deinit(bench: *Bench) void {
@@ -1084,6 +1087,43 @@ test "a last node larger than the limit ends the generation before any call" {
     const fits = try bench.send(operator, scene.start(said, scene.bo, .{ .window = 33, .reserve = 10 }));
 
     try testing.expectEqual(@as(usize, 1), fits.effects[0].generate.transcript.len);
+}
+
+test "what a format adds to a request is counted, and alone can be more than the limit" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    bench.kernel.measure.added = .{ .tokens = 5, .exact = false };
+
+    const scene = try Scene.set(&bench);
+
+    // A rest of four tokens does not hold the five that the format adds,
+    // though no node enters.
+    const narrow: model.Budget = .{ .window = 14, .reserve = 10 };
+    const empty = (try bench.reply(operator, scene.preview(scene.bo, narrow))).@"generation.preview";
+
+    try testing.expect(empty.overflows);
+    try testing.expectEqual(null, empty.first);
+    try testing.expectEqual(@as(u64, 0), empty.entered);
+    try testing.expectEqual(@as(u64, 5), empty.total);
+
+    const output = try bench.send(operator, scene.start(scene.root, scene.bo, narrow));
+    const failed = (try first(output, operator, .@"generation.failed")).@"generation.failed";
+
+    try testing.expectEqual(.context_overflow, failed.category);
+    try testing.expectEqual(@as(usize, 0), output.effects.len);
+
+    // A request that fits records its count with what the format adds.
+    _ = try bench.reply(ann_side, scene.say(scene.root, scene.ann, comptime filled('a', 20)));
+
+    const whole = (try bench.reply(operator, scene.preview(scene.bo, roomy))).@"generation.preview";
+
+    try testing.expectEqual(@as(u64, 25), whole.total);
+    try testing.expect(whole.estimated);
+
+    const sent = try scene.answer(&bench, scene.bo, roomy, "0123456789");
+
+    try testing.expectEqual(@as(u64, 25), sent.provenance.input.?.estimate);
 }
 
 test "a speaker that sees no node of the path is called with an empty history" {

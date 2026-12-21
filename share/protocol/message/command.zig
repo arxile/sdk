@@ -153,14 +153,17 @@ pub const Reply = union(Name) {
         /// The nodes this assembly cuts from where the last request of the
         /// speaker began.
         cut: u64,
+        /// The tokens of the nodes that enter and the most the wire format
+        /// adds to a request.
         total: u64,
         /// The total holds an estimate, and the limit is lower for it.
         estimated: bool,
         /// The most the total may be.
         limit: u64,
-        /// The last node alone is more than the limit, so a generation
-        /// would end as `context_overflow`. The window then holds that
-        /// node alone.
+        /// The last node, with what the wire format adds to a request, is
+        /// more than the limit, so a generation would end as
+        /// `context_overflow`. The window then holds that node alone, or
+        /// none where no node enters and what the format adds is too much.
         overflows: bool,
     };
 };

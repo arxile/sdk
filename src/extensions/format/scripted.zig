@@ -15,7 +15,8 @@ const DecodeError = effects.format.DecodeError;
 const Decoded = effects.format.Decoded;
 
 pub const format: effects.format.Format = .{
-    .measure = measure,
+    // A call carries the transcript and nothing of the format's own.
+    .measure = .{ .turn = measure, .added = .nothing },
     .encode = encode,
     .frame = frame,
     .decode = decode,
@@ -170,8 +171,9 @@ test "a turn costs a token to every four bytes of its text" {
         .{ .visibility = .all, .content = .{ .text = "o" } },
     } };
 
-    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, format.measure(none.author, none));
-    try testing.expectEqual(effects.format.Cost{ .tokens = 2, .exact = false }, format.measure(two.author, two));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, format.measure.turn(none.author, none));
+    try testing.expectEqual(effects.format.Cost{ .tokens = 2, .exact = false }, format.measure.turn(two.author, two));
+    try testing.expectEqual(effects.format.Cost.nothing, format.measure.added);
 }
 
 test "an answer decodes into its items" {

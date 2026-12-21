@@ -328,7 +328,7 @@ fn assemble(
                 .parts = projected.parts,
             };
 
-            try seen.append(step.arena, .{ .node = id, .turn = turn, .cost = step.kernel.measure(speaker, turn) });
+            try seen.append(step.arena, .{ .node = id, .turn = turn, .cost = step.kernel.measure.turn(speaker, turn) });
         }
 
         // A request that held no node recorded none, and the walk then
@@ -350,7 +350,8 @@ fn assemble(
         break :earlier .{ .at = seen.len - since, .reported = input.reported orelse break :earlier null };
     };
 
-    const window = window_zig.assemble(seen.items(.cost), earlier, budget, step.kernel.limits.margin);
+    const kernel = step.kernel;
+    const window = window_zig.assemble(seen.items(.cost), earlier, budget, kernel.limits.margin, kernel.measure.added);
 
     return .{
         .turns = seen.items(.turn)[window.start..],

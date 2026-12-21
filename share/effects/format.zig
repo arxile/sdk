@@ -36,11 +36,23 @@ pub const Cost = struct {
     tokens: u32,
     /// False for an estimate, for which a budget keeps a margin.
     exact: bool,
+
+    pub const nothing: Cost = .{ .tokens = 0, .exact = true };
 };
 
-/// Counts a turn as a call by `speaker` would carry it. It is a pure
-/// function, because the kernel calls it and performs no input or output.
-pub const Measure = *const fn (speaker: effects.ParticipantId, turn: effects.Request.Turn) Cost;
+/// How a format counts a request. The two travel together, so that the
+/// turns of one format are never counted with what another adds.
+pub const Measure = struct {
+    /// Counts a turn as a call by `speaker` would carry it. It is a pure
+    /// function, because the kernel calls it and performs no input or
+    /// output.
+    turn: *const fn (speaker: effects.ParticipantId, turn: effects.Request.Turn) Cost,
+    /// The most a format adds to a request beside its turns, such as a
+    /// turn of its own that opens or closes one. The kernel sees none of
+    /// that and counts it with every request, so what a format adds is
+    /// counted at its most, and a request that gets less is counted high.
+    added: Cost,
+};
 
 /// What a call takes from the connection it is made over.
 pub const Target = struct {

@@ -56,7 +56,7 @@ const Rig = struct {
             .sweep = sweep,
         };
 
-        rig.kernel = .init(rig.state.allocator(), .{}, measure);
+        rig.kernel = .init(rig.state.allocator(), .{}, .{ .turn = measure, .added = .nothing });
     }
 
     fn tearDown(rig: *Rig) void {
