@@ -80,6 +80,8 @@ const State = struct {
     /// The model declined to reply, which it says in a text of its own
     /// before the answer ends as any other.
     refused: bool = false,
+    /// The kind of event that the answer tells its thoughts in.
+    thought: ?Kind = null,
 
     /// An answer says when it ends; one that only stops was cut.
     pub fn cut(state: State) Item {
@@ -95,7 +97,13 @@ const State = struct {
 
         switch (try sse.kind(Kind, arena, event) orelse return null) {
             .@"response.output_text.delta" => try state.add(arena, items, false, data),
-            .@"response.reasoning_summary_text.delta", .@"response.reasoning_text.delta" => try state.add(arena, items, true, data),
+            .@"response.reasoning_summary_text.delta", .@"response.reasoning_text.delta" => |kind| {
+                // A server may tell every thought in both kinds of event,
+                // so an answer is read in the kind it uses first.
+                if (state.thought == null) state.thought = kind;
+
+                if (state.thought == kind) try state.add(arena, items, true, data);
+            },
             .@"response.refusal.delta" => {
                 state.refused = true;
 
@@ -227,8 +235,9 @@ test "a request becomes the body of a call that stores nothing at the provider" 
     );
 }
 
-/// An answer as the provider writes one: a thought in two kinds of event,
-/// the reply in two deltas, and the response with what the request took.
+/// An answer as a server writes one that tells a thought in two kinds of
+/// event at once: the thought and the reply in two deltas each, and the
+/// response with what the request took.
 const answer =
     \\event: response.created
     \\data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1","status":"in_progress","usage":null}}
@@ -238,6 +247,12 @@ const answer =
     \\
     \\event: response.reasoning_summary_text.delta
     \\data: {"type":"response.reasoning_summary_text.delta","sequence_number":2,"item_id":"rs_1","output_index":0,"summary_index":0,"delta":"She is "}
+    \\
+    \\event: response.reasoning_text.delta
+    \\data: {"type":"response.reasoning_text.delta","sequence_number":3,"item_id":"rs_1","output_index":0,"content_index":0,"delta":"She is "}
+    \\
+    \\event: response.reasoning_summary_text.delta
+    \\data: {"type":"response.reasoning_summary_text.delta","sequence_number":3,"item_id":"rs_1","output_index":0,"summary_index":0,"delta":"early."}
     \\
     \\event: response.reasoning_text.delta
     \\data: {"type":"response.reasoning_text.delta","sequence_number":3,"item_id":"rs_1","output_index":0,"content_index":0,"delta":"early."}
@@ -285,6 +300,27 @@ test "an answer cut anywhere decodes into the same items" {
 
         try expectAnswer(try effects.format.check.read(arena.allocator(), format, &.{ answer[0..cut], answer[cut..] }));
     }
+}
+
+test "a thought is read in the kind of event that tells it first" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const told = try effects.format.check.read(arena.allocator(), format, &.{
+        \\data: {"type":"response.reasoning_text.delta","delta":"She is "}
+        \\
+        \\data: {"type":"response.reasoning_summary_text.delta","delta":"A summary."}
+        \\
+        \\data: {"type":"response.reasoning_text.delta","delta":"early."}
+        \\
+        \\data: {"type":"response.completed","response":{}}
+        \\
+        \\
+    });
+
+    try testing.expectEqual(@as(usize, 3), told.len);
+    try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = "She is " } }, told[0]);
+    try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = "early." } }, told[1]);
 }
 
 /// An answer of one delta that ends with `event`, written as JSON.
