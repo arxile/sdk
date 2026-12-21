@@ -112,6 +112,12 @@ pub fn report(step: *Step, result: effects.Result) Allocator.Error!void {
 
     switch (result.item) {
         .delta => |delta| try receive(step, running, delta),
+        .input => |tokens| {
+            const input = &running.provenance.input.?;
+
+            // A provider that says it again says nothing new.
+            if (input.reported == null) input.reported = tokens;
+        },
         .finished => try finish(step, running, .finished),
         .failed => |category| try finish(step, running, .{ .failed = category }),
     }
@@ -263,6 +269,9 @@ fn assemble(
 ) Allocator.Error!Assembled {
     var seen: std.MultiArrayList(Seen) = .empty;
     var began: ?model.Provenance = null;
+    // How many nodes the speaker sees from the head down to the node of
+    // that request, itself included.
+    var since: usize = 0;
     var at: ?NodeId = head;
 
     while (at) |id| {
@@ -272,7 +281,13 @@ fn assemble(
 
         const author = node.author orelse continue;
 
-        if (began == null and author.eql(speaker) and node.origin == .plain) began = node.provenance;
+        if (began == null and author.eql(speaker) and node.origin == .plain) {
+            began = node.provenance;
+
+            // A speaker sees every part of a node it generated, and such a
+            // node has one, so the node enters `seen` below.
+            if (began != null) since = seen.len + 1;
+        }
 
         const projected = try tree_zig.project(step.arena, node, .{ .participant = speaker });
 
@@ -297,7 +312,15 @@ fn assemble(
     std.mem.reverse(effects.Request.Turn, seen.items(.turn));
     std.mem.reverse(effects.format.Cost, seen.items(.cost));
 
-    const window = window_zig.assemble(seen.items(.cost), null, budget, step.kernel.limits.margin);
+    // What the provider took for that request is everything before its
+    // node, counted by the provider itself.
+    const earlier: ?window_zig.Earlier = earlier: {
+        const input = (began orelse break :earlier null).input orelse break :earlier null;
+
+        break :earlier .{ .at = seen.len - since, .reported = input.reported orelse break :earlier null };
+    };
+
+    const window = window_zig.assemble(seen.items(.cost), earlier, budget, step.kernel.limits.margin);
 
     return .{
         .turns = seen.items(.turn)[window.start..],

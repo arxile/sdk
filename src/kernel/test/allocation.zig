@@ -165,6 +165,7 @@ fn scenario(sweep: Sweep) !usize {
         .budget = roomy,
     } })).@"generation.start".generation;
 
+    try rig.report(finished, .{ .input = 16 << 10 });
     try rig.report(finished, .{ .delta = .{ .part = 0, .hidden = true, .text = "She is early." } });
     try rig.report(finished, .{ .delta = .{ .part = 1, .hidden = false, .text = "Good " } });
     try rig.report(finished, .{ .delta = .{ .part = 1, .hidden = false, .text = &long } });

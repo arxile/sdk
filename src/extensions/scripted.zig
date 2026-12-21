@@ -4,7 +4,7 @@
 //! will. A call carries the speaker and the transcript as one JSON value.
 //! The answer is lines of JSON, one item to a line, each written as the
 //! union it is: `{"delta":{"part":0,"hidden":false,"text":"Hello."}}`,
-//! `{"finished":{}}`, `{"failed":"refused"}`.
+//! `{"input":12}`, `{"finished":{}}`, `{"failed":"refused"}`.
 
 const std = @import("std");
 const effects = @import("effects");
@@ -128,6 +128,17 @@ test "an answer decodes into its items" {
 
     try expectAnswer(decoded.items);
     try testing.expectEqual(@as(usize, 0), decoded.pending.len);
+}
+
+test "an answer may say what the provider took for its request" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const decoded = try format.decode(arena.allocator(), "", "{\"input\":12}\n{\"finished\":{}}\n");
+
+    try testing.expectEqual(@as(usize, 2), decoded.items.len);
+    try testing.expectEqual(@as(u64, 12), decoded.items[0].input);
+    try testing.expectError(error.Malformed, format.decode(arena.allocator(), "", "{\"input\":-1}\n"));
 }
 
 test "an answer cut anywhere decodes into the same items" {

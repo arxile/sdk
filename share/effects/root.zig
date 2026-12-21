@@ -44,6 +44,9 @@ pub const Result = struct {
 
 pub const Item = union(enum) {
     delta: Delta,
+    /// The tokens the provider took for the request. A provider may say it
+    /// at any point of an answer; the first time counts.
+    input: u64,
     finished,
     failed: protocol.event.Body.GenerationFailed.Category,
 

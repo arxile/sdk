@@ -195,6 +195,14 @@ test "a reported input stands for the costs before its node" {
     try testing.expectEqual(@as(usize, 2), huge.start);
 }
 
+test "a cut moves the start forward even when the costs would fit" {
+    // The provider took far more than the estimates say, so the sum of
+    // all the costs is within the kept share and the total is not.
+    const window = assemble(&estimates(&.{ 10, 10 }), .{ .at = 1, .reported = 85 }, hundred, tenth);
+
+    try testing.expectEqual(Window{ .start = 1, .total = 10, .estimated = true, .limit = 90, .overflows = false }, window);
+}
+
 test "a path of which the speaker sees nothing gives an empty window" {
     const window = assemble(&.{}, null, hundred, tenth);
 

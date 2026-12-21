@@ -340,7 +340,12 @@ pub const Runtime = struct {
         // The items go first, so that the text before a fault is kept
         // whatever the fault is.
         for (decoded.items) |item| {
-            if (item != .delta) runtime.drop(generation);
+            // Only the end of an answer ends its call. An item that tells
+            // something about the answer leaves the call to go on.
+            switch (item) {
+                .delta, .input => {},
+                .finished, .failed => runtime.drop(generation),
+            }
 
             try runtime.report(generation, item);
 

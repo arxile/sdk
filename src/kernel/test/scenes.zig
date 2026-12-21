@@ -181,6 +181,19 @@ const Scene = struct {
 
     /// Generates a reply at the head under `budget` and finishes it.
     fn answer(scene: Scene, bench: *Bench, as: ParticipantId, budget: model.Budget, comptime text: []const u8) !Answered {
+        return scene.answerReporting(bench, as, budget, text, &.{});
+    }
+
+    /// As `answer`, with a provider that says what it took for the
+    /// request, once for each of `reports`, before its text.
+    fn answerReporting(
+        scene: Scene,
+        bench: *Bench,
+        as: ParticipantId,
+        budget: model.Budget,
+        comptime text: []const u8,
+        reports: []const u64,
+    ) !Answered {
         const started = try bench.send(operator, scene.start(try bench.head(scene), as, budget));
         const generation = started.answer.?.reply.@"generation.start".generation;
         const transcript = started.effects[0].generate.transcript;
@@ -189,6 +202,8 @@ const Scene = struct {
         // the text of a part lies in the tree and stays.
         const turns = transcript.len;
         const opens = if (turns == 0) "" else transcript[0].parts[0].content.text;
+
+        for (reports) |tokens| _ = try bench.report(generation, .{ .input = tokens });
 
         _ = try bench.report(generation, delta(0, false, text));
 
@@ -835,6 +850,75 @@ test "a window begins where the last request of its own speaker did" {
     try testing.expectEqual(@as(u8, 'c'), for_bo.opens[0]);
     try testing.expect(for_bo.provenance.first.?.eql(said[2]));
     try testing.expectEqual(@as(u64, 70), for_bo.provenance.input.?.estimate);
+}
+
+test "the input a provider reported stands for the estimates in the next total" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+
+    _ = try bench.reply(ann_side, scene.say(scene.root, scene.ann, comptime filled('a', 20)));
+
+    // The provider took thirty where the estimate was twenty. What it
+    // says a second time is dropped.
+    const one = try scene.answerReporting(&bench, scene.bo, tight, "0123456789", &.{ 30, 99 });
+
+    try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 20, .reported = 30 }, one.provenance.input.?);
+
+    const second = (try bench.reply(ann_side, scene.say(one.node, scene.ann, comptime filled('b', 20)))).@"node.append".node;
+
+    // Thirty for what the first request held, and thirty estimated since.
+    const two = try scene.answerReporting(&bench, scene.bo, tight, "0123456789", &.{75});
+
+    try testing.expectEqual(@as(usize, 3), two.turns);
+    try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 60, .reported = 75 }, two.provenance.input.?);
+
+    _ = try bench.reply(ann_side, scene.say(two.node, scene.ann, comptime filled('c', 20)));
+
+    // The estimates alone give eighty, which is within the limit. The
+    // seventy-five reported make it a hundred and five, so the request is
+    // cut, and what is left is counted in estimates again.
+    const three = try scene.answer(&bench, scene.bo, tight, "0123456789");
+
+    try testing.expectEqual(@as(usize, 3), three.turns);
+    try testing.expectEqual(@as(u8, 'b'), three.opens[0]);
+    try testing.expect(three.provenance.first.?.eql(second));
+    try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 50, .reported = null }, three.provenance.input.?);
+}
+
+test "a reported input stays with the node its generation leaves" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+    const kept = try scene.generate(&bench, scene.bo);
+
+    _ = try bench.report(kept, .{ .input = 40 });
+    _ = try bench.report(kept, delta(0, false, "Good mor"));
+
+    const canceled = try bench.send(operator, .{ .@"generation.cancel" = .{ .generation = kept } });
+    const node = (try first(canceled, operator, .@"node.added")).@"node.added".node;
+
+    try testing.expect(node.incomplete);
+    try testing.expectEqual(@as(?u64, 40), node.provenance.?.input.?.reported);
+
+    // A generation that leaves no node leaves no record of its request.
+    const empty = try scene.generate(&bench, scene.bo);
+
+    _ = try bench.report(empty, .{ .input = 40 });
+
+    const done = try bench.report(empty, .finished);
+
+    try testing.expectEqual(@as(usize, 0), done.records.len);
+    try testing.expect((try bench.head(scene)).eql(node.id));
+
+    // A report after the end is late and changes nothing.
+    const before = bench.kernel.fingerprint();
+
+    _ = try bench.report(empty, .{ .input = 7 });
+
+    try testing.expectEqual(before, bench.kernel.fingerprint());
 }
 
 test "a last node larger than the limit ends the generation before any call" {

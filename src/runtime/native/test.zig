@@ -220,10 +220,11 @@ fn say(text: []const u8) struct { visibility: struct { all: Empty }, content: st
 }
 
 test "a streamed generation reaches each client as it may see it" {
-    // The second chunk begins in the middle of an item.
+    // The second chunk begins in the middle of an item. The provider says
+    // what it took before its text, as Anthropic does, and once more after.
     const script = [_]transport.Answer{&.{
-        .{ .chunk = "{\"delta\":{\"part\":0,\"hidden\":true,\"text\":\"She is early.\"}}\n{\"delta\":{\"part\":1,\"hid" },
-        .{ .chunk = "den\":false,\"text\":\"Good morning.\"}}\n{\"finished\":{}}\n" },
+        .{ .chunk = "{\"input\":17}\n{\"delta\":{\"part\":0,\"hidden\":true,\"text\":\"She is early.\"}}\n{\"delta\":{\"part\":1,\"hid" },
+        .{ .chunk = "den\":false,\"text\":\"Good morning.\"}}\n{\"input\":99}\n{\"finished\":{}}\n" },
     }};
 
     var bench: Bench = .init(testing.allocator, &script);
@@ -262,6 +263,11 @@ test "a streamed generation reaches each client as it may see it" {
     try testing.expectEqual(@as(usize, 1), added.len);
     try testing.expectEqual(@as(usize, 2), (try get(added[0], &.{ "node", "parts" })).array.items.len);
     try testing.expect(!(try get(added[0], &.{ "node", "incomplete" })).bool);
+
+    // The call outlived the report of its input, and the first report
+    // counts. "Hello." is two tokens to the scripted format.
+    try testing.expectEqual(@as(i64, 2), (try get(added[0], &.{ "node", "provenance", "input", "estimate" })).integer);
+    try testing.expectEqual(@as(i64, 17), (try get(added[0], &.{ "node", "provenance", "input", "reported" })).integer);
     try testing.expectEqual(@as(usize, 1), (try events(arena, seen, "chat.moved")).len);
     try testing.expectEqual(@as(usize, 1), finished.len);
 
