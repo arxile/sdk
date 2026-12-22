@@ -9,6 +9,7 @@ const std = @import("std");
 const kernel = @import("kernel.zig");
 
 pub const Answer = kernel.Answer;
+pub const Change = kernel.Change;
 pub const ConnectionId = kernel.ConnectionId;
 pub const Delivery = kernel.Delivery;
 pub const Input = kernel.Input;
@@ -28,5 +29,6 @@ test {
     _ = @import("state/tree.zig");
     _ = @import("test/scenes.zig");
     _ = @import("test/allocation.zig");
+    _ = @import("test/defining.zig");
     _ = @import("test/restoring.zig");
 }

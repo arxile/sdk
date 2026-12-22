@@ -9,10 +9,12 @@ const std = @import("std");
 const command = @import("message/command.zig");
 const event = @import("message/event.zig");
 const failure = @import("message/failure.zig");
+const notice = @import("message/notice.zig");
 
 const Command = command.Command;
 const Event = event.Event;
 const Failure = failure.Failure;
+const Notice = notice.Notice;
 const Reply = command.Reply;
 
 pub const jsonrpc: []const u8 = "2.0";
@@ -44,7 +46,8 @@ pub const Diagnostics = struct {
 };
 
 /// How deep the values of a request may nest. The deepest request of the
-/// protocol nests six levels.
+/// protocol, a card whose lorebook has a filter with a pattern, nests
+/// twelve levels.
 pub const max_depth: usize = 16;
 
 /// Decodes one request. The result lives in `arena` and keeps no pointer
@@ -231,6 +234,29 @@ pub fn encodeEvent(writer: *std.Io.Writer, occurred: Event) std.Io.Writer.Error!
     }
 }
 
+/// A notice has the form of an event without what a tree gives one.
+pub fn encodeNotice(writer: *std.Io.Writer, given: Notice) std.Io.Writer.Error!void {
+    switch (given) {
+        inline else => |payload, tag| try std.json.Stringify.value(.{
+            .jsonrpc = jsonrpc,
+            .method = @tagName(tag),
+            .params = .{ .data = payload },
+        }, .{}, writer),
+    }
+}
+
+/// The bytes that a value of the protocol takes when it is written. A
+/// member that is unset is written as well, so a short request may hold a
+/// long value.
+pub fn lengthOf(value: anytype) u64 {
+    var counted: std.Io.Writer.Discarding = .init(&.{});
+
+    // What only counts has nothing that could fail.
+    std.json.Stringify.value(value, .{}, &counted.writer) catch unreachable;
+
+    return counted.fullCount();
+}
+
 const id = @import("id.zig");
 const testing = std.testing;
 
@@ -278,6 +304,30 @@ test "a request decodes into its command" {
     try testing.expectEqual(author, append.parts[0].visibility.only[0]);
     try testing.expectEqualStrings("a thought", append.parts[0].content.text);
     try testing.expectEqual(.all, append.parts[1].visibility);
+}
+
+test "the deepest request of the protocol is within the bound" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const line =
+        \\{"jsonrpc":"2.0","id":1,"method":"definition.put","params":{"name":"Bo","body":{"card":{"description":"Tall.",
+        \\"lorebook":{"entries":[{"content":"Rain.","keys":[{"plain":"rain"}],"filters":[{"said":"none","keys":[
+        \\{"pattern":{"text":"sn.w","flags":"i"}}]}],"place":{"before":{}}}]}}}}}
+    ;
+
+    var diagnostics: Diagnostics = .{};
+
+    const request = try decode(arena.allocator(), line, &diagnostics);
+    const card = request.command.@"definition.put".body.card;
+    const entry = card.lorebook.?.entries[0];
+
+    // What the request left out is unset, or as the type has it.
+    try testing.expectEqual(null, card.personality);
+    try testing.expectEqual(null, entry.id);
+    try testing.expect(entry.enabled);
+    try testing.expectEqual(.before, entry.place.?);
+    try testing.expectEqualStrings("sn.w", entry.filters[0].keys[0].pattern.text);
 }
 
 test "a request may omit parameters only where none is required" {
@@ -359,6 +409,22 @@ test "a reply is a response with a result" {
 
     try testing.expectEqualStrings(
         "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"result\":{\"node\":\"" ++ node_text ++ "\"}}",
+        writer.buffered(),
+    );
+}
+
+test "the length of a value is that of its text" {
+    try testing.expectEqual("{\"text\":\"a\\n\"}".len, lengthOf(@as(@import("model.zig").Content, .{ .text = "a\n" })));
+}
+
+test "a notice is a notification without a tree and a number" {
+    var line: [256]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&line);
+
+    try encodeNotice(&writer, .{ .@"definition.deleted" = .{ .definition = try .fromText(chat_text), .version = null } });
+
+    try testing.expectEqualStrings(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"definition.deleted\",\"params\":{\"data\":{\"definition\":\"" ++ chat_text ++ "\",\"version\":null}}}",
         writer.buffered(),
     );
 }

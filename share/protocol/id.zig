@@ -6,7 +6,7 @@
 
 const std = @import("std");
 
-pub const Kind = enum { tree, chat, node, participant, generation };
+pub const Kind = enum { tree, chat, node, participant, generation, definition, version, element };
 
 pub const ParseError = error{InvalidId};
 
@@ -91,6 +91,11 @@ pub const ChatId = Id(.chat);
 pub const NodeId = Id(.node);
 pub const ParticipantId = Id(.participant);
 pub const GenerationId = Id(.generation);
+pub const DefinitionId = Id(.definition);
+pub const VersionId = Id(.version);
+/// Of an element of a list in a definition, such as an entry of a lorebook.
+/// It stays from version to version.
+pub const ElementId = Id(.element);
 
 test "an id survives its text form" {
     const id: NodeId = .{ .bytes = .{

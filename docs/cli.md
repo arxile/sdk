@@ -4,7 +4,7 @@
 
 | Flag | Does |
 |---|---|
-| `--data <directory>` | Keeps the trees in files in `<directory>`, which is created when it is missing |
+| `--data <directory>` | Keeps the trees and the definitions in files in `<directory>`, which is created when it is missing |
 | `--endpoint <address>` | Calls the provider at `<address>` for each generation |
 | `--format <name>` | Writes the calls in this wire format: `scripted`, which is the default, `anthropic`, `chat_completions`, `generate_content`, or `responses` |
 | `--model <name>` | Asks for this model; a format other than `scripted` needs it |
@@ -15,20 +15,22 @@
 | `--time <milliseconds>` | Starts the clock at this time since the Unix epoch and moves it one millisecond at every step |
 | `--seed <number>` | Derives every id from this number |
 
-Without `--endpoint` the client calls nobody, and a generation is answered from the script. Without `--data` the trees end with the run.
+Without `--endpoint` the client calls nobody, and a generation is answered from the script. Without `--data` the trees and the definitions end with the run.
 
 ## The files
 
 ```
 <directory>/lock
+<directory>/definitions/<id of the definition>.jsonl
 <directory>/trees/<id of the tree>.jsonl
 ```
 
-- A later run finds the trees with `tree.list` and opens one with `tree.open`.
+- A later run finds the trees with `tree.list` and opens one with `tree.open`. It finds the definitions with `definition.list`.
 - One process holds a directory at a time, and a second one ends with an error.
 - The files and the directories the client creates are open to their owner alone. They are not encrypted: whoever can read the disk can read every chat.
-- A file is lines of JSON. The first names the format and its version, and each of the others holds the changes that one step made, in the form of the events that told of them. A line is on the disk before any client hears of its changes.
-- A last line that was not written to its end is cut off when the tree is opened. A file that is damaged in another place is refused as `damaged`, one of a later version as `newer`, and neither is changed.
+- A file is lines of JSON. The first names the format and its version. Each of the others holds one version of a definition, or the changes that one step made to a tree, in the form of the events that told of them. A line is on the disk before any client hears of its changes.
+- A version that is removed leaves its file, which is written anew without it.
+- A last line that was not written to its end is cut off when the file is next read. A file that is damaged in another place is refused as `damaged`, one of a later version as `newer`, and neither is changed.
 
 ## A provider
 

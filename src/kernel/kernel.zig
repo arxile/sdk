@@ -6,6 +6,7 @@ const std = @import("std");
 const effects = @import("effects");
 const protocol = @import("protocol");
 
+const Definition = @import("state/definition.zig").Definition;
 const Generation = @import("state/generation.zig").Generation;
 const Step = @import("step.zig").Step;
 const Tree = @import("state/tree.zig").Tree;
@@ -56,6 +57,15 @@ pub const Limits = struct {
     /// The bytes of what a provider says of a fault that a client is
     /// shown; the rest is cut off.
     fault_len: usize = 1024,
+    /// The bytes of one version of a definition as the protocol writes it.
+    /// A client puts again what it read, so the host leaves room for the
+    /// rest of the command in what it takes for one message.
+    definition_len: usize = 12 << 20,
+    /// The elements of all lists in one version, such as the entries of a
+    /// lorebook and their keys.
+    elements: usize = 1 << 18,
+    /// The versions of one definition.
+    versions: usize = 1024,
 };
 
 pub const Input = struct {
@@ -98,7 +108,38 @@ pub const Answer = union(enum) {
         list,
         /// A tree that is not in the state, for a `Restore` to bring in.
         open: protocol.id.TreeId,
+        /// The definitions the storage holds.
+        definitions,
+        /// A version of a definition, with its body.
+        definition: protocol.command.Command.DefinitionRead,
+        /// Which versions a definition has. The kernel is told with `know`
+        /// and is then given the same command again.
+        versions: protocol.id.DefinitionId,
     };
+};
+
+/// What a step did to a definition. A step that has one has no records.
+pub const Change = union(enum) {
+    added: Added,
+    removed: Removed,
+
+    pub const Added = struct {
+        definition: protocol.id.DefinitionId,
+        /// The definition begins with it.
+        first: bool,
+        version: protocol.definition.Version,
+    };
+
+    pub const Removed = struct {
+        definition: protocol.id.DefinitionId,
+        /// Null for all of them.
+        version: ?protocol.id.VersionId,
+    };
+};
+
+pub const Announcement = struct {
+    connection: ConnectionId,
+    notice: protocol.notice.Notice,
 };
 
 pub const Delivery = struct {
@@ -118,6 +159,9 @@ pub const Output = struct {
     /// step. Their numbers have no gaps.
     records: []const protocol.event.Event = &.{},
     effects: []const effects.Request = &.{},
+    /// Stored as the records are, before anything is published.
+    change: ?Change = null,
+    announcements: []const Announcement = &.{},
 };
 
 pub const Kernel = struct {
@@ -132,6 +176,9 @@ pub const Kernel = struct {
     chats: std.array_hash_map.Auto(protocol.id.ChatId, *Tree) = .empty,
     participants: std.array_hash_map.Auto(protocol.id.ParticipantId, *Tree) = .empty,
     generations: std.array_hash_map.Auto(protocol.id.GenerationId, *Generation) = .empty,
+    /// The definitions a command asked for. One that is not here is read
+    /// from the storage.
+    definitions: std.array_hash_map.Auto(protocol.id.DefinitionId, Definition) = .empty,
 
     pub fn init(gpa: Allocator, limits: Limits, measure: effects.format.Measure) Kernel {
         return .{ .gpa = gpa, .limits = limits, .measure = measure };
@@ -140,7 +187,9 @@ pub const Kernel = struct {
     pub fn deinit(kernel: *Kernel) void {
         for (kernel.generations.values()) |running| running.destroy(kernel.gpa);
         for (kernel.trees.values()) |tree| tree.destroy();
+        for (kernel.definitions.values()) |*definition| definition.deinit(kernel.gpa);
 
+        kernel.definitions.deinit(kernel.gpa);
         kernel.generations.deinit(kernel.gpa);
         kernel.participants.deinit(kernel.gpa);
         kernel.chats.deinit(kernel.gpa);
@@ -170,6 +219,34 @@ pub const Kernel = struct {
         }
 
         return work.output();
+    }
+
+    /// Tells which versions the storage has of a definition that is not in
+    /// the state. When it fails, the state is as it was.
+    pub fn know(
+        kernel: *Kernel,
+        id: protocol.id.DefinitionId,
+        kind: protocol.definition.Kind,
+        labels: []const protocol.definition.Label,
+    ) Allocator.Error!void {
+        std.debug.assert(labels.len != 0 and !kernel.definitions.contains(id));
+
+        var definition: Definition = .{ .kind = kind };
+        errdefer definition.deinit(kernel.gpa);
+
+        try definition.versions.ensureTotalCapacity(kernel.gpa, labels.len);
+
+        for (labels) |label| definition.versions.appendAssumeCapacity(label.id);
+
+        try kernel.definitions.put(kernel.gpa, id, definition);
+    }
+
+    /// Lets go of what is known of a definition, which is then read again.
+    /// One that is not known is passed over.
+    pub fn forget(kernel: *Kernel, id: protocol.id.DefinitionId) void {
+        var entry = kernel.definitions.fetchOrderedRemove(id) orelse return;
+
+        entry.value.deinit(kernel.gpa);
     }
 
     /// A hash of the whole state, by which a test tells that a step

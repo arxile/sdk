@@ -10,55 +10,55 @@
 
 const builtin = @import("builtin");
 const std = @import("std");
-const kernel_zig = @import("kernel");
-const protocol = @import("protocol");
 
 const log_zig = @import("log.zig");
+const storage_zig = @import("../storage.zig");
 
 const Allocator = std.mem.Allocator;
 const AppendError = log_zig.AppendError;
-const Event = protocol.event.Event;
 const Io = std.Io;
+const Key = storage_zig.Key;
 const ReadError = log_zig.ReadError;
-const TreeId = protocol.id.TreeId;
+const Shelf = storage_zig.Shelf;
 
 const private_file: Io.File.Permissions = if (Io.File.Permissions.has_executable_bit) .fromMode(0o600) else .default_file;
 const private_dir: Io.File.Permissions = if (Io.File.Permissions.has_executable_bit) .fromMode(0o700) else .default_dir;
 
 const extension: []const u8 = ".jsonl";
 
-/// Where the first step of a tree is written before the tree has its
-/// name. A crash may leave one behind, and the next tree removes it.
+/// Where a log is written before the file has its name. A crash may leave
+/// one behind, and the next log removes it.
 const draft: []const u8 = "draft";
 
 /// The bytes that a read or a write of a file moves at once.
 const buffer_len: usize = 64 << 10;
 
-const FileName = [TreeId.text_len + extension.len]u8;
+const FileName = [Key.text_len + extension.len]u8;
 
-fn fileName(tree: TreeId) FileName {
-    return tree.toText() ++ extension[0..extension.len].*;
+fn fileName(key: Key) FileName {
+    return key.toText() ++ extension[0..extension.len].*;
 }
 
 pub const Files = struct {
     gpa: Allocator,
     io: Io,
-    /// Holds a file for each tree.
-    trees: Io.Dir,
+    /// The directory of each shelf, named for it, which holds a file for
+    /// each log.
+    dirs: std.enums.EnumArray(Shelf, Io.Dir),
     /// Locked for as long as the storage lives. A second process would add
-    /// to trees that this one holds in memory.
+    /// to logs that this one relies on.
     lock: Io.File,
-    /// The trees whose files may hold a step that was refused, because the
+    /// The logs whose files may hold a step that was refused, because the
     /// disk took neither the step nor its removal, and how long each file
     /// was before it. Such a file is cut before it is read.
-    unsettled: std.array_hash_map.Auto(TreeId, u64) = .empty,
+    unsettled: std.array_hash_map.Auto(Key, u64) = .empty,
 
     pub const InitError = error{
         /// Another process holds the directory.
         InUse,
-    } || Io.Dir.OpenError || Io.Dir.CreateDirError || Io.File.OpenError || Io.File.SyncError;
+    } || Io.Dir.OpenError || Io.Dir.CreateDirError || Io.Dir.DeleteFileError || Io.File.OpenError || Io.File.SyncError;
 
-    /// Keeps the trees under `path` in `parent`, and makes the directories
+    /// Keeps the logs under `path` in `parent`, and makes the directories
     /// that are missing.
     pub fn init(gpa: Allocator, io: Io, parent: Io.Dir, path: []const u8) InitError!Files {
         const root = try openMade(io, parent, path);
@@ -75,27 +75,39 @@ pub const Files = struct {
         };
         errdefer lock.close(io);
 
-        const trees = try openMade(io, root, "trees");
-        errdefer trees.close(io);
+        var dirs: std.enums.EnumArray(Shelf, Io.Dir) = .initUndefined();
+        var opened: usize = 0;
 
-        // A run before this one may have ended between a name it gave and
-        // the word of the disk that it holds the name.
-        try settleDir(io, trees);
+        const shelves = std.enums.values(Shelf);
+        errdefer for (shelves[0..opened]) |shelf| dirs.get(shelf).close(io);
+
+        for (shelves) |shelf| {
+            dirs.set(shelf, try openMade(io, root, @tagName(shelf)));
+            opened += 1;
+
+            // A run before this one may have ended between a name it gave
+            // and the word of the disk that it holds the name. A draft it
+            // left could outlive a log that is removed.
+            try dropDraft(io, dirs.get(shelf));
+            try settleDir(io, dirs.get(shelf));
+        }
+
         try settleDir(io, root);
 
-        return .{ .gpa = gpa, .io = io, .trees = trees, .lock = lock };
+        return .{ .gpa = gpa, .io = io, .dirs = dirs, .lock = lock };
     }
 
     pub fn deinit(files: *Files) void {
         files.unsettled.deinit(files.gpa);
-        files.trees.close(files.io);
+
+        for (std.enums.values(Shelf)) |shelf| files.dirs.get(shelf).close(files.io);
+
         files.lock.close(files.io);
     }
 
-    pub fn append(files: *Files, records: []const Event) AppendError!void {
+    pub fn append(files: *Files, key: Key, step: anytype) AppendError!void {
         const io = files.io;
-        const tree = records[0].tree;
-        const name = fileName(tree);
+        const name = fileName(key);
 
         const held = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(held);
@@ -104,68 +116,68 @@ pub const Files = struct {
         // fail then.
         files.unsettled.ensureUnusedCapacity(files.gpa, 1) catch return error.NotStored;
 
-        if (records[0].seq == 1) return files.create(records);
+        if (step.opens()) return files.create(key, step);
 
-        const file = files.trees.openFile(io, &name, .{ .mode = .write_only }) catch return error.NotStored;
+        const file = files.dirs.get(key.shelf).openFile(io, &name, .{ .mode = .write_only }) catch return error.NotStored;
         defer file.close(io);
 
         const before = file.length(io) catch return error.NotStored;
 
-        files.write(file, before, records) catch {
+        files.write(file, before, step) catch {
             // Part of the step may be in the file, and all of it when the
             // disk did not confirm it.
-            files.cut(file, before) catch files.unsettled.putAssumeCapacity(tree, before);
+            files.cut(file, before) catch files.unsettled.putAssumeCapacity(key, before);
 
             return error.NotStored;
         };
     }
 
-    /// Makes the file of a tree with its first step. The file gets its name
+    /// Makes the file of a log with its first step. The file gets its name
     /// once the step is whole, and never takes that of another.
-    fn create(files: *Files, records: []const Event) AppendError!void {
-        const tree = records[0].tree;
-        const name = fileName(tree);
+    fn create(files: *Files, key: Key, step: anytype) AppendError!void {
+        const dir = files.dirs.get(key.shelf);
+        const name = fileName(key);
 
         {
-            // The next tree removes a draft that stays.
-            errdefer files.trees.deleteFile(files.io, draft) catch {};
+            // The next log removes a draft that stays.
+            errdefer dir.deleteFile(files.io, draft) catch {};
 
-            files.sketch(records) catch return error.NotStored;
-            files.trees.renamePreserve(draft, files.trees, &name, files.io) catch return error.NotStored;
+            files.sketch(dir, step) catch return error.NotStored;
+            dir.renamePreserve(draft, dir, &name, files.io) catch return error.NotStored;
         }
 
-        settleDir(files.io, files.trees) catch {
-            files.remove(&name) catch files.unsettled.putAssumeCapacity(tree, 0);
+        settleDir(files.io, dir) catch {
+            files.erase(key) catch files.unsettled.putAssumeCapacity(key, 0);
 
             return error.NotStored;
         };
     }
 
-    /// Writes the first step of a tree apart from the trees.
-    fn sketch(files: *Files, records: []const Event) !void {
-        // The draft that a crash left may be the file of a tree as well,
-        // where the system names a file anew by a second link to it. It is
-        // therefore removed and not written over.
-        files.trees.deleteFile(files.io, draft) catch |err| switch (err) {
-            error.FileNotFound => {},
-            else => return err,
-        };
-
-        const file = try files.trees.createFile(files.io, draft, .{ .exclusive = true, .permissions = private_file });
+    /// Writes the first step of a log apart from the logs.
+    fn sketch(files: *Files, dir: Io.Dir, step: anytype) !void {
+        const file = try files.openDraft(dir);
         defer file.close(files.io);
 
-        try files.write(file, 0, records);
+        try files.write(file, 0, step);
     }
 
-    /// Writes the records of one step from `at` on, and returns once the
-    /// disk holds them.
-    fn write(files: *Files, file: Io.File, at: u64, records: []const Event) !void {
+    fn openDraft(files: *Files, dir: Io.Dir) !Io.File {
+        // The draft that a crash left may be the file of a log as well,
+        // where the system names a file anew by a second link to it. It is
+        // therefore removed and not written over.
+        try dropDraft(files.io, dir);
+
+        return dir.createFile(files.io, draft, .{ .exclusive = true, .permissions = private_file });
+    }
+
+    /// Writes one step from `at` on, and returns once the disk holds it.
+    fn write(files: *Files, file: Io.File, at: u64, step: anytype) !void {
         var buffer: [buffer_len]u8 = undefined;
         var writer = file.writer(files.io, &buffer);
 
         writer.pos = at;
 
-        try log_zig.write(&writer.interface, records);
+        try step.write(&writer.interface);
         try writer.interface.flush();
 
         if (writer.pos - at > log_zig.line_len) return error.StepTooLong;
@@ -178,48 +190,41 @@ pub const Files = struct {
         try settle(files.io, file);
     }
 
-    fn remove(files: *Files, name: *const FileName) !void {
-        files.trees.deleteFile(files.io, name) catch |err| switch (err) {
-            error.FileNotFound => {},
-            else => return err,
-        };
+    fn erase(files: *Files, key: Key) !void {
+        const dir = files.dirs.get(key.shelf);
 
-        try settleDir(files.io, files.trees);
+        try dropFile(files.io, dir, &fileName(key));
+        try settleDir(files.io, dir);
     }
 
-    /// Takes out of the file of `tree` a step that was refused.
-    fn takeBack(files: *Files, tree: TreeId) !void {
-        const before = files.unsettled.get(tree) orelse return;
-        const name = fileName(tree);
+    /// Takes out of a file a step that was refused.
+    fn takeBack(files: *Files, key: Key) !void {
+        const before = files.unsettled.get(key) orelse return;
 
         if (before == 0) {
-            try files.remove(&name);
+            try files.erase(key);
         } else {
-            const file = try files.trees.openFile(files.io, &name, .{ .mode = .write_only });
+            const file = try files.dirs.get(key.shelf).openFile(files.io, &fileName(key), .{ .mode = .write_only });
             defer file.close(files.io);
 
             try files.cut(file, before);
         }
 
-        _ = files.unsettled.swapRemove(tree);
+        _ = files.unsettled.swapRemove(key);
     }
 
-    pub fn load(files: *Files, restore: *kernel_zig.Restore) ReadError!void {
+    /// Hands a log to `reader`, whose steps the caller goes on from. What
+    /// stands behind the whole ones is gone from the file after.
+    pub fn read(files: *Files, key: Key, reader: anytype) ReadError!void {
         const io = files.io;
-        const name = fileName(restore.id);
 
         const held = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(held);
 
-        files.takeBack(restore.id) catch return error.Failed;
-
-        const file = files.trees.openFile(io, &name, .{ .mode = .read_write }) catch |err| return unopened(err);
+        const file = try files.open(key, .read_write);
         defer file.close(io);
 
-        var buffer: [buffer_len]u8 = undefined;
-        var reader = file.reader(io, &buffer);
-
-        const whole = try log_zig.replay(files.gpa, &reader.interface, restore);
+        const whole = try files.hand(file, reader);
         const length = file.length(io) catch return error.Failed;
 
         // The next step is written where the last whole one ends. The last
@@ -230,48 +235,123 @@ pub const Files = struct {
         settle(io, file) catch return error.Failed;
     }
 
-    pub fn first(files: *Files, arena: Allocator, tree: TreeId) ReadError![]const Event {
-        const io = files.io;
-        const name = fileName(tree);
+    /// Hands a log to `reader` for a look and leaves the file as it is.
+    pub fn glance(files: *Files, key: Key, reader: anytype) ReadError!void {
+        const held = files.io.swapCancelProtection(.blocked);
+        defer _ = files.io.swapCancelProtection(held);
 
-        const held = io.swapCancelProtection(.blocked);
-        defer _ = io.swapCancelProtection(held);
+        const file = try files.open(key, .read_only);
+        defer file.close(files.io);
 
-        files.takeBack(tree) catch return error.Failed;
-
-        const file = files.trees.openFile(io, &name, .{}) catch |err| return unopened(err);
-        defer file.close(io);
-
-        var buffer: [buffer_len]u8 = undefined;
-        var reader = file.reader(io, &buffer);
-
-        return log_zig.first(files.gpa, arena, &reader.interface);
+        _ = try files.hand(file, reader);
     }
 
-    /// The trees that have a file, in no order. A file with another name
-    /// than this storage gives is none of its own.
-    pub fn list(files: *Files, arena: Allocator) ReadError![]TreeId {
+    fn open(files: *Files, key: Key, mode: Io.Dir.OpenFileOptions.Mode) ReadError!Io.File {
+        files.takeBack(key) catch return error.Failed;
+
+        return files.dirs.get(key.shelf).openFile(files.io, &fileName(key), .{ .mode = mode }) catch |err| switch (err) {
+            error.FileNotFound => error.NotFound,
+            else => error.Failed,
+        };
+    }
+
+    fn hand(files: *Files, file: Io.File, reader: anytype) ReadError!u64 {
+        var buffer: [buffer_len]u8 = undefined;
+        var source = file.reader(files.io, &buffer);
+
+        return reader.read(&source.interface);
+    }
+
+    /// Puts in the place of a log what `editor` makes of it. The file is
+    /// the old one or the new one, whole.
+    pub fn rewrite(files: *Files, key: Key, editor: anytype) AppendError!void {
+        const io = files.io;
+        const dir = files.dirs.get(key.shelf);
+
+        const held = io.swapCancelProtection(.blocked);
+        defer _ = io.swapCancelProtection(held);
+
+        {
+            errdefer dir.deleteFile(io, draft) catch {};
+
+            files.redraft(key, editor) catch return error.NotStored;
+            dir.rename(draft, dir, &fileName(key), io) catch return error.NotStored;
+        }
+
+        // The new log is the one that is read from here on. Only a loss of
+        // power could bring the old one back when the disk does not
+        // confirm the name, and a refusal would deny what happened.
+        settleDir(io, dir) catch {};
+    }
+
+    fn redraft(files: *Files, key: Key, editor: anytype) !void {
+        const io = files.io;
+
+        const old = try files.open(key, .read_only);
+        defer old.close(io);
+
+        const new = try files.openDraft(files.dirs.get(key.shelf));
+        defer new.close(io);
+
+        var from: [buffer_len]u8 = undefined;
+        var into: [buffer_len]u8 = undefined;
+        var source = old.reader(io, &from);
+        var writer = new.writer(io, &into);
+
+        try editor.copy(&source.interface, &writer.interface);
+        try writer.interface.flush();
+        try settle(io, new);
+    }
+
+    pub fn remove(files: *Files, key: Key) AppendError!void {
+        const io = files.io;
+        const dir = files.dirs.get(key.shelf);
+
+        const held = io.swapCancelProtection(.blocked);
+        defer _ = io.swapCancelProtection(held);
+
+        // A draft that could not be removed may hold what the log did.
+        dropDraft(io, dir) catch return error.NotStored;
+        dropFile(io, dir, &fileName(key)) catch return error.NotStored;
+
+        _ = files.unsettled.swapRemove(key);
+
+        // As in `rewrite`, the log is gone whatever the disk says of it.
+        settleDir(io, dir) catch {};
+    }
+
+    /// The logs that have a file on one shelf, in no order. A file with
+    /// another name than this storage gives is none of its own.
+    pub fn list(files: *Files, arena: Allocator, shelf: Shelf) ReadError![]Key {
         const io = files.io;
 
         const held = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(held);
 
-        var found: std.ArrayList(TreeId) = .empty;
-        var entries = files.trees.iterate();
+        var found: std.ArrayList(Key) = .empty;
+        var entries = files.dirs.get(shelf).iterate();
 
         while (entries.next(io) catch return error.Failed) |entry| {
             const text = std.mem.cutSuffix(u8, entry.name, extension) orelse continue;
-            const tree = TreeId.fromText(text) catch continue;
+            const key = Key.fromText(shelf, text) orelse continue;
 
-            if (std.mem.eql(u8, &fileName(tree), entry.name)) try found.append(arena, tree);
+            if (std.mem.eql(u8, &fileName(key), entry.name)) try found.append(arena, key);
         }
 
         return found.items;
     }
 };
 
-fn unopened(err: Io.File.OpenError) ReadError {
-    return if (err == error.FileNotFound) error.NotFound else error.Failed;
+fn dropDraft(io: Io, dir: Io.Dir) Io.Dir.DeleteFileError!void {
+    return dropFile(io, dir, draft);
+}
+
+/// Removes a file. One that is not there is passed over.
+fn dropFile(io: Io, dir: Io.Dir, name: []const u8) Io.Dir.DeleteFileError!void {
+    dir.deleteFile(io, name) catch |err| switch (err) {
+        error.FileNotFound => {},
+        else => return err,
+    };
 }
 
 /// Opens the directory at `path`, and makes those missing on the way. A
@@ -324,16 +404,24 @@ fn settle(io: Io, file: Io.File) Io.File.SyncError!void {
 
 const testing = std.testing;
 
-const early: TreeId = .{ .bytes = @splat(0x11) };
+const early: Key = .{ .shelf = .trees, .id = @splat(0x11) };
+const late: Key = .{ .shelf = .trees, .id = @splat(0x12) };
 
-/// A record that opens the file of a tree. A storage does not read what it
-/// is given.
-fn opens(tree: TreeId) [1]Event {
-    return .{.{ .tree = tree, .seq = 1, .body = .{ .@"chat.moved" = .{
-        .chat = .{ .bytes = @splat(0x22) },
-        .head = .{ .bytes = @splat(0x33) },
-    } } }};
-}
+/// The first step of a log. A storage of files does not read what it is
+/// given.
+const Opens = struct {
+    text: []const u8,
+
+    fn opens(step: Opens) bool {
+        _ = step;
+
+        return true;
+    }
+
+    fn write(step: Opens, writer: *Io.Writer) Io.Writer.Error!void {
+        try writer.writeAll(step.text);
+    }
+};
 
 test "the files are open to their owner alone, and one storage holds them at a time" {
     const io = testing.io;
@@ -345,7 +433,7 @@ test "the files are open to their owner alone, and one storage holds them at a t
     defer files.deinit();
 
     try testing.expectError(error.InUse, Files.init(testing.allocator, io, tmp.dir, "home/data"));
-    try files.append(&opens(early));
+    try files.append(early, Opens{ .text = "one\n" });
 
     if (!Io.File.Permissions.has_executable_bit) return;
 
@@ -353,6 +441,7 @@ test "the files are open to their owner alone, and one storage holds them at a t
         .{ "home", 0o700 },
         .{ "home/data", 0o700 },
         .{ "home/data/lock", 0o600 },
+        .{ "home/data/definitions", 0o700 },
         .{ "home/data/trees", 0o700 },
         .{ "home/data/trees/" ++ comptime fileName(early), 0o600 },
     };
@@ -368,7 +457,7 @@ test "the files are open to their owner alone, and one storage holds them at a t
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "home/data/trees/" ++ draft, .{}));
 }
 
-test "a file with a name of another kind is no tree" {
+test "a file with a name of another kind is no log, and a shelf lists its own" {
     const io = testing.io;
 
     var tmp = testing.tmpDir(.{});
@@ -377,18 +466,19 @@ test "a file with a name of another kind is no tree" {
     var files: Files = try .init(testing.allocator, io, tmp.dir, "data");
     defer files.deinit();
 
-    const tree: TreeId = .{ .bytes = @splat(0xab) };
-    const names = [_][]const u8{ "draft", "notes.jsonl", ".DS_Store", comptime &fileName(tree), "CDCDCDCD-CDCD-CDCD-CDCD-CDCDCDCDCDCD.jsonl" };
+    const key: Key = .{ .shelf = .trees, .id = @splat(0xab) };
+    const names = [_][]const u8{ "draft", "notes.jsonl", ".DS_Store", comptime &fileName(key), "CDCDCDCD-CDCD-CDCD-CDCD-CDCDCDCDCDCD.jsonl" };
 
-    for (names) |name| try files.trees.writeFile(io, .{ .sub_path = name, .data = "" });
+    for (names) |name| try files.dirs.get(.trees).writeFile(io, .{ .sub_path = name, .data = "" });
 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    try testing.expectEqualSlices(TreeId, &.{tree}, try files.list(arena.allocator()));
+    try testing.expectEqualSlices(Key, &.{key}, try files.list(arena.allocator(), .trees));
+    try testing.expectEqual(0, (try files.list(arena.allocator(), .definitions)).len);
 }
 
-test "a draft that a crash left as a second name of a tree does not cost the tree" {
+test "a draft that a crash left as a second name of a log does not cost the log" {
     const io = testing.io;
 
     var tmp = testing.tmpDir(.{});
@@ -397,27 +487,27 @@ test "a draft that a crash left as a second name of a tree does not cost the tre
     var files: Files = try .init(testing.allocator, io, tmp.dir, "data");
     defer files.deinit();
 
+    const dir = files.dirs.get(.trees);
     const name = comptime fileName(early);
 
-    try files.append(&opens(early));
+    try files.append(early, Opens{ .text = "one\n" });
 
-    const before = try files.trees.statFile(io, &name, .{});
+    const before = try dir.statFile(io, &name, .{});
 
-    try files.trees.hardLink(&name, files.trees, draft, io, .{});
-    try files.append(&opens(.{ .bytes = @splat(0x12) }));
+    try dir.hardLink(&name, dir, draft, io, .{});
+    try files.append(late, Opens{ .text = "two\n" });
 
-    const after = try files.trees.statFile(io, &name, .{});
+    const after = try dir.statFile(io, &name, .{});
 
     try testing.expectEqual(before.inode, after.inode);
-    try testing.expectEqual(before.size, after.size);
 
-    const kept = try files.trees.readFileAlloc(io, &name, testing.allocator, .limited(1 << 10));
+    const kept = try dir.readFileAlloc(io, &name, testing.allocator, .limited(1 << 10));
     defer testing.allocator.free(kept);
 
-    try testing.expect(std.mem.find(u8, kept, "11111111-1111") != null);
+    try testing.expectEqualStrings("one\n", kept);
 }
 
-test "a tree that was refused and could not be removed is gone once it is asked for" {
+test "a log that was refused and could not be removed is gone once it is asked for" {
     const io = testing.io;
 
     var tmp = testing.tmpDir(.{});
@@ -429,10 +519,19 @@ test "a tree that was refused and could not be removed is gone once it is asked 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    try files.append(&opens(early));
+    const Look = struct {
+        fn read(look: @This(), source: *Io.Reader) ReadError!u64 {
+            _ = look;
+            _ = source;
+
+            return 0;
+        }
+    };
+
+    try files.append(early, Opens{ .text = "one\n" });
     try files.unsettled.put(testing.allocator, early, 0);
 
-    try testing.expectError(error.NotFound, files.first(arena.allocator(), early));
+    try testing.expectError(error.NotFound, files.glance(early, Look{}));
     try testing.expectEqual(0, files.unsettled.count());
-    try testing.expectEqual(0, (try files.list(arena.allocator())).len);
+    try testing.expectEqual(0, (try files.list(arena.allocator(), .trees)).len);
 }

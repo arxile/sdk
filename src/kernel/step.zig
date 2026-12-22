@@ -11,6 +11,7 @@ const std = @import("std");
 const effects = @import("effects");
 const protocol = @import("protocol");
 
+const definition = @import("handle/definition.zig");
 const generation = @import("handle/generation.zig");
 const ids = @import("ids.zig");
 const kernel_zig = @import("kernel.zig");
@@ -96,14 +97,21 @@ pub const Step = struct {
     ids: ids.Source,
     now: i64,
     answer: ?Answer = null,
-    /// The head that a `Conflict` reports, set with it alone.
-    conflict_head: ?protocol.id.NodeId = null,
+    /// What a `Conflict` reports, set with it alone.
+    conflict: Conflict = .{},
     /// The changes composed for the tree this step touches. The tree
     /// counts them at `commit`.
     emitted: u64 = 0,
     deliveries: std.ArrayList(kernel_zig.Delivery) = .empty,
     records: std.ArrayList(protocol.event.Event) = .empty,
     requests: std.ArrayList(effects.Request) = .empty,
+    change: ?kernel_zig.Change = null,
+    announcements: std.ArrayList(kernel_zig.Announcement) = .empty,
+
+    pub const Conflict = struct {
+        head: ?protocol.id.NodeId = null,
+        version: ?protocol.id.VersionId = null,
+    };
 
     pub fn init(kernel: *Kernel, arena: Allocator, now: i64, entropy: [ids.entropy_len]u8) Step {
         return .{ .kernel = kernel, .arena = arena, .ids = .init(now, entropy), .now = now };
@@ -115,6 +123,8 @@ pub const Step = struct {
             .deliveries = step.deliveries.items,
             .records = step.records.items,
             .effects = step.requests.items,
+            .change = step.change,
+            .announcements = step.announcements.items,
         };
     }
 
@@ -130,7 +140,7 @@ pub const Step = struct {
                 error.InvalidParams => .invalid_params,
             };
 
-            return .{ .refused = .{ .code = code, .head = step.conflict_head } };
+            return .{ .refused = .{ .code = code, .head = step.conflict.head, .version = step.conflict.version } };
         };
     }
 
@@ -161,9 +171,31 @@ pub const Step = struct {
             .@"generation.start" => |params| .{ .@"generation.start" = try generation.start(step, role, params) },
             .@"generation.cancel" => |params| .{ .@"generation.cancel" = try generation.cancel(step, params) },
             .@"generation.preview" => |params| .{ .@"generation.preview" = try generation.preview(step, role, params) },
+            .@"definition.put" => |params| reply: {
+                if (params.definition) |id| {
+                    if (!step.kernel.definitions.contains(id)) return .{ .lookup = .{ .versions = id } };
+                }
+
+                break :reply .{ .@"definition.put" = try definition.put(step, params) };
+            },
+            .@"definition.list" => return .{ .lookup = .definitions },
+            .@"definition.read" => |params| return .{ .lookup = .{ .definition = params } },
+            .@"definition.delete" => |params| if (step.kernel.definitions.contains(params.definition))
+                .{ .@"definition.delete" = try definition.delete(step, params) }
+            else
+                return .{ .lookup = .{ .versions = params.definition } },
         };
 
         return .{ .reply = reply };
+    }
+
+    /// Tells every operator of what belongs to no tree.
+    pub fn notify(step: *Step, notice: protocol.notice.Notice) Allocator.Error!void {
+        for (step.kernel.connections.keys(), step.kernel.connections.values()) |connection, state| {
+            if (state.stage != .ready or state.role != .operator) continue;
+
+            try step.announcements.append(step.arena, .{ .connection = connection, .notice = notice });
+        }
     }
 
     /// An id that `taken` does not hold yet. The runtime layer may repeat
@@ -195,7 +227,7 @@ pub const Step = struct {
         if (chat.state != .idle) return error.Busy;
 
         if (!chat.chat.head.eql(expect)) {
-            step.conflict_head = chat.chat.head;
+            step.conflict.head = chat.chat.head;
 
             return error.Conflict;
         }
@@ -392,6 +424,11 @@ fn sender(name: protocol.command.Name) Sender {
         // The counts of a preview measure what its speaker sees, hidden
         // parts included.
         .@"generation.preview",
+        // A card holds what its character knows and another must not.
+        .@"definition.put",
+        .@"definition.list",
+        .@"definition.read",
+        .@"definition.delete",
         => .operator,
     };
 }

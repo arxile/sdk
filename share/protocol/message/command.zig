@@ -3,6 +3,7 @@
 //! Commands and their replies. A command is the only way a client reads or
 //! changes the state of the core; a read is a command that does not mutate.
 
+const definition = @import("../definition.zig");
 const failure = @import("failure.zig");
 const id = @import("../id.zig");
 const model = @import("../model.zig");
@@ -19,6 +20,10 @@ pub const Name = enum {
     @"generation.start",
     @"generation.cancel",
     @"generation.preview",
+    @"definition.put",
+    @"definition.list",
+    @"definition.read",
+    @"definition.delete",
 };
 
 pub const Command = union(Name) {
@@ -33,6 +38,10 @@ pub const Command = union(Name) {
     @"generation.start": GenerationStart,
     @"generation.cancel": GenerationCancel,
     @"generation.preview": GenerationPreview,
+    @"definition.put": DefinitionPut,
+    @"definition.list": DefinitionList,
+    @"definition.read": DefinitionRead,
+    @"definition.delete": DefinitionDelete,
 
     /// Opens a connection: settles the version of the protocol. A client
     /// does not choose its role; the reply tells the one it was given.
@@ -110,6 +119,35 @@ pub const Command = union(Name) {
         as: id.ParticipantId,
         budget: model.Budget,
     };
+
+    /// Stores a version. An element of a list without an id is new and is
+    /// given one; an element that was in the version before keeps its own.
+    pub const DefinitionPut = struct {
+        /// The definition that gets the version. Null makes a new one.
+        definition: ?id.DefinitionId = null,
+        /// The latest version the client knows of the definition; null for
+        /// a new one.
+        expect: ?id.VersionId = null,
+        name: []const u8,
+        about: definition.About = .{},
+        /// Of the same kind as every version before.
+        body: definition.Body,
+    };
+
+    pub const DefinitionList = struct {};
+
+    pub const DefinitionRead = struct {
+        definition: id.DefinitionId,
+        /// Null for the latest.
+        version: ?id.VersionId = null,
+    };
+
+    /// What names a removed version is not looked for.
+    pub const DefinitionDelete = struct {
+        definition: id.DefinitionId,
+        /// Null for every version, and the definition with them.
+        version: ?id.VersionId = null,
+    };
 };
 
 /// What an accepted command returns. It names what the command created; a
@@ -126,6 +164,10 @@ pub const Reply = union(Name) {
     @"generation.start": GenerationStart,
     @"generation.cancel": Empty,
     @"generation.preview": GenerationPreview,
+    @"definition.put": DefinitionPut,
+    @"definition.list": DefinitionList,
+    @"definition.read": DefinitionRead,
+    @"definition.delete": Empty,
 
     pub const Empty = struct {};
 
@@ -207,5 +249,37 @@ pub const Reply = union(Name) {
         /// `context_overflow`. The window then holds that node alone, or
         /// none where no node enters and what the format adds is too much.
         overflows: bool,
+    };
+
+    pub const DefinitionPut = struct {
+        definition: id.DefinitionId,
+        version: id.VersionId,
+    };
+
+    /// Both lists are in the order in which the definitions were made.
+    pub const DefinitionList = struct {
+        definitions: []const Listed,
+        unreadable: []const Unreadable,
+
+        pub const Listed = struct {
+            definition: id.DefinitionId,
+            kind: definition.Kind,
+            latest: definition.Label,
+            /// How many there are.
+            versions: u64,
+        };
+
+        /// A definition that `definition.read` would refuse, with the code
+        /// of the refusal.
+        pub const Unreadable = struct {
+            definition: id.DefinitionId,
+            code: failure.Code,
+        };
+    };
+
+    pub const DefinitionRead = struct {
+        version: definition.Version,
+        /// Every version there is, in the order in which they were made.
+        versions: []const definition.Label,
     };
 };

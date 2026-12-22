@@ -700,6 +700,112 @@ test "a tree outlives the runtime layer that made it" {
     try testing.expectEqualStrings(nodes, try std.json.Stringify.valueAlloc(arena.allocator(), again, .{}));
 }
 
+test "a definition outlives the runtime layer, and its versions are told to the operators" {
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const card = .{ .card = .{ .description = "Высокая.", .greetings = .{.{ .text = "Hello." }} } };
+
+    var definition: []const u8 = undefined;
+    var version: []const u8 = undefined;
+
+    {
+        var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &.{}, .{});
+        defer bench.deinit();
+
+        var operator: Client = try .open(&bench, .operator);
+
+        const scene = try Scene.set(&operator);
+
+        var other: Client = try .open(&bench, .operator);
+        var ann: Client = try .open(&bench, .{ .participant = try .fromText(scene.ann) });
+
+        const put = try result(try operator.call("definition.put", .{ .name = "Bo", .body = card }));
+
+        definition = try arena.allocator().dupe(u8, (try get(put, &.{"definition"})).string);
+        version = try arena.allocator().dupe(u8, (try get(put, &.{"version"})).string);
+
+        const told = try other.lines();
+
+        try testing.expectEqual(1, told.len);
+        try testing.expectEqualStrings("definition.added", (try get(told[0], &.{"method"})).string);
+        try testing.expectEqualStrings(version, (try get(told[0], &.{ "params", "data", "version", "id" })).string);
+        try testing.expectEqual(0, (try ann.lines()).len);
+    }
+
+    var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &.{}, .{});
+    defer bench.deinit();
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const listed = try result(try operator.call("definition.list", Empty{}));
+
+    try testing.expectEqualStrings(definition, (try get((try get(listed, &.{"definitions"})).array.items[0], &.{"definition"})).string);
+
+    const read = try result(try operator.call("definition.read", .{ .definition = definition }));
+    const body = try get(read, &.{ "version", "body" });
+
+    try testing.expectEqualStrings("Высокая.", (try get(body, &.{ "card", "description" })).string);
+
+    // What was read is what a client puts again, ids and unset members
+    // and all.
+    const edit = .{ .definition = definition, .expect = version, .name = "Bo", .body = body };
+    const second = try result(try operator.call("definition.put", edit));
+    const late = try response(try operator.call("definition.put", edit));
+
+    try testing.expectEqualStrings("conflict", (try get(late, &.{ "error", "data", "code" })).string);
+    try testing.expectEqualStrings((try get(second, &.{"version"})).string, (try get(late, &.{ "error", "data", "version" })).string);
+
+    const again = try result(try operator.call("definition.read", .{ .definition = definition }));
+    const greetings = [_]Value{ body, try get(again, &.{ "version", "body" }) };
+
+    try testing.expectEqualStrings(
+        (try get((try get(greetings[0], &.{ "card", "greetings" })).array.items[0], &.{"id"})).string,
+        (try get((try get(greetings[1], &.{ "card", "greetings" })).array.items[0], &.{"id"})).string,
+    );
+
+    _ = try result(try operator.call("definition.delete", .{ .definition = definition }));
+
+    try testing.expectEqualStrings("not_found", try code(try operator.call("definition.read", .{ .definition = definition })));
+    try testing.expectEqualStrings("not_found", try code(try operator.call("definition.delete", .{ .definition = definition })));
+}
+
+test "a version that the storage does not take is refused, and nobody hears of it" {
+    var bench: Bench = .init(testing.allocator, &.{});
+    defer bench.deinit();
+
+    const memory = &bench.runtime.ports.storage.memory;
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const persona = .{ .persona = .{ .description = "Tall." } };
+    const first = try result(try operator.call("definition.put", .{ .name = "Ann", .body = persona }));
+
+    const edit = .{
+        .definition = (try get(first, &.{"definition"})).string,
+        .expect = (try get(first, &.{"version"})).string,
+        .name = "Ann",
+        .body = persona,
+    };
+
+    memory.capacity = memory.size;
+
+    const refused = try operator.call("definition.put", edit);
+
+    try testing.expectEqual(1, refused.len);
+    try testing.expectEqualStrings("failed", try code(refused));
+
+    // The version it was made from is still the latest.
+    memory.capacity = roomy_len;
+
+    _ = try result(try operator.call("definition.put", edit));
+}
+
 test "a tree that cannot be opened is refused by the reason" {
     const io = testing.io;
 
@@ -709,7 +815,7 @@ test "a tree that cannot be opened is refused by the reason" {
     var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &.{}, .{});
     defer bench.deinit();
 
-    const trees = bench.runtime.ports.storage.files.trees;
+    const trees = bench.runtime.ports.storage.files.dirs.get(.trees);
 
     var operator: Client = try .open(&bench, .operator);
 
@@ -747,7 +853,7 @@ test "a tree whose file takes no change and cannot be read again stays closed un
     const tree = (try get((try get(listed, &.{"trees"})).array.items[0], &.{"tree"})).string;
     const append = .{ .chat = scene.chat, .expect = scene.root, .author = scene.ann, .parts = .{say("Hello.")} };
 
-    const trees = bench.runtime.ports.storage.files.trees;
+    const trees = bench.runtime.ports.storage.files.dirs.get(.trees);
     const name = try std.mem.concat(bench.arena.allocator(), u8, &.{ tree, ".jsonl" });
 
     try trees.setFilePermissions(io, name, .fromMode(0o000), .{});

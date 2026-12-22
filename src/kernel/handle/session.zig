@@ -213,7 +213,7 @@ pub fn nodeAppend(step: *Step, role: Role, params: Command.NodeAppend) HandleErr
     return .{ .node = composed.node.id };
 }
 
-fn validName(limits: Limits, name: []const u8) bool {
+pub fn validName(limits: Limits, name: []const u8) bool {
     return name.len != 0 and name.len <= limits.name_len and std.unicode.utf8ValidateSlice(name);
 }
 

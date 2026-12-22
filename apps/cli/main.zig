@@ -18,8 +18,9 @@ const usage =
     \\Speaks the protocol as lines of JSON: commands on standard input,
     \\responses and events on standard output.
     \\
-    \\  --data <directory>     keep the trees in files in <directory>, which are
-    \\                         not encrypted; without it they end with the run
+    \\  --data <directory>     keep the trees and the definitions in files in
+    \\                         <directory>, which are not encrypted; without
+    \\                         it they end with the run
     \\
     \\  --script <file>        answer each generation from the script in <file>
     \\  --time <milliseconds>  start the clock at this time since the Unix epoch

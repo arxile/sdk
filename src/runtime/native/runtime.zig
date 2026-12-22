@@ -38,10 +38,19 @@ const wire = protocol.wire;
 /// of the kernel. The host sets them for the memory it has.
 pub const Options = struct {
     limits: kernel_zig.Limits = .{},
-    /// The bytes of one message of a client.
-    line_len: usize = 4 << 20,
+    /// The bytes of one message of a client. The longest is the one that
+    /// puts a version of a definition.
+    line_len: usize = 16 << 20,
     /// The bytes of an answer that do not yet form an item.
     pending_len: usize = 1 << 20,
+
+    comptime {
+        const options: Options = .{};
+
+        // What a client read it can put again, and the storage can hold.
+        std.debug.assert(options.limits.definition_len < options.line_len);
+        std.debug.assert(options.line_len < storage_zig.line_len);
+    }
 };
 
 /// What the runtime layer reaches the outside through. It owns them.
@@ -88,6 +97,7 @@ const Sink = struct {
 /// One line to a client.
 const Message = union(enum) {
     event: protocol.event.Event,
+    notice: protocol.notice.Notice,
     reply: struct { id: wire.RequestId, accepted: protocol.command.Reply },
     /// The id is null when the request was too malformed to have one.
     failure: struct { id: ?wire.RequestId, refused: Failure },
@@ -95,6 +105,7 @@ const Message = union(enum) {
     fn write(message: Message, writer: *Writer) Writer.Error!void {
         switch (message) {
             .event => |event| try wire.encodeEvent(writer, event),
+            .notice => |notice| try wire.encodeNotice(writer, notice),
             .reply => |reply| try wire.encodeReply(writer, reply.id, reply.accepted),
             .failure => |failure| try wire.encodeFailure(writer, failure.id, failure.refused),
         }
@@ -216,8 +227,8 @@ pub const Runtime = struct {
 
         // A step that fails leaves the state as it was, so the command is
         // refused and nothing else follows from it.
-        const output = runtime.step(.{ .command = .{ .connection = connection, .command = request.command } }) catch
-            return runtime.refuse(connection, request.id, .{ .code = .failed });
+        const output = runtime.ask(.{ .connection = connection, .command = request.command }) catch |err|
+            return runtime.refuse(connection, request.id, .{ .code = storage_zig.code(err) });
 
         const asked: Asked = .{ .connection = connection, .id = request.id };
 
@@ -278,6 +289,28 @@ pub const Runtime = struct {
         if (runtime.sinks.getPtr(connection)) |sink| sink.send(message);
     }
 
+    /// Gives the kernel a command, and once more when the kernel has to
+    /// know first which versions a definition has.
+    fn ask(runtime: *Runtime, sent: Input.Sent) storage_zig.ReadError!Output {
+        const output = try runtime.step(.{ .command = sent });
+
+        const definition = switch (output.answer.?) {
+            .reply, .refused => return output,
+            .lookup => |lookup| switch (lookup) {
+                .versions => |definition| definition,
+                .list, .open, .definitions, .definition => return output,
+            },
+        };
+
+        _ = runtime.step_arena.reset(.{ .retain_with_limit = retained_len });
+
+        const known = try runtime.ports.storage.index(runtime.step_arena.allocator(), definition);
+
+        try runtime.kernel.know(definition, known.kind, known.labels);
+
+        return runtime.step(.{ .command = sent });
+    }
+
     /// Answers a command from the storage.
     fn lookUp(runtime: *Runtime, asked: Asked, lookup: kernel_zig.Answer.Lookup) void {
         const reply = runtime.look(lookup) catch |err| return runtime.send(asked.connection, .{ .failure = .{
@@ -290,17 +323,23 @@ pub const Runtime = struct {
 
     /// The reply holds until the next step.
     fn look(runtime: *Runtime, lookup: kernel_zig.Answer.Lookup) storage_zig.ReadError!protocol.command.Reply {
-        switch (lookup) {
-            .list => {
-                _ = runtime.step_arena.reset(.{ .retain_with_limit = retained_len });
+        const storage = &runtime.ports.storage;
 
-                return .{ .@"tree.list" = try runtime.ports.storage.list(runtime.step_arena.allocator()) };
-            },
+        _ = runtime.step_arena.reset(.{ .retain_with_limit = retained_len });
+
+        const arena = runtime.step_arena.allocator();
+
+        switch (lookup) {
+            .list => return .{ .@"tree.list" = try storage.list(arena) },
             .open => |tree| {
                 try runtime.load(tree);
 
                 return .{ .@"tree.open" = .{} };
             },
+            .definitions => return .{ .@"definition.list" = try storage.definitions(arena) },
+            .definition => |named| return .{ .@"definition.read" = try storage.find(arena, named.definition, named.version) },
+            // `ask` answers it, and the kernel does not ask again.
+            .versions => unreachable,
         }
     }
 
@@ -343,9 +382,10 @@ pub const Runtime = struct {
     /// Carries out what a step yielded.
     fn settle(runtime: *Runtime, asked: ?Asked, output: Output) Error!void {
         // The storage takes the changes before anyone hears of them.
-        runtime.ports.storage.append(output.records) catch return runtime.undo(asked, output);
+        runtime.keep(output) catch return runtime.undo(asked, output);
 
         for (output.deliveries) |delivery| runtime.send(delivery.connection, .{ .event = delivery.event });
+        for (output.announcements) |given| runtime.send(given.connection, .{ .notice = given.notice });
 
         // The answer comes after the events of its command, so that a
         // client that has it has seen everything the command changed.
@@ -386,11 +426,30 @@ pub const Runtime = struct {
         }
     }
 
+    /// Stores what a step changed.
+    fn keep(runtime: *Runtime, output: Output) storage_zig.AppendError!void {
+        const storage = &runtime.ports.storage;
+
+        try storage.append(output.records);
+
+        if (output.change) |change| try storage.change(change);
+    }
+
     /// Takes back a step whose changes the storage did not take. The tree
     /// leaves the state and is read again, as it was before the step. When
     /// it cannot be read either, it stays closed, and a client that needs
-    /// it opens it.
+    /// it opens it. A definition is read again by the command that needs it.
     fn undo(runtime: *Runtime, asked: ?Asked, output: Output) Error!void {
+        if (output.change) |change| {
+            runtime.kernel.forget(switch (change) {
+                inline else => |changed| changed.definition,
+            });
+
+            const command = asked.?;
+
+            return runtime.send(command.connection, .{ .failure = .{ .id = command.id, .refused = .{ .code = .failed } } });
+        }
+
         const tree = output.records[0].tree;
         const last = output.records[0].seq - 1;
 

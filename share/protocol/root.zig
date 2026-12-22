@@ -9,10 +9,12 @@ const std = @import("std");
 pub const version: u32 = 0;
 
 pub const command = @import("message/command.zig");
+pub const definition = @import("definition.zig");
 pub const event = @import("message/event.zig");
 pub const failure = @import("message/failure.zig");
 pub const id = @import("id.zig");
 pub const model = @import("model.zig");
+pub const notice = @import("message/notice.zig");
 pub const wire = @import("wire.zig");
 
 test {

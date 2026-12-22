@@ -18,15 +18,18 @@ pub const Code = enum(i32) {
     forbidden = -32001,
     /// The command names something that does not exist.
     not_found = -32002,
-    /// The head is not the expected one.
+    /// The head of the chat, or the latest version of the definition, is
+    /// not the expected one.
     conflict = -32003,
     /// The chat is generating.
     busy = -32004,
-    /// The tree holds as much as it may.
+    /// The tree or the definition holds as much as it may.
     full = -32005,
-    /// The storage holds the tree in a form that cannot be read.
+    /// The storage holds the tree or the definition in a form that cannot
+    /// be read.
     damaged = -32006,
-    /// A newer core wrote the tree, in a form this one does not know.
+    /// A newer core wrote the tree or the definition, in a form this one
+    /// does not know.
     newer = -32007,
     /// The core failed on its own account, and the state is as it was.
     failed = -32603,
@@ -34,6 +37,8 @@ pub const Code = enum(i32) {
 
 pub const Failure = struct {
     code: Code,
-    /// The current head, for `conflict`.
+    /// The current head, for a `conflict` of a chat.
     head: ?id.NodeId = null,
+    /// The latest version, for a `conflict` of a definition.
+    version: ?id.VersionId = null,
 };

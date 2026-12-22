@@ -242,6 +242,24 @@ fn scenario(sweep: Sweep) !usize {
 
     try testing.expectEqual(0, rig.kernel.trees.count());
 
+    // A definition with an element to name gets a second version, loses
+    // the first, and goes.
+    const body: protocol.definition.Body = .{ .card = .{ .greetings = &.{.{ .text = "Hello." }} } };
+
+    const first = (try rig.command(operator, .{ .@"definition.put" = .{ .name = "Bo", .body = body } })).@"definition.put";
+
+    _ = try rig.command(operator, .{ .@"definition.put" = .{
+        .definition = first.definition,
+        .expect = first.version,
+        .name = "Bo",
+        .body = body,
+    } });
+
+    _ = try rig.command(operator, .{ .@"definition.delete" = .{ .definition = first.definition, .version = first.version } });
+    _ = try rig.command(operator, .{ .@"definition.delete" = .{ .definition = first.definition } });
+
+    try testing.expectEqual(0, rig.kernel.definitions.count());
+
     return capacity;
 }
 

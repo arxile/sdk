@@ -1,24 +1,31 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The storage: where the changes of the trees are kept, a log for each
-//! tree. A host chooses one at its start.
+//! The storage: where the changes of the trees and the versions of the
+//! definitions are kept, a log for each. A host chooses one at its start.
 
 const std = @import("std");
 const kernel_zig = @import("kernel");
 const protocol = @import("protocol");
 
+const definition_zig = @import("storage/definition.zig");
 const log_zig = @import("storage/log.zig");
+const tree_zig = @import("storage/tree.zig");
 
 pub const Files = @import("storage/files.zig").Files;
 pub const Memory = @import("storage/memory.zig").Memory;
 
 pub const AppendError = log_zig.AppendError;
 pub const ReadError = log_zig.ReadError;
+pub const line_len = log_zig.line_len;
 
 const Allocator = std.mem.Allocator;
+const DefinitionId = protocol.id.DefinitionId;
+const DefinitionList = Reply.DefinitionList;
 const Event = protocol.event.Event;
+const Reply = protocol.command.Reply;
 const TreeId = protocol.id.TreeId;
-const TreeList = protocol.command.Reply.TreeList;
+const TreeList = Reply.TreeList;
+const VersionId = protocol.id.VersionId;
 
 pub const Storage = union(enum) {
     memory: Memory,
@@ -36,8 +43,10 @@ pub const Storage = union(enum) {
     pub fn append(storage: *Storage, records: []const Event) AppendError!void {
         if (records.len == 0) return;
 
+        const step: tree_zig.Step = .{ .records = records };
+
         switch (storage.*) {
-            inline else => |*chosen| try chosen.append(records),
+            inline else => |*chosen| try chosen.append(.of(.trees, records[0].tree), step),
         }
     }
 
@@ -45,27 +54,30 @@ pub const Storage = union(enum) {
     /// step at the end of the log that was never acknowledged is gone from
     /// it after.
     pub fn load(storage: *Storage, restore: *kernel_zig.Restore) ReadError!void {
+        const replay: tree_zig.Replay = .{ .gpa = storage.allocator(), .restore = restore };
+
         switch (storage.*) {
-            inline else => |*chosen| try chosen.load(restore),
+            inline else => |*chosen| try chosen.read(.of(.trees, restore.id), replay),
         }
     }
 
-    /// What the storage holds, for a client to choose from. It takes the
-    /// first step of each tree, which names its participants and chats, and
-    /// lives in `arena`.
+    /// The trees the storage holds, for a client to choose from. It takes
+    /// the first step of each and lives in `arena`.
     pub fn list(storage: *Storage, arena: Allocator) ReadError!TreeList {
-        const ids = switch (storage.*) {
-            inline else => |*chosen| try chosen.list(arena),
-        };
-
-        std.mem.sortUnstable(TreeId, ids, {}, precedes);
-
         var trees: std.ArrayList(TreeList.Listed) = .empty;
         var unreadable: std.ArrayList(TreeList.Unreadable) = .empty;
 
-        for (ids) |id| {
-            if (storage.glance(arena, id)) |listed| {
-                try trees.append(arena, listed);
+        for (try storage.keys(arena, .trees)) |key| {
+            const id: TreeId = .{ .bytes = key.id };
+
+            var glance: tree_zig.Glance = .{ .gpa = storage.allocator(), .arena = arena, .id = id };
+
+            const looked: ReadError!void = switch (storage.*) {
+                inline else => |*chosen| chosen.glance(key, &glance),
+            };
+
+            if (looked) |_| {
+                try trees.append(arena, glance.listed);
             } else |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 // Its creation was refused, and it is removed only now.
@@ -77,40 +89,148 @@ pub const Storage = union(enum) {
         return .{ .trees = trees.items, .unreadable = unreadable.items };
     }
 
-    fn glance(storage: *Storage, arena: Allocator, id: TreeId) ReadError!TreeList.Listed {
-        const records = switch (storage.*) {
-            inline else => |*chosen| try chosen.first(arena, id),
+    /// Stores what one step did to a definition: a version, or a removal.
+    pub fn change(storage: *Storage, changed: kernel_zig.Change) AppendError!void {
+        switch (changed) {
+            .added => |added| {
+                const step: definition_zig.Step = .{ .added = added };
+
+                switch (storage.*) {
+                    inline else => |*chosen| try chosen.append(.of(.definitions, added.definition), step),
+                }
+            },
+            .removed => |removed| {
+                const key: Key = .of(.definitions, removed.definition);
+
+                const version = removed.version orelse return switch (storage.*) {
+                    inline else => |*chosen| chosen.remove(key),
+                };
+
+                const without: definition_zig.Without = .{ .gpa = storage.allocator(), .removed = version };
+
+                switch (storage.*) {
+                    inline else => |*chosen| try chosen.rewrite(key, without),
+                }
+            },
+        }
+    }
+
+    /// Which versions a definition has, for a change that follows. It lives
+    /// in `arena`.
+    pub fn index(storage: *Storage, arena: Allocator, id: DefinitionId) ReadError!Known {
+        const reader = try storage.look(arena, id, .none);
+
+        return .{ .kind = reader.kind, .labels = reader.labels.items };
+    }
+
+    /// One version of a definition, the latest when none is named, and
+    /// which others there are.
+    pub fn find(storage: *Storage, arena: Allocator, id: DefinitionId, version: ?VersionId) ReadError!Reply.DefinitionRead {
+        const reader = try storage.look(arena, id, if (version) |one| .{ .one = one } else .latest);
+
+        return .{ .version = reader.found orelse return error.NotFound, .versions = reader.labels.items };
+    }
+
+    fn look(
+        storage: *Storage,
+        arena: Allocator,
+        id: DefinitionId,
+        wanted: definition_zig.Index.Wanted,
+    ) ReadError!definition_zig.Index {
+        var reader: definition_zig.Index = .{ .gpa = storage.allocator(), .arena = arena, .wanted = wanted };
+
+        switch (storage.*) {
+            inline else => |*chosen| try chosen.read(.of(.definitions, id), &reader),
+        }
+
+        return reader;
+    }
+
+    /// The definitions the storage holds, each by its latest version. It
+    /// lives in `arena`.
+    pub fn definitions(storage: *Storage, arena: Allocator) ReadError!DefinitionList {
+        var listed: std.ArrayList(DefinitionList.Listed) = .empty;
+        var unreadable: std.ArrayList(DefinitionList.Unreadable) = .empty;
+
+        for (try storage.keys(arena, .definitions)) |key| {
+            const id: DefinitionId = .{ .bytes = key.id };
+
+            var reader: definition_zig.Index = .{ .gpa = storage.allocator(), .arena = arena };
+
+            const looked: ReadError!void = switch (storage.*) {
+                inline else => |*chosen| chosen.glance(key, &reader),
+            };
+
+            if (looked) |_| {
+                const labels = reader.labels.items;
+
+                try listed.append(arena, .{
+                    .definition = id,
+                    .kind = reader.kind,
+                    .latest = labels[labels.len - 1],
+                    .versions = labels.len,
+                });
+            } else |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.NotFound => {},
+                else => |other| try unreadable.append(arena, .{ .definition = id, .code = code(other) }),
+            }
+        }
+
+        return .{ .definitions = listed.items, .unreadable = unreadable.items };
+    }
+
+    /// The logs on one shelf in the order in which they were begun.
+    fn keys(storage: *Storage, arena: Allocator, shelf: Shelf) ReadError![]Key {
+        const found = switch (storage.*) {
+            inline else => |*chosen| try chosen.list(arena, shelf),
         };
 
-        if (!records[0].tree.eql(id) or records[0].body != .@"tree.created") return error.Damaged;
+        std.mem.sortUnstable(Key, found, {}, precedes);
 
-        const participants = records[0].body.@"tree.created".participants;
+        return found;
+    }
 
-        var chats: std.ArrayList(TreeList.Listed.Chat) = .empty;
-
-        for (records[1..]) |record| {
-            if (record.body != .@"chat.created") continue;
-
-            const chat = record.body.@"chat.created".chat;
-
-            try chats.append(arena, .{ .id = chat.id, .name = chat.name });
-        }
-
-        // The parser takes a text written as an array of its bytes, which
-        // need not be characters.
-        for (participants) |participant| {
-            if (!std.unicode.utf8ValidateSlice(participant.name)) return error.Damaged;
-        }
-
-        for (chats.items) |chat| {
-            if (!std.unicode.utf8ValidateSlice(chat.name)) return error.Damaged;
-        }
-
-        return .{ .tree = id, .participants = participants, .chats = chats.items };
+    fn allocator(storage: *const Storage) Allocator {
+        return switch (storage.*) {
+            inline else => |*chosen| chosen.gpa,
+        };
     }
 };
 
-/// How a client is told that a tree cannot be read.
+/// Which versions a definition has, in the order they were made.
+pub const Known = struct {
+    kind: protocol.definition.Kind,
+    labels: []const protocol.definition.Label,
+};
+
+/// Where a log stands. A storage of files names a directory for each.
+pub const Shelf = enum { definitions, trees };
+
+/// Names a log.
+pub const Key = struct {
+    shelf: Shelf,
+    /// The id of what the log holds.
+    id: [16]u8,
+
+    pub const text_len: usize = TreeId.text_len;
+
+    fn of(shelf: Shelf, id: anytype) Key {
+        return .{ .shelf = shelf, .id = id.bytes };
+    }
+
+    pub fn toText(key: Key) [text_len]u8 {
+        return (TreeId{ .bytes = key.id }).toText();
+    }
+
+    pub fn fromText(shelf: Shelf, text: []const u8) ?Key {
+        const id = TreeId.fromText(text) catch return null;
+
+        return .of(shelf, id);
+    }
+};
+
+/// How a client is told that a log cannot be read.
 pub fn code(err: ReadError) protocol.failure.Code {
     return switch (err) {
         error.Damaged => .damaged,
@@ -121,10 +241,10 @@ pub fn code(err: ReadError) protocol.failure.Code {
 }
 
 /// An id begins with the time it was made at.
-fn precedes(context: void, a: TreeId, b: TreeId) bool {
+fn precedes(context: void, a: Key, b: Key) bool {
     _ = context;
 
-    return std.mem.lessThan(u8, &a.bytes, &b.bytes);
+    return std.mem.lessThan(u8, &a.id, &b.id);
 }
 
 const testing = std.testing;
@@ -300,6 +420,153 @@ test "a step that a crash cut is gone once its tree is loaded, and the next one 
     try testing.expectEqual(4, try changes(&storage, early));
 }
 
+const persona: DefinitionId = .{ .bytes = @splat(0x21) };
+const older: VersionId = .{ .bytes = @splat(0x31) };
+const newer: VersionId = .{ .bytes = @splat(0x32) };
+
+fn adding(id: VersionId, description: []const u8) kernel_zig.Change {
+    return .{ .added = .{ .definition = persona, .first = id.eql(older), .version = .{
+        .id = id,
+        .parent = if (id.eql(older)) null else older,
+        .created = 1,
+        .name = "Ann",
+        .body = .{ .persona = .{ .description = description } },
+    } } };
+}
+
+fn removing(version: ?VersionId) kernel_zig.Change {
+    return .{ .removed = .{ .definition = persona, .version = version } };
+}
+
+/// What every storage does alike with a definition.
+fn expectDefined(storage: *Storage) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+
+    const arena = arena_state.allocator();
+
+    try testing.expectError(error.NotFound, storage.index(arena, persona));
+    try testing.expectError(error.NotStored, storage.change(adding(newer, "Taller.")));
+    try testing.expectError(error.NotStored, storage.change(removing(older)));
+
+    try storage.change(adding(older, "Tall."));
+    try testing.expectError(error.NotStored, storage.change(adding(older, "Tall.")));
+    try storage.change(adding(newer, "Taller."));
+
+    const known = try storage.index(arena, persona);
+
+    try testing.expectEqual(.persona, known.kind);
+    try testing.expectEqual(2, known.labels.len);
+
+    const latest = try storage.find(arena, persona, null);
+    const first = try storage.find(arena, persona, older);
+
+    try testing.expectEqualStrings("Taller.", latest.version.body.persona.description.?);
+    try testing.expectEqualStrings("Tall.", first.version.body.persona.description.?);
+    try testing.expectEqual(2, first.versions.len);
+    try testing.expectError(error.NotFound, storage.find(arena, persona, .{ .bytes = @splat(0x33) }));
+
+    const listed = try storage.definitions(arena);
+
+    try testing.expectEqual(1, listed.definitions.len);
+    try testing.expectEqual(newer, listed.definitions[0].latest.id);
+    try testing.expectEqual(2, listed.definitions[0].versions);
+
+    // A definition is no tree.
+    try testing.expectEqual(0, (try storage.list(arena)).trees.len);
+
+    try storage.change(removing(older));
+    try testing.expectError(error.NotFound, storage.find(arena, persona, older));
+    try testing.expectEqualStrings("Taller.", (try storage.find(arena, persona, null)).version.body.persona.description.?);
+
+    try storage.change(removing(null));
+    try testing.expectError(error.NotFound, storage.find(arena, persona, null));
+    try testing.expectEqual(0, (try storage.definitions(arena)).definitions.len);
+}
+
+test "a storage in memory keeps the versions of a definition" {
+    var storage: Storage = .{ .memory = .init(testing.allocator, 1 << 20) };
+    defer storage.deinit();
+
+    try expectDefined(&storage);
+    try testing.expectEqual(0, storage.memory.size);
+}
+
+test "a storage of files keeps the versions of a definition, and nothing of a removed one" {
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var storage: Storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") };
+    defer storage.deinit();
+
+    try expectDefined(&storage);
+
+    try storage.change(adding(older, "A secret."));
+    try storage.change(adding(newer, "Taller."));
+    try storage.change(removing(older));
+
+    const path = "data/definitions/21212121-2121-2121-2121-212121212121.jsonl";
+    const left = try tmp.dir.readFileAlloc(io, path, testing.allocator, .limited(1 << 12));
+    defer testing.allocator.free(left);
+
+    try testing.expect(std.mem.find(u8, left, "A secret.") == null);
+    try testing.expect(std.mem.find(u8, left, "Taller.") != null);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "data/definitions/draft", .{}));
+}
+
+test "a draft that a crash left does not outlive the definition it holds" {
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const path = "data/definitions/draft";
+
+    {
+        var storage: Storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") };
+        defer storage.deinit();
+
+        try storage.change(adding(older, "A secret."));
+
+        // One that could not be removed while the storage lives.
+        try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "A secret." });
+        try storage.change(removing(null));
+        try testing.expectError(error.FileNotFound, tmp.dir.access(io, path, .{}));
+
+        try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "A secret." });
+    }
+
+    var storage: Storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") };
+    defer storage.deinit();
+
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, path, .{}));
+}
+
+test "a version that the disk does not let go stays, and the log is whole" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var storage: Storage = .{ .files = try .init(testing.allocator, Faults.io(), tmp.dir, "data") };
+    defer storage.deinit();
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    try storage.change(adding(older, "Tall."));
+    try storage.change(adding(newer, "Taller."));
+
+    Faults.write = true;
+    defer Faults.write = false;
+
+    try testing.expectError(error.NotStored, storage.change(removing(older)));
+
+    Faults.write = false;
+
+    try testing.expectEqual(2, (try storage.index(arena.allocator(), persona)).labels.len);
+}
+
 /// The system of a test whose disk fails when the test says.
 const Faults = struct {
     /// A write moves its bytes and fails after.
@@ -393,7 +660,7 @@ test "a damaged file keeps the step at its end that was cut" {
     // The tree has no chat, which only the end of the records can tell.
     try storage.append((comptime steps(early))[0][0..1]);
 
-    const trees = storage.files.trees;
+    const trees = storage.files.dirs.get(.trees);
     const name = "11111111-1111-1111-1111-111111111111.jsonl";
     const before = (try trees.statFile(io, name, .{})).size;
 
@@ -419,7 +686,7 @@ test "a file that cannot be read is told apart from the others and stays as it i
 
     try storage.append((comptime steps(early))[0]);
 
-    const trees = storage.files.trees;
+    const trees = storage.files.dirs.get(.trees);
     const damaged = "{\"format\":\"arxile.tree\",\"version\":1}\nnonsense\n[]\n";
 
     try trees.writeFile(io, .{ .sub_path = "12121212-1212-1212-1212-121212121212.jsonl", .data = damaged });

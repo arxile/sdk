@@ -7,8 +7,10 @@
 
 const std = @import("std");
 
+const Definition = @import("state/definition.zig").Definition;
 const Generation = @import("state/generation.zig").Generation;
 const Tree = @import("state/tree.zig").Tree;
+const VersionId = @import("protocol").id.VersionId;
 const kernel_zig = @import("kernel.zig");
 
 const Kernel = kernel_zig.Kernel;
@@ -16,7 +18,8 @@ const Kernel = kernel_zig.Kernel;
 comptime {
     // The allocators, the arena, the limits, and the measure are no state:
     // the first three hold memory, and the last two are set once.
-    expectFields(Kernel, &.{ "gpa", "limits", "measure", "connections", "trees", "chats", "participants", "generations" });
+    expectFields(Kernel, &.{ "gpa", "limits", "measure", "connections", "trees", "chats", "participants", "generations", "definitions" });
+    expectFields(Definition, &.{ "kind", "versions" });
     expectFields(kernel_zig.Connection, &.{ "role", "stage" });
     expectFields(Tree, &.{ "gpa", "arena", "id", "root", "seq", "size", "participants", "nodes", "chats" });
     expectFields(Tree.Chat, &.{ "chat", "state" });
@@ -68,6 +71,12 @@ pub fn fingerprint(kernel: *const Kernel) u64 {
             mix(&hasher, part.hidden);
             mixText(&hasher, part.text.items);
         }
+    }
+
+    for (kernel.definitions.keys(), kernel.definitions.values()) |id, definition| {
+        hasher.update(&id.bytes);
+        mix(&hasher, @backingInt(definition.kind));
+        mixDeep(&hasher, @as([]const VersionId, definition.versions.items));
     }
 
     return hasher.final();
