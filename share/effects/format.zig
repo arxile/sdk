@@ -72,9 +72,11 @@ pub const Header = struct {
     value: []const u8,
 };
 
-/// A call as the transport makes it.
+/// A call as the transport makes it. The transport refuses one that would
+/// leave the endpoint, or whose path or headers hold the end of a line.
 pub const Call = struct {
-    /// What follows the address of the connection.
+    /// What follows the address of the connection: nothing, or a path that
+    /// begins with a slash.
     path: []const u8 = "",
     headers: []const Header = &.{},
     /// Null for a call that carries no key.
@@ -178,7 +180,8 @@ pub const Stream = struct {
 
         const framed = try format.frame(stream.scan, chunk);
 
-        std.debug.assert(framed.done <= chunk.len);
+        // The format broke its word.
+        if (framed.done > chunk.len) return error.Malformed;
 
         if (framed.done == 0) {
             // Checked before the bytes are kept, so that an answer of one
@@ -304,6 +307,16 @@ pub const check = if (@import("builtin").is_test) struct {
         }
     }
 
+    /// Expects that none of `answers` can be read.
+    pub fn expectMalformed(format: Format, answers: []const []const u8) !void {
+        for (answers) |answer| {
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+
+            try testing.expectError(error.Malformed, read(arena.allocator(), format, &.{answer}));
+        }
+    }
+
     /// An input for `fuzz`, as that takes it apart again: the length of
     /// the text, the text, and where it is cut.
     pub fn seed(comptime text: []const u8, comptime cut: u64) []const u8 {
@@ -408,6 +421,20 @@ test "a stream joins a frame once it is whole, and hands out nothing after the e
     try testing.expectEqualStrings("two", items[1].delta.text);
     try testing.expectEqualStrings("three", items[2].delta.text);
     try testing.expectEqual(.finished, items[3]);
+}
+
+test "a format that finds more in a chunk than the chunk holds fails the stream" {
+    const Lying = struct {
+        fn frame(scan: Scan, chunk: []const u8) error{Malformed}!Framed {
+            return .{ .scan = scan, .done = chunk.len + 1 };
+        }
+    };
+
+    var format = Lines.format;
+
+    format.frame = Lying.frame;
+
+    try check.expectMalformed(format, &.{ "one\n", "" });
 }
 
 test "the end of a stream ends an answer that no item ended, and loses the frame it cut short" {

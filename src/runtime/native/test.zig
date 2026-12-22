@@ -933,6 +933,62 @@ test "a stream that ends ends its generation as the format of the provider says"
     try testing.expectEqual(0, bench.runtime.calls.count());
 }
 
+test "an answer is read in the format its request was written in" {
+    const whole = spoken("end_turn");
+
+    const script = [_]transport.Answer{
+        &.{ .{ .chunk = whole[0..150] }, .hold, .{ .chunk = whole[150..] } },
+        &.{ .hold, .{ .refuse = .{
+            .status = 500,
+            .body = "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"No.\"}}",
+        } } },
+    };
+
+    var bench: Bench = .initFor(testing.allocator, .{}, 1 << 20, &script, messages);
+    defer bench.deinit();
+
+    const arena = bench.arena.allocator();
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const scene = try Scene.set(&operator);
+
+    // The host turns to another format while an answer is on its way, and
+    // the next command lets the answer go on.
+    const other: runtime_zig.Provider = .{ .format = extensions.chat_completions.format, .target = messages.target };
+    const command = .{ .chat = scene.chat, .limit = 1 };
+
+    _ = try scene.generate(&operator, scene.root);
+
+    bench.runtime.provider = other;
+
+    _ = try operator.call("chat.read", command);
+
+    try bench.runtime.pump();
+
+    const read = try operator.lines();
+    const added = try events(arena, read, "node.added");
+
+    try testing.expectEqual(1, (try events(arena, read, "generation.finished")).len);
+    try testing.expectEqual(1, added.len);
+
+    bench.runtime.provider = messages;
+
+    _ = try scene.generate(&operator, (try get(added[0], &.{ "node", "id" })).string);
+
+    bench.runtime.provider = other;
+
+    _ = try operator.call("chat.read", command);
+
+    try bench.runtime.pump();
+
+    const refused = try events(arena, try operator.lines(), "generation.failed");
+
+    // Only the format of the request knows the name of this fault, and the
+    // status says something else.
+    try testing.expectEqualStrings("auth", (try get(refused[0], &.{"category"})).string);
+}
+
 /// What a client sends to a runtime layer whose clock and entropy are
 /// those of the two tests below: a tree, a turn of Ann, and a generation
 /// as Bo. The ids follow from the seed, so the commands can name them.

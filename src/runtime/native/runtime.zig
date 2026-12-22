@@ -122,6 +122,9 @@ const Message = union(enum) {
 
 /// A call to a provider that is in progress.
 const Call = struct {
+    /// The format the request was written in, which reads the answer
+    /// whatever the next request is written in.
+    format: effects.format.Format,
     /// What the call carries of its answer from chunk to chunk.
     stream: effects.format.Stream = .{},
 };
@@ -348,6 +351,8 @@ pub const Runtime = struct {
             // The transport is as busy as the host allows, which a client
             // answers by trying again, as it does a provider that is busy.
             error.TooManyCalls => try runtime.fail(generation, .unavailable),
+            // The format broke its word, which is no fault of the provider.
+            error.InvalidCall => try runtime.fail(generation, .internal),
             error.OutOfMemory, error.ConcurrencyUnavailable => try runtime.abandon(generation),
         }
     }
@@ -361,7 +366,7 @@ pub const Runtime = struct {
                 try runtime.calls.ensureUnusedCapacity(runtime.gpa, 1);
                 try runtime.ports.transport.start(&runtime.inbox, generate.generation, call);
 
-                runtime.calls.putAssumeCapacityNoClobber(generate.generation, .{});
+                runtime.calls.putAssumeCapacityNoClobber(generate.generation, .{ .format = provider.format });
             },
             .cancel => |cancel| runtime.drop(cancel.generation),
         }
@@ -381,31 +386,31 @@ pub const Runtime = struct {
         const generation = event.generation;
 
         // The call was dropped while its event was on the way.
-        if (!runtime.calls.contains(generation)) return;
+        const call = runtime.calls.getPtr(generation) orelse return;
 
         switch (event.what) {
-            .chunk => |bytes| try runtime.decode(generation, bytes),
-            .ended => try runtime.end(generation),
+            .chunk => |bytes| try runtime.decode(generation, call, bytes),
+            .ended => try runtime.end(generation, call),
             .failed => |category| try runtime.fail(generation, .{ .category = category }),
             .refused => |refused| {
                 _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
 
                 // The words of the fault lie in the scratch arena and in
                 // the body, which both outlast the step that takes them.
-                const fault = runtime.provider.format.refuse(runtime.scratch.allocator(), refused.status, refused.body);
+                const fault = call.format.refuse(runtime.scratch.allocator(), refused.status, refused.body);
 
                 try runtime.fail(generation, fault);
             },
         }
     }
 
-    fn decode(runtime: *Runtime, generation: GenerationId, bytes: []const u8) Error!void {
+    /// `call` is gone once an item of the chunk ended it.
+    fn decode(runtime: *Runtime, generation: GenerationId, call: *Call, bytes: []const u8) Error!void {
         _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
 
-        const stream = &runtime.calls.getPtr(generation).?.stream;
         const limit = runtime.options.pending_len;
 
-        const next = stream.next(runtime.gpa, runtime.scratch.allocator(), runtime.provider.format, bytes, limit) catch |err| switch (err) {
+        const next = call.stream.next(runtime.gpa, runtime.scratch.allocator(), call.format, bytes, limit) catch |err| switch (err) {
             error.OutOfMemory => return runtime.abandon(generation),
             error.Malformed => return runtime.fail(generation, .invalid_response),
         };
@@ -432,12 +437,10 @@ pub const Runtime = struct {
 
     /// Ends a generation whose stream ended before an item ended its
     /// answer, as its format says such an answer ends.
-    fn end(runtime: *Runtime, generation: GenerationId) Error!void {
+    fn end(runtime: *Runtime, generation: GenerationId, call: *Call) Error!void {
         _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
 
-        const stream = &runtime.calls.getPtr(generation).?.stream;
-
-        const ended = stream.end(runtime.scratch.allocator(), runtime.provider.format) catch |err| switch (err) {
+        const ended = call.stream.end(runtime.scratch.allocator(), call.format) catch |err| switch (err) {
             error.OutOfMemory => return runtime.abandon(generation),
             // What a format remembers is its own writing, so the fault is
             // none of the provider.

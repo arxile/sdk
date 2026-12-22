@@ -91,6 +91,45 @@ pub const Endpoint = struct {
     }
 };
 
+/// Whether a call stays with its endpoint. The address of the endpoint was
+/// checked without the path that a format writes after it, and a path that
+/// begins with anything but a slash would go on in the name of the host,
+/// which then receives the key. The end of a line in the path or in a
+/// header would begin a header that nobody checked.
+fn sound(call: effects.format.Call) bool {
+    if (call.path.len != 0 and call.path[0] != '/') return false;
+
+    for (call.path) |byte| {
+        if (!std.ascii.isGraphical(byte)) return false;
+    }
+
+    for (call.headers) |header| {
+        if (!named(header.name) or !valued(header.value)) return false;
+    }
+
+    const key = call.key orelse return true;
+
+    return named(key.header) and valued(key.prefix);
+}
+
+/// Whether a text is the name of a header (RFC 9110, section 5.6.2).
+fn named(text: []const u8) bool {
+    for (text) |byte| {
+        if (!std.ascii.isAlphanumeric(byte) and std.mem.findScalar(u8, "!#$%&'*+-.^_`|~", byte) == null) return false;
+    }
+
+    return text.len != 0;
+}
+
+/// Whether a text can be the value of a header, or a part of one.
+fn valued(text: []const u8) bool {
+    for (text) |byte| {
+        if (!std.ascii.isPrint(byte) and byte != '\t') return false;
+    }
+
+    return true;
+}
+
 /// The bounds of what a call takes. The host sets them.
 pub const Limits = struct {
     /// How long a provider may stay silent before its call ends as
@@ -127,6 +166,8 @@ pub const Http = struct {
     pub const StartError = Allocator.Error || Io.ConcurrentError || error{
         /// As many calls live as the host allows.
         TooManyCalls,
+        /// The call would leave the endpoint, or is no HTTP.
+        InvalidCall,
     };
 
     pub fn init(gpa: Allocator, io: Io, endpoint: Endpoint, limits: Limits) Http {
@@ -165,6 +206,8 @@ pub const Http = struct {
         generation: GenerationId,
         call: effects.format.Call,
     ) StartError!void {
+        if (!sound(call)) return error.InvalidCall;
+
         if (http.live.load(.acquire) >= http.limits.calls) return error.TooManyCalls;
 
         try http.tasks.ensureUnusedCapacity(http.gpa, 1);
@@ -613,6 +656,35 @@ test "an answer arrives as it is sent, and the call carries its key and names it
     try testing.expectEqualStrings(client_name, seen.agent.?);
     try testing.expectEqualStrings("application/json", seen.content_type.?);
     try testing.expectEqualStrings("identity", seen.accept_encoding.?);
+}
+
+test "a call that would leave its endpoint, or that is no HTTP, does not begin" {
+    var bench: Bench = undefined;
+
+    try bench.start(&.{}, "secret", Bench.patient);
+    defer bench.deinit();
+
+    const calls = [_]effects.format.Call{
+        .{ .path = ".example.org/v1", .body = "" },
+        .{ .path = "@example.org/v1", .body = "" },
+        .{ .path = ":81/v1", .body = "" },
+        .{ .path = "?v1", .body = "" },
+        .{ .path = "/v1\r\nx-other: 1", .body = "" },
+        .{ .path = "/v 1", .body = "" },
+        .{ .headers = &.{.{ .name = "x-one", .value = "1\r\nx-other: 1" }}, .body = "" },
+        .{ .headers = &.{.{ .name = "x-one: 1\r\nx-other", .value = "1" }}, .body = "" },
+        .{ .headers = &.{.{ .name = "", .value = "1" }}, .body = "" },
+        .{ .key = .{ .header = "x one" }, .body = "" },
+        .{ .key = .{ .header = "x-one", .prefix = "\n" }, .body = "" },
+    };
+
+    for (calls) |call| {
+        try testing.expectError(error.InvalidCall, bench.http.start(&bench.inbox, Bench.generation, call));
+    }
+
+    try testing.expectEqual(0, bench.http.live.load(.acquire));
+    try testing.expect(sound(Bench.asked));
+    try testing.expect(sound(.{ .body = "" }));
 }
 
 test "an endpoint without a key is sent none" {
