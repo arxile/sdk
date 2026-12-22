@@ -86,6 +86,16 @@ pub const Item = union(enum) {
         pub const rate_limited: Fault = .{ .category = .rate_limited };
         pub const refused: Fault = .{ .category = .refused };
         pub const unavailable: Fault = .{ .category = .unavailable };
+
+        comptime {
+            for (std.enums.values(Category)) |named| {
+                const fault: Fault = @field(Fault, @tagName(named));
+
+                if (fault.category != named or fault.message.len != 0) {
+                    @compileError("`Fault." ++ @tagName(named) ++ "` is not the fault of that category alone");
+                }
+            }
+        }
     };
 
     /// Text added to one part of the node being generated.
@@ -101,13 +111,4 @@ pub const Item = union(enum) {
 
 test {
     std.testing.refAllDecls(@This());
-}
-
-test "every category names the fault that says nothing more" {
-    inline for (comptime std.meta.tags(Category)) |category| {
-        const fault: Item.Fault = @field(Item.Fault, @tagName(category));
-
-        try std.testing.expectEqual(category, fault.category);
-        try std.testing.expectEqualStrings("", fault.message);
-    }
 }

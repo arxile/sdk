@@ -318,13 +318,14 @@ pub const Runtime = struct {
         // and a step takes back the memory `output` lies in.
         var stillborn: ?struct { GenerationId, transport_zig.Transport.StartError } = null;
 
-        for (output.effects) |request| {
-            runtime.execute(request) catch |err| {
+        for (output.effects) |request| switch (request) {
+            .generate => |generate| runtime.begin(generate) catch |err| {
                 std.debug.assert(stillborn == null);
 
-                stillborn = .{ request.generate.generation, err };
-            };
-        }
+                stillborn = .{ generate.generation, err };
+            },
+            .cancel => |cancel| runtime.drop(cancel.generation),
+        };
 
         const generation, const fault = stillborn orelse return;
 
@@ -338,19 +339,14 @@ pub const Runtime = struct {
         }
     }
 
-    fn execute(runtime: *Runtime, request: effects.Request) transport_zig.Transport.StartError!void {
-        switch (request) {
-            .generate => |generate| {
-                const provider = runtime.provider;
-                const call = try provider.format.encode(runtime.step_arena.allocator(), provider.target, generate);
+    fn begin(runtime: *Runtime, generate: effects.Request.Generate) transport_zig.Transport.StartError!void {
+        const provider = runtime.provider;
+        const call = try provider.format.encode(runtime.step_arena.allocator(), provider.target, generate);
 
-                try runtime.calls.ensureUnusedCapacity(runtime.gpa, 1);
-                try runtime.ports.transport.start(&runtime.inbox, generate.generation, call);
+        try runtime.calls.ensureUnusedCapacity(runtime.gpa, 1);
+        try runtime.ports.transport.start(&runtime.inbox, generate.generation, call);
 
-                runtime.calls.putAssumeCapacityNoClobber(generate.generation, .{ .format = provider.format });
-            },
-            .cancel => |cancel| runtime.drop(cancel.generation),
-        }
+        runtime.calls.putAssumeCapacityNoClobber(generate.generation, .{ .format = provider.format });
     }
 
     /// Ends a call on this side. One that has ended is passed over.

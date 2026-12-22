@@ -31,7 +31,7 @@ const line_ends: []const u8 = "\r\n";
 /// Where the scan of a stream stands between two of its bytes.
 const Position = enum(u64) {
     /// Before the first byte, where the mark may begin.
-    fresh = 0,
+    fresh = @backingInt(Scan.start),
     /// After the first and after the second byte of the mark.
     mark1,
     mark2,

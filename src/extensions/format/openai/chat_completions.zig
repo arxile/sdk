@@ -256,6 +256,8 @@ test "a request becomes the body of a call that names how its key travels" {
     try testing.expectEqualStrings("authorization", call.key.?.header);
     try testing.expectEqualStrings("Bearer ", call.key.?.prefix);
     try testing.expectEqual(1, call.headers.len);
+    try testing.expectEqualStrings("content-type", call.headers[0].name);
+    try testing.expectEqualStrings("application/json", call.headers[0].value);
 
     try testing.expectEqualStrings(
         "{\"model\":\"a-model\",\"max_completion_tokens\":512,\"stream\":true," ++

@@ -119,22 +119,28 @@ pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.E
         if (sees(viewer, part.visibility)) try visible.append(arena, part);
     }
 
-    var projected = node;
-
-    projected.parts = visible.items;
-
     // The counts of a request measure what its speaker sees, hidden parts
     // included, and where its window begins depends on them, so another
     // participant could take the size of what is hidden from it out of
     // either.
-    if (projected.provenance) |*provenance| {
-        if (!viewer.eql(node.author.?)) {
-            provenance.first = null;
-            provenance.input = null;
-        }
-    }
+    const provenance: ?model.Provenance = if (node.provenance) |made|
+        if (viewer.eql(node.author.?)) made else .{ .assembler = made.assembler, .first = null, .input = null }
+    else
+        null;
 
-    return projected;
+    // Named field by field and not copied whole: a field that a node gains
+    // does not compile here, or is withheld when it has a default, until
+    // someone decides that a participant may see it.
+    return .{
+        .id = node.id,
+        .parent = node.parent,
+        .author = node.author,
+        .parts = visible.items,
+        .created = node.created,
+        .origin = node.origin,
+        .incomplete = node.incomplete,
+        .provenance = provenance,
+    };
 }
 
 /// The parts of a node in memory that a tree owns.
@@ -268,9 +274,9 @@ test "what a provenance tells of its request reaches its author and an operator 
         .parent = first,
         .author = author,
         .parts = &.{.{ .visibility = .all, .content = .{ .text = "Hello." } }},
-        .created = 0,
-        .origin = .plain,
-        .incomplete = false,
+        .created = 7,
+        .origin = .{ .copy_of = first },
+        .incomplete = true,
         .provenance = .{ .assembler = 1, .first = first, .input = .{ .estimate = 40, .reported = 44 } },
     };
 
@@ -278,7 +284,13 @@ test "what a provenance tells of its request reaches its author and an operator 
     const for_author = try project(arena.allocator(), node, .{ .participant = author });
     const for_other = try project(arena.allocator(), node, .{ .participant = other });
 
-    try testing.expectEqualDeep(node.provenance, for_operator.provenance);
-    try testing.expectEqualDeep(node.provenance, for_author.provenance);
-    try testing.expectEqualDeep(model.Provenance{ .assembler = 1, .first = null, .input = null }, for_other.provenance.?);
+    // Every other member is the same for all, and none here has the value
+    // that a member left out would have.
+    var withheld = node;
+
+    withheld.provenance = .{ .assembler = 1, .first = null, .input = null };
+
+    try testing.expectEqualDeep(node, for_operator);
+    try testing.expectEqualDeep(node, for_author);
+    try testing.expectEqualDeep(withheld, for_other);
 }

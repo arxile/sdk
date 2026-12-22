@@ -23,6 +23,7 @@ const Body = protocol.event.Body;
 const Command = protocol.command.Command;
 const ConnectionId = kernel_zig.ConnectionId;
 const Kernel = kernel_zig.Kernel;
+const Name = protocol.event.Name;
 const Reply = protocol.command.Reply;
 const Role = protocol.model.Role;
 const Tree = tree_zig.Tree;
@@ -221,8 +222,8 @@ pub const Step = struct {
             .provenance = draft.provenance,
         };
 
-        try step.emit(tree, .{ .@"node.added" = .{ .node = node } });
-        try step.emit(tree, .{ .@"chat.moved" = .{ .chat = located.chat.chat.id, .head = node.id } });
+        try step.emit(tree, .@"node.added", .{ .node = node });
+        try step.emit(tree, .@"chat.moved", .{ .chat = located.chat.chat.id, .head = node.id });
 
         return .{ .located = located, .node = node, .size = copy.size, .block = copy.block };
     }
@@ -231,20 +232,27 @@ pub const Step = struct {
     /// Only a durable event takes a number, and every admitted connection
     /// receives every durable event, so that a receiver sees no gap where
     /// something was hidden from it.
-    pub fn emit(step: *Step, tree: *const Tree, body: Body) Allocator.Error!void {
-        const changes = durable(body);
+    pub fn emit(
+        step: *Step,
+        tree: *const Tree,
+        comptime name: Name,
+        data: Data(name),
+    ) Allocator.Error!void {
+        const changes = comptime durable(name);
         const seq: u64 = tree.seq + step.emitted + @intFromBool(changes);
 
         if (changes) {
-            try step.records.append(step.arena, .{ .tree = tree.id, .seq = seq, .body = body });
+            try step.records.append(step.arena, .{ .tree = tree.id, .seq = seq, .body = @unionInit(Body, @tagName(name), data) });
         }
 
         for (step.kernel.connections.keys(), step.kernel.connections.values()) |connection, state| {
             if (!receives(tree, state)) continue;
 
+            const seen = try step.projectData(name, data, state.role);
+
             try step.deliveries.append(step.arena, .{
                 .connection = connection,
-                .event = .{ .tree = tree.id, .seq = seq, .body = try step.projectBody(body, state.role) },
+                .event = .{ .tree = tree.id, .seq = seq, .body = @unionInit(Body, @tagName(name), seen) },
             });
         }
 
@@ -295,43 +303,43 @@ pub const Step = struct {
 
     /// The event as `role` sees it. Every admitted connection receives
     /// every event that goes through `emit`, so none is ever withheld.
-    fn projectBody(step: *const Step, body: Body, role: Role) Allocator.Error!Body {
-        switch (body) {
-            .@"node.added" => |added| {
-                return .{ .@"node.added" = .{ .node = try tree_zig.project(step.arena, added.node, role) } };
-            },
+    fn projectData(step: *const Step, comptime name: Name, data: Data(name), role: Role) Allocator.Error!Data(name) {
+        return switch (name) {
+            .@"node.added" => .{ .node = try tree_zig.project(step.arena, data.node, role) },
             // The words of a provider may name an account, a model, or a
             // limit, which is the operator's to know. Everyone learns the
             // category.
-            .@"generation.failed" => |failed| {
-                var projected = failed;
-
-                if (role != .operator) projected.message = null;
-
-                return .{ .@"generation.failed" = projected };
+            .@"generation.failed" => .{
+                .generation = data.generation,
+                .category = data.category,
+                .node = data.node,
+                .message = if (role == .operator) data.message else null,
             },
-            // `emit` takes no delta.
-            .@"generation.delta" => unreachable,
+            .@"generation.delta" => comptime unreachable,
             .@"tree.created",
             .@"chat.created",
             .@"chat.moved",
             .@"generation.started",
             .@"generation.finished",
             .@"generation.canceled",
-            => return body,
-        }
+            => data,
+        };
     }
 };
+
+/// What an event of one name carries.
+fn Data(comptime name: Name) type {
+    return @FieldType(Body, @tagName(name));
+}
 
 /// Whether an event changes its tree: it is numbered, stored, and sent.
 /// Any other tells the course of something whose result such events
 /// record, and is sent only, under the number of the last change.
-fn durable(name: protocol.event.Name) bool {
+fn durable(comptime name: Name) bool {
     return switch (name) {
         .@"tree.created", .@"chat.created", .@"chat.moved", .@"node.added" => true,
         .@"generation.started", .@"generation.finished", .@"generation.canceled", .@"generation.failed" => false,
-        // A delta is numbered for each receiver, which `emitDelta` does.
-        .@"generation.delta" => unreachable,
+        .@"generation.delta" => @compileError("each receiver counts the parts of a delta anew, which `emitDelta` does"),
     };
 }
 

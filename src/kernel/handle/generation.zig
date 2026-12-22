@@ -43,21 +43,21 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
     const assembled = try assemble(step, tree, located.chat.chat.head, params.as, params.budget);
     const id = step.fresh(protocol.id.GenerationId, kernel.generations);
 
-    try step.emit(tree, .{ .@"generation.started" = .{
+    try step.emit(tree, .@"generation.started", .{
         .generation = id,
         .chat = params.chat,
         .as = params.as,
-    } });
+    });
 
     // The generation ends where it began: it makes no call, holds no chat,
     // and leaves nothing in the state.
     if (assembled.window.overflows) {
-        try step.emit(tree, .{ .@"generation.failed" = .{
+        try step.emit(tree, .@"generation.failed", .{
             .generation = id,
             .category = .context_overflow,
             .node = null,
             .message = null,
-        } });
+        });
 
         return .{ .generation = id };
     }
@@ -236,20 +236,20 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
 
     const node_id: ?NodeId = if (added) |composed| composed.node.id else null;
 
-    try step.emit(tree, switch (outcome) {
-        .finished, .truncated => .{ .@"generation.finished" = .{
+    switch (outcome) {
+        .finished, .truncated => try step.emit(tree, .@"generation.finished", .{
             .generation = running.id,
             .node = node_id,
             .cut = outcome == .truncated,
-        } },
-        .canceled => .{ .@"generation.canceled" = .{ .generation = running.id, .node = node_id } },
-        .failed => |fault| .{ .@"generation.failed" = .{
+        }),
+        .canceled => try step.emit(tree, .@"generation.canceled", .{ .generation = running.id, .node = node_id }),
+        .failed => |fault| try step.emit(tree, .@"generation.failed", .{
             .generation = running.id,
             .category = fault.category,
             .node = node_id,
             .message = try shown(step.arena, fault.message, kernel.limits.fault_len),
-        } },
-    });
+        }),
+    }
 
     if (added) |composed| composed.attach();
 

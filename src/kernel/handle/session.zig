@@ -82,8 +82,8 @@ pub fn treeCreate(step: *Step, params: Command.TreeCreate) HandleError!Reply.Tre
     try kernel.trees.ensureUnusedCapacity(kernel.gpa, 1);
     try kernel.chats.ensureUnusedCapacity(kernel.gpa, 1);
     try kernel.participants.ensureUnusedCapacity(kernel.gpa, created.len);
-    try step.emit(tree, .{ .@"tree.created" = .{ .participants = tree.participants.items, .root = root } });
-    try step.emit(tree, .{ .@"chat.created" = .{ .chat = chat } });
+    try step.emit(tree, .@"tree.created", .{ .participants = tree.participants.items, .root = root });
+    try step.emit(tree, .@"chat.created", .{ .chat = chat });
 
     kernel.trees.putAssumeCapacityNoClobber(tree.id, tree);
     kernel.chats.putAssumeCapacityNoClobber(chat.id, tree);
@@ -133,7 +133,7 @@ pub fn chatMove(step: *Step, role: Role, params: Command.ChatMove) HandleError!R
     // A move to the head changes nothing and tells nothing.
     if (located.chat.chat.head.eql(params.to)) return .{};
 
-    try step.emit(located.tree, .{ .@"chat.moved" = .{ .chat = params.chat, .head = params.to } });
+    try step.emit(located.tree, .@"chat.moved", .{ .chat = params.chat, .head = params.to });
 
     located.chat.chat.head = params.to;
     step.commit(located.tree);

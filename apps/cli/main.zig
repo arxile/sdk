@@ -42,6 +42,38 @@ const usage =
     \\
 ;
 
+// The text has an entry for each flag, and an entry holds each name that its
+// flag takes. That it explains the name is left to who writes it.
+comptime {
+    // The text is searched anew for each name.
+    @setEvalBranchQuota(100_000);
+
+    for (std.enums.values(Flag)) |flag| _ = entry(flag);
+
+    expectNames(.@"--format", native.Dialect);
+    expectNames(.@"--quirk", native.Quirk);
+}
+
+/// What the usage text says of a flag, up to the next one.
+fn entry(comptime flag: Flag) []const u8 {
+    _, const from = std.mem.cut(u8, usage, "\n  " ++ @tagName(flag) ++ " ") orelse
+        @compileError("the usage text does not explain `" ++ @tagName(flag) ++ "`");
+
+    const text, _ = std.mem.cut(u8, from, "\n  --") orelse return from;
+
+    return text;
+}
+
+fn expectNames(comptime flag: Flag, comptime Named: type) void {
+    for (@typeInfo(Named).@"enum".field_names) |name| {
+        var words = std.mem.tokenizeAny(u8, entry(flag), " ,;.:()\n");
+
+        while (words.next()) |word| {
+            if (std.mem.eql(u8, word, name)) break;
+        } else @compileError("the usage text of `" ++ @tagName(flag) ++ "` does not name `" ++ name ++ "`");
+    }
+}
+
 /// The bytes of memory the changes of a session may take.
 const storage_len: usize = 1 << 30;
 

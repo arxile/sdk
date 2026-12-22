@@ -24,6 +24,19 @@ pub const Dialect = enum {
     }
 };
 
+// A file of a format that is public below has its name above.
+comptime {
+    for (@typeInfo(extensions).@"struct".decl_names) |name| {
+        const declared = @field(extensions, name);
+
+        if (@TypeOf(declared) != type or @typeInfo(declared) != .@"struct" or !@hasDecl(declared, "format")) continue;
+
+        if (@TypeOf(declared.format) == effects.format.Format and !@hasField(Dialect, name)) {
+            @compileError("`" ++ name ++ "` is a wire format, and `Dialect` does not name it");
+        }
+    }
+}
+
 pub const anthropic = @import("format/anthropic.zig");
 pub const chat_completions = @import("format/openai/chat_completions.zig");
 pub const generate_content = @import("format/google/generate_content.zig");

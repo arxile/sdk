@@ -631,6 +631,7 @@ test "an address is checked before any call goes to it" {
 }
 
 const Peer = @import("peer.zig").Peer;
+const extensions = @import("extensions");
 
 /// A transport that calls a peer, and the inbox its calls report to.
 const Bench = struct {
@@ -785,6 +786,28 @@ test "a call that would leave its endpoint, or that is no HTTP, does not begin" 
     // Dots that name something are no way up.
     for ([_][]const u8{ "/v1/...", "/v1/a..b", "/..a", "/models/..:stream?alt=sse", "/v1/?a=/../b" }) |path| {
         try testing.expect(sound(.{ .path = path, .body = "" }, null));
+    }
+}
+
+test "a call of every format that ships is one that may begin" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const speaker: effects.ParticipantId = .{ .bytes = @splat(1) };
+
+    for (std.enums.values(extensions.Dialect)) |dialect| {
+        const call = try dialect.format().encode(arena.allocator(), .{ .model = "../a model\r\n" }, .{
+            .generation = Bench.generation,
+            .speaker = speaker,
+            .reply = 1,
+            .transcript = &.{},
+        });
+
+        testing.expect(sound(call, call.key)) catch |err| {
+            std.debug.print("the call of `{t}` would not begin\n", .{dialect});
+
+            return err;
+        };
     }
 }
 
