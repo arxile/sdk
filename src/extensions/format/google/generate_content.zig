@@ -172,23 +172,23 @@ const Chunk = struct {
 /// the provider that it cannot read.
 const Stop = enum {
     FINISH_REASON_UNSPECIFIED,
-    STOP,
-    MAX_TOKENS,
-    SAFETY,
-    RECITATION,
-    LANGUAGE,
     BLOCKLIST,
-    PROHIBITED_CONTENT,
-    SPII,
-    IMAGE_SAFETY,
     IMAGE_PROHIBITED_CONTENT,
     IMAGE_RECITATION,
-    OTHER,
+    IMAGE_SAFETY,
+    LANGUAGE,
     MALFORMED_FUNCTION_CALL,
-    UNEXPECTED_TOOL_CALL,
-    TOO_MANY_TOOL_CALLS,
-    MISSING_THOUGHT_SIGNATURE,
     MALFORMED_RESPONSE,
+    MAX_TOKENS,
+    MISSING_THOUGHT_SIGNATURE,
+    OTHER,
+    PROHIBITED_CONTENT,
+    RECITATION,
+    SAFETY,
+    SPII,
+    STOP,
+    TOO_MANY_TOOL_CALLS,
+    UNEXPECTED_TOOL_CALL,
 
     /// Null for a reason that ends nothing.
     fn item(stop: Stop) ?Item {
@@ -196,24 +196,24 @@ const Stop = enum {
             .FINISH_REASON_UNSPECIFIED => null,
             .STOP => .finished,
             .MAX_TOKENS => .truncated,
-            .SAFETY,
-            .RECITATION,
-            .LANGUAGE,
             .BLOCKLIST,
-            .PROHIBITED_CONTENT,
-            .SPII,
-            .IMAGE_SAFETY,
             .IMAGE_PROHIBITED_CONTENT,
             .IMAGE_RECITATION,
+            .IMAGE_SAFETY,
+            .LANGUAGE,
+            .PROHIBITED_CONTENT,
+            .RECITATION,
+            .SAFETY,
+            .SPII,
             => .{ .failed = .refused },
             // A request holds no tool, and the rest say that the provider
             // could not make an answer of what the model wrote.
-            .OTHER,
             .MALFORMED_FUNCTION_CALL,
-            .UNEXPECTED_TOOL_CALL,
-            .TOO_MANY_TOOL_CALLS,
-            .MISSING_THOUGHT_SIGNATURE,
             .MALFORMED_RESPONSE,
+            .MISSING_THOUGHT_SIGNATURE,
+            .OTHER,
+            .TOO_MANY_TOOL_CALLS,
+            .UNEXPECTED_TOOL_CALL,
             => .{ .failed = .invalid_response },
         };
     }
@@ -233,53 +233,54 @@ const Fault = struct {
     /// and the reason by which it tells a key that is none.
     const Name = enum {
         API_KEY_INVALID,
-        UNAUTHENTICATED,
+        DEADLINE_EXCEEDED,
+        FAILED_PRECONDITION,
+        INTERNAL,
+        INVALID_ARGUMENT,
+        NOT_FOUND,
         PERMISSION_DENIED,
         RESOURCE_EXHAUSTED,
-        INTERNAL,
+        UNAUTHENTICATED,
         UNAVAILABLE,
-        DEADLINE_EXCEEDED,
-        INVALID_ARGUMENT,
-        FAILED_PRECONDITION,
-        NOT_FOUND,
-        authentication,
-        permission_denied,
-        payment_required,
-        rate_limit_exceeded,
-        quota_exceeded,
+
         api_error,
-        service_unavailable,
+        authentication,
         deadline_exceeded,
-        invalid_request,
         failed_precondition,
-        not_found,
+        invalid_request,
         model_not_found,
+        not_found,
+        payment_required,
+        permission_denied,
+        quota_exceeded,
+        rate_limit_exceeded,
+        service_unavailable,
 
         /// Null for no name, and for one the format does not know.
         fn category(text: ?[]const u8) ?Category {
             return switch (std.meta.stringToEnum(Name, text orelse return null) orelse return null) {
                 .API_KEY_INVALID,
-                .UNAUTHENTICATED,
                 .PERMISSION_DENIED,
+                .UNAUTHENTICATED,
                 .authentication,
-                .permission_denied,
                 .payment_required,
+                .permission_denied,
                 => .auth,
-                .RESOURCE_EXHAUSTED, .rate_limit_exceeded, .quota_exceeded => .rate_limited,
+                .RESOURCE_EXHAUSTED, .quota_exceeded, .rate_limit_exceeded => .rate_limited,
+                .DEADLINE_EXCEEDED,
                 .INTERNAL,
                 .UNAVAILABLE,
-                .DEADLINE_EXCEEDED,
                 .api_error,
-                .service_unavailable,
                 .deadline_exceeded,
+                .service_unavailable,
                 => .unavailable,
-                .INVALID_ARGUMENT,
                 .FAILED_PRECONDITION,
+                .INVALID_ARGUMENT,
                 .NOT_FOUND,
-                .invalid_request,
                 .failed_precondition,
-                .not_found,
+                .invalid_request,
                 .model_not_found,
+                .not_found,
                 => .invalid_request,
             };
         }
@@ -307,8 +308,8 @@ const testing = std.testing;
 
 const ann = transcript.sample.ann;
 const bo = transcript.sample.bo;
-const said = transcript.sample.said;
 const asked = transcript.sample.asked;
+const said = transcript.sample.said;
 
 test "a request becomes the body of a call whose path names the model" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

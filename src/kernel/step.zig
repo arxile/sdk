@@ -8,8 +8,8 @@
 //! fail. A step that fails therefore leaves the state as it was.
 
 const std = @import("std");
-const protocol = @import("protocol");
 const effects = @import("effects");
+const protocol = @import("protocol");
 
 const generation = @import("handle/generation.zig");
 const ids = @import("ids.zig");
@@ -28,7 +28,7 @@ const Role = protocol.model.Role;
 const Tree = tree_zig.Tree;
 
 /// Why a command is refused. Each becomes a code of the protocol.
-pub const Refusal = error{ Forbidden, NotFound, Conflict, Busy, Full, InvalidParams };
+pub const Refusal = error{ Busy, Conflict, Forbidden, Full, InvalidParams, NotFound };
 
 pub const HandleError = Refusal || Allocator.Error;
 

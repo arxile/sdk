@@ -275,8 +275,8 @@ const testing = std.testing;
 const ann = sample.ann;
 const bo = sample.bo;
 const cy: effects.ParticipantId = .{ .bytes = @splat(0xc7) };
-const said = sample.said;
 const asked = sample.asked;
+const said = sample.said;
 
 /// A turn of Bo that begins with a thought.
 const thoughtful: Turn = .{ .author = bo, .name = "Bo", .parts = &.{

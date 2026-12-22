@@ -4,8 +4,8 @@
 //! to a line.
 
 const std = @import("std");
-const protocol = @import("protocol");
 const kernel_zig = @import("kernel");
+const protocol = @import("protocol");
 
 const inbox_zig = @import("port/inbox.zig");
 const runtime_zig = @import("runtime.zig");

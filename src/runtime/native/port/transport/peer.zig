@@ -23,22 +23,22 @@ pub const Peer = struct {
     serving: Io.Future(void) = undefined,
 
     pub const Behavior = union(enum) {
-        /// The connection closes before the peer read anything.
-        drop,
-        /// Two chunks with a pause between them, and a proper end.
-        stream,
-        /// This answer in one chunk, and a proper end.
-        say: []const u8,
-        /// One chunk, and then nothing.
-        stall,
-        /// No answer at all.
-        silent,
-        /// An answer that is no success.
-        refuse,
-        /// A redirect to another path of the peer.
-        redirect,
         /// One chunk, and the connection closes in the middle of the answer.
         cut,
+        /// The connection closes before the peer read anything.
+        drop,
+        /// A redirect to another path of the peer.
+        redirect,
+        /// An answer that is no success.
+        refuse,
+        /// This answer in one chunk, and a proper end.
+        say: []const u8,
+        /// No answer at all.
+        silent,
+        /// One chunk, and then nothing.
+        stall,
+        /// Two chunks with a pause between them, and a proper end.
+        stream,
     };
 
     pub const Seen = struct {
@@ -51,7 +51,7 @@ pub const Peer = struct {
         accept_encoding: ?[]const u8 = null,
     };
 
-    const Named = enum { @"x-api-key", authorization, @"user-agent", @"content-type", @"accept-encoding" };
+    const Named = enum { @"accept-encoding", authorization, @"content-type", @"user-agent", @"x-api-key" };
 
     /// The task of the peer points to it, so it is set up where it stays.
     /// `behaviors` outlives the peer.

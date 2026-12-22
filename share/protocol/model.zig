@@ -47,8 +47,8 @@ pub const Part = struct {
 /// and the source of a transferred one.
 pub const Origin = union(enum) {
     plain,
-    edit_of: id.NodeId,
     copy_of: id.NodeId,
+    edit_of: id.NodeId,
 };
 
 /// How much of a history a generation may send, in tokens.

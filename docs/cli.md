@@ -5,7 +5,7 @@
 | Flag | Does |
 |---|---|
 | `--endpoint <address>` | Calls the provider at `<address>` for each generation |
-| `--format <name>` | Writes the calls in this wire format: `scripted`, which is the default, `anthropic`, `chat_completions`, `responses`, or `generate_content` |
+| `--format <name>` | Writes the calls in this wire format: `scripted`, which is the default, `anthropic`, `chat_completions`, `generate_content`, or `responses` |
 | `--model <name>` | Asks for this model; a format other than `scripted` needs it |
 | `--key-env <variable>` | Sends the key held in this variable of the environment |
 | `--key-header <name>` | Sends the key in this header, and not in the one of the format; in `authorization` it is a bearer token |
@@ -30,8 +30,8 @@ $ arxile --endpoint https://<resource>.openai.azure.com/openai/v1 --format chat_
 |---|---|---|---|
 | `anthropic` | The Anthropic Messages API | `/v1/messages` | `x-api-key` |
 | `chat_completions` | The OpenAI Chat Completions API, as the servers of many providers and the local ones speak it | `/chat/completions` | `authorization: Bearer` |
-| `responses` | The OpenAI Responses API, with nothing stored at the provider | `/responses` | `authorization: Bearer` |
 | `generate_content` | The Gemini API of Google, `streamGenerateContent` | `/models/<model>:streamGenerateContent?alt=sse` | `x-goog-api-key` |
+| `responses` | The OpenAI Responses API, with nothing stored at the provider | `/responses` | `authorization: Bearer` |
 
 The address of an endpoint ends where the path of its format begins: `https://api.anthropic.com`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta`.
 

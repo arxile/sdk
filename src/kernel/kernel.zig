@@ -3,14 +3,14 @@
 //! The kernel and what it exchanges with the runtime layer in one step.
 
 const std = @import("std");
-const protocol = @import("protocol");
 const effects = @import("effects");
+const protocol = @import("protocol");
 
-const ids = @import("ids.zig");
-const generation = @import("handle/generation.zig");
 const Generation = @import("state/generation.zig").Generation;
 const Step = @import("step.zig").Step;
 const Tree = @import("state/tree.zig").Tree;
+const generation = @import("handle/generation.zig");
+const ids = @import("ids.zig");
 
 const Allocator = std.mem.Allocator;
 

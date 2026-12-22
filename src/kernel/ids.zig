@@ -44,8 +44,8 @@ pub const Source = struct {
     }
 };
 
-const testing = std.testing;
 const NodeId = @import("protocol").id.NodeId;
+const testing = std.testing;
 
 test "an id carries the time, the version, and the variant" {
     var source: Source = .init(0x0193_a5c0_7e11, @splat(7));

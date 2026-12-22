@@ -181,7 +181,7 @@ pub fn json(comptime T: type, arena: Allocator, text: []const u8, options: std.j
     };
 }
 
-const Field = enum { event, data, id, retry };
+const Field = enum { data, event, id, retry };
 
 /// The name and the value of a field. A line that begins with a colon is a
 /// comment, which this reads as a field without a name.

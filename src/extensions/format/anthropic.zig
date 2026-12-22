@@ -179,12 +179,12 @@ const State = struct {
 const Stop = enum {
     none,
     end_turn,
-    stop_sequence,
     max_tokens,
-    refusal,
     model_context_window_exceeded,
-    tool_use,
     pause_turn,
+    refusal,
+    stop_sequence,
+    tool_use,
     unknown,
 
     fn item(stop: Stop) Item {
@@ -194,7 +194,7 @@ const Stop = enum {
             .refusal => .{ .failed = .refused },
             .model_context_window_exceeded => .{ .failed = .context_overflow },
             // A request holds no tool, and an answer names its reason.
-            .none, .tool_use, .pause_turn, .unknown => .{ .failed = .invalid_response },
+            .none, .pause_turn, .tool_use, .unknown => .{ .failed = .invalid_response },
         };
     }
 };
@@ -229,26 +229,26 @@ const Fault = struct {
     message: std.json.Value = .null,
 
     const Type = enum {
-        invalid_request_error,
+        api_error,
         authentication_error,
         billing_error,
-        permission_error,
-        not_found_error,
         conflict_error,
-        request_too_large,
-        rate_limit_error,
-        api_error,
-        timeout_error,
+        invalid_request_error,
+        not_found_error,
         overloaded_error,
+        permission_error,
+        rate_limit_error,
+        request_too_large,
+        timeout_error,
     };
 
     /// Null for a type the format does not know.
     pub fn category(fault: Fault) ?Category {
         return switch (std.meta.stringToEnum(Type, fault.type) orelse return null) {
-            .invalid_request_error, .not_found_error, .conflict_error, .request_too_large => .invalid_request,
+            .conflict_error, .invalid_request_error, .not_found_error, .request_too_large => .invalid_request,
             .authentication_error, .billing_error, .permission_error => .auth,
             .rate_limit_error => .rate_limited,
-            .api_error, .timeout_error, .overloaded_error => .unavailable,
+            .api_error, .overloaded_error, .timeout_error => .unavailable,
         };
     }
 };
@@ -261,8 +261,8 @@ const testing = std.testing;
 
 const ann = transcript.sample.ann;
 const bo = transcript.sample.bo;
-const said = transcript.sample.said;
 const asked = transcript.sample.asked;
+const said = transcript.sample.said;
 
 /// A turn of Bo that begins with a thought.
 const thoughtful: effects.Request.Turn = .{ .author = bo, .name = "Bo", .parts = &.{

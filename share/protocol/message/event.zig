@@ -103,16 +103,16 @@ pub const Body = union(Name) {
         /// Why a generation failed, in terms that do not depend on the provider.
         pub const Category = enum {
             auth,
-            rate_limited,
-            refused,
             context_overflow,
-            unavailable,
+            /// The core could not carry the generation on, on its own account.
+            internal,
             /// The provider refused the request as malformed.
             invalid_request,
             /// The provider answered with what the core cannot take.
             invalid_response,
-            /// The core could not carry the generation on, on its own account.
-            internal,
+            rate_limited,
+            refused,
+            unavailable,
         };
     };
 };

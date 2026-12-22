@@ -4,13 +4,12 @@
 //! entropy that the test fixes.
 
 const std = @import("std");
-const protocol = @import("protocol");
 const effects = @import("effects");
+const protocol = @import("protocol");
 
 const kernel_zig = @import("../kernel.zig");
 const step_zig = @import("../step.zig");
 
-const testing = std.testing;
 const Body = protocol.event.Body;
 const Command = protocol.command.Command;
 const ConnectionId = kernel_zig.ConnectionId;
@@ -22,6 +21,7 @@ const Output = kernel_zig.Output;
 const ParticipantId = protocol.id.ParticipantId;
 const Reply = protocol.command.Reply;
 const model = protocol.model;
+const testing = std.testing;
 
 const operator: ConnectionId = @fromBackingInt(1);
 const ann_side: ConnectionId = @fromBackingInt(2);

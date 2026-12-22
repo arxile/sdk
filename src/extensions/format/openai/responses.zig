@@ -156,9 +156,11 @@ const Kind = enum {
     @"response.reasoning_summary_text.delta",
     @"response.reasoning_text.delta",
     @"response.refusal.delta",
+
     @"response.completed",
-    @"response.incomplete",
     @"response.failed",
+    @"response.incomplete",
+
     @"error",
 };
 
@@ -189,8 +191,8 @@ const testing = std.testing;
 
 const ann = transcript.sample.ann;
 const bo = transcript.sample.bo;
-const said = transcript.sample.said;
 const asked = transcript.sample.asked;
+const said = transcript.sample.said;
 
 test "a request becomes the body of a call that stores nothing at the provider" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

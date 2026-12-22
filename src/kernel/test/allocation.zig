@@ -5,18 +5,18 @@
 //! of the step and then among those of the state.
 
 const std = @import("std");
-const protocol = @import("protocol");
 const effects = @import("effects");
+const protocol = @import("protocol");
 
 const kernel_zig = @import("../kernel.zig");
 
-const testing = std.testing;
 const Command = protocol.command.Command;
 const ConnectionId = kernel_zig.ConnectionId;
 const GenerationId = protocol.id.GenerationId;
 const Input = kernel_zig.Input;
 const NodeId = protocol.id.NodeId;
 const Output = kernel_zig.Output;
+const testing = std.testing;
 
 const never = std.math.maxInt(usize);
 

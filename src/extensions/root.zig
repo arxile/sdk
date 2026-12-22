@@ -14,8 +14,8 @@ pub const Dialect = enum {
     scripted,
     anthropic,
     chat_completions,
-    responses,
     generate_content,
+    responses,
 
     pub fn format(dialect: Dialect) effects.format.Format {
         return switch (dialect) {

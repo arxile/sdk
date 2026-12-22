@@ -43,14 +43,14 @@ pub const Endpoint = struct {
     pub const Error = error{
         /// The text is no address of an endpoint.
         InvalidAddress,
-        /// The address is plain HTTP to another machine, which would show
-        /// the key and the conversation to everyone between the two.
-        PlainAddress,
+        /// The key would travel in what is no header.
+        InvalidHeader,
         /// The key holds a byte that no header carries, such as the end
         /// of a line that a variable of the environment was set with.
         InvalidKey,
-        /// The key would travel in what is no header.
-        InvalidHeader,
+        /// The address is plain HTTP to another machine, which would show
+        /// the key and the conversation to everyone between the two.
+        PlainAddress,
     };
 
     /// `address`, `key`, and the texts of `travels` outlive the endpoint.
@@ -240,10 +240,10 @@ pub const Http = struct {
     live: std.atomic.Value(u32) = .init(0),
 
     pub const StartError = Allocator.Error || Io.ConcurrentError || error{
-        /// As many calls live as the host allows.
-        TooManyCalls,
         /// The call would leave the endpoint, or is no HTTP.
         InvalidCall,
+        /// As many calls live as the host allows.
+        TooManyCalls,
     };
 
     pub fn init(gpa: Allocator, io: Io, endpoint: Endpoint, limits: Limits) Http {
@@ -560,17 +560,17 @@ const Fault = @typeInfo(@typeInfo(@TypeOf(Task.carry)).@"fn".return_type.?).erro
 fn category(fault: Fault) Category {
     return switch (fault) {
         // The core could not make the call.
-        error.OutOfMemory,
         error.CertificateBundleLoadFailure,
+        error.InvalidHostName,
+        error.OutOfMemory,
         error.UnsupportedUriScheme,
         error.UriMissingHost,
-        error.InvalidHostName,
         => .internal,
         // The provider answered with what is no HTTP.
-        error.HttpHeadersInvalid,
-        error.HttpHeadersOversize,
         error.HttpChunkInvalid,
         error.HttpContentEncodingUnsupported,
+        error.HttpHeadersInvalid,
+        error.HttpHeadersOversize,
         => .invalid_response,
         // Everything else is a provider that could not be reached or
         // went away: a name that does not resolve, a refused connection,

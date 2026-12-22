@@ -5,8 +5,8 @@
 //! they are tested without a tree.
 
 const std = @import("std");
-const protocol = @import("protocol");
 const effects = @import("effects");
+const protocol = @import("protocol");
 
 const Budget = protocol.model.Budget;
 const Cost = effects.format.Cost;

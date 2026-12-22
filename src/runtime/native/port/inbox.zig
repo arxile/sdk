@@ -7,8 +7,8 @@
 
 const std = @import("std");
 const effects = @import("effects");
-const protocol = @import("protocol");
 const kernel_zig = @import("kernel");
+const protocol = @import("protocol");
 
 const Allocator = std.mem.Allocator;
 const Category = effects.Category;
@@ -31,7 +31,7 @@ pub const Arrival = union(enum) {
     /// A message of a client that could not be taken.
     pub const Unread = struct {
         connection: ConnectionId,
-        why: enum { too_long, no_memory },
+        why: enum { no_memory, too_long },
     };
 
     /// The stream of a client came to its end, or failed.

@@ -10,12 +10,12 @@ const std = @import("std");
 const protocol = @import("protocol");
 
 const Allocator = std.mem.Allocator;
-const model = protocol.model;
 const ChatId = protocol.id.ChatId;
 const GenerationId = protocol.id.GenerationId;
 const NodeId = protocol.id.NodeId;
 const ParticipantId = protocol.id.ParticipantId;
 const TreeId = protocol.id.TreeId;
+const model = protocol.model;
 
 pub const Tree = struct {
     /// For the containers.

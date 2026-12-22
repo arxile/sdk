@@ -136,12 +136,12 @@ const State = struct {
 
 const Stop = enum {
     none,
-    stop,
-    length,
     content_filter,
-    tool_calls,
-    function_call,
     @"error",
+    function_call,
+    length,
+    stop,
+    tool_calls,
     unknown,
 
     fn item(stop: Stop) Item {
@@ -151,7 +151,7 @@ const Stop = enum {
             .content_filter => .{ .failed = .refused },
             .@"error" => .{ .failed = .unavailable },
             // A request holds no tool, and an answer names its reason.
-            .none, .tool_calls, .function_call, .unknown => .{ .failed = .invalid_response },
+            .none, .function_call, .tool_calls, .unknown => .{ .failed = .invalid_response },
         };
     }
 };
@@ -194,16 +194,16 @@ pub const Fault = struct {
     /// come where no status does, in the middle of an answer.
     const Name = enum {
         context_length_exceeded,
+        credit_balance_exhausted,
         exceed_context_size_error,
         insufficient_quota,
-        credit_balance_exhausted,
-        project_spend_limit_exceeded,
-        rate_limit_exceeded,
-        slow_down,
-        server_error,
-        server_is_overloaded,
         invalid_prompt,
         model_not_found,
+        project_spend_limit_exceeded,
+        rate_limit_exceeded,
+        server_error,
+        server_is_overloaded,
+        slow_down,
 
         /// Null for no name, and for one the format does not know.
         fn category(text: ?[]const u8) ?Category {
@@ -211,7 +211,7 @@ pub const Fault = struct {
                 .context_length_exceeded, .exceed_context_size_error => .context_overflow,
                 // A balance that ran out withholds the account, where a
                 // rate that was passed only asks to wait.
-                .insufficient_quota, .credit_balance_exhausted, .project_spend_limit_exceeded => .auth,
+                .credit_balance_exhausted, .insufficient_quota, .project_spend_limit_exceeded => .auth,
                 .rate_limit_exceeded, .slow_down => .rate_limited,
                 .server_error, .server_is_overloaded => .unavailable,
                 .invalid_prompt, .model_not_found => .invalid_request,
@@ -236,8 +236,8 @@ const testing = std.testing;
 
 const ann = transcript.sample.ann;
 const bo = transcript.sample.bo;
-const said = transcript.sample.said;
 const asked = transcript.sample.asked;
+const said = transcript.sample.said;
 
 test "a request becomes the body of a call that names how its key travels" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

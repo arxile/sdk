@@ -158,12 +158,12 @@ pub const Stream = struct {
 
     /// Why a stream cannot go on.
     pub const Fault = enum {
-        /// What does not yet form a frame is more than the caller allows.
-        overlong,
-        out_of_memory,
         /// The format claims more of a chunk than the chunk holds, which
         /// is no fault of the provider.
         broken,
+        out_of_memory,
+        /// What does not yet form a frame is more than the caller allows.
+        overlong,
     };
 
     pub const Next = struct {

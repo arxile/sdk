@@ -18,9 +18,9 @@ pub const Quirk = effects.format.Quirk;
 pub const Runtime = runtime.Runtime;
 pub const Target = effects.format.Target;
 
-pub const serve = @import("serve.zig").serve;
 pub const ServeError = @import("serve.zig").Error;
 pub const line_end_len = @import("serve.zig").line_end_len;
+pub const serve = @import("serve.zig").serve;
 
 pub const Clock = @import("port/clock.zig").Clock;
 pub const Entropy = @import("port/entropy.zig").Entropy;

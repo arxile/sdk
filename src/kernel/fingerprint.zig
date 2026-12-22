@@ -7,9 +7,9 @@
 
 const std = @import("std");
 
-const kernel_zig = @import("kernel.zig");
 const Generation = @import("state/generation.zig").Generation;
 const Tree = @import("state/tree.zig").Tree;
+const kernel_zig = @import("kernel.zig");
 
 const Kernel = kernel_zig.Kernel;
 

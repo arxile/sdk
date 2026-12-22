@@ -5,20 +5,20 @@
 //! lines the test writes and reads as JSON.
 
 const std = @import("std");
-const protocol = @import("protocol");
 const effects = @import("effects");
 const extensions = @import("extensions");
 const kernel_zig = @import("kernel");
+const protocol = @import("protocol");
 
+const Peer = @import("port/transport/peer.zig").Peer;
 const runtime_zig = @import("runtime.zig");
 const serve = @import("serve.zig").serve;
 const transport = @import("port/transport/scripted.zig");
-const Peer = @import("port/transport/peer.zig").Peer;
 
-const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const Runtime = runtime_zig.Runtime;
 const Value = std.json.Value;
+const testing = std.testing;
 
 /// The form of a variant without a payload.
 const Empty = struct {};

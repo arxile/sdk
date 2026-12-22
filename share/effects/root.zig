@@ -10,8 +10,8 @@ pub const format = @import("format.zig");
 
 /// The kind of a fault that ends a generation.
 pub const Category = protocol.event.Body.GenerationFailed.Category;
-pub const ParticipantId = protocol.id.ParticipantId;
 pub const Part = protocol.model.Part;
+pub const ParticipantId = protocol.id.ParticipantId;
 
 const GenerationId = protocol.id.GenerationId;
 
@@ -79,13 +79,13 @@ pub const Item = union(enum) {
 
         // A fault that says nothing is written as its category.
         pub const auth: Fault = .{ .category = .auth };
-        pub const rate_limited: Fault = .{ .category = .rate_limited };
-        pub const refused: Fault = .{ .category = .refused };
         pub const context_overflow: Fault = .{ .category = .context_overflow };
-        pub const unavailable: Fault = .{ .category = .unavailable };
+        pub const internal: Fault = .{ .category = .internal };
         pub const invalid_request: Fault = .{ .category = .invalid_request };
         pub const invalid_response: Fault = .{ .category = .invalid_response };
-        pub const internal: Fault = .{ .category = .internal };
+        pub const rate_limited: Fault = .{ .category = .rate_limited };
+        pub const refused: Fault = .{ .category = .refused };
+        pub const unavailable: Fault = .{ .category = .unavailable };
     };
 
     /// Text added to one part of the node being generated.

@@ -11,16 +11,16 @@
 //! the host hands each arrival over as it takes it.
 
 const std = @import("std");
-const protocol = @import("protocol");
 const effects = @import("effects");
 const extensions = @import("extensions");
 const kernel_zig = @import("kernel");
+const protocol = @import("protocol");
 
-const inbox_zig = @import("port/inbox.zig");
-const transport_zig = @import("port/transport.zig");
 const Clock = @import("port/clock.zig").Clock;
 const Entropy = @import("port/entropy.zig").Entropy;
 const Memory = @import("port/storage.zig").Memory;
+const inbox_zig = @import("port/inbox.zig");
+const transport_zig = @import("port/transport.zig");
 
 const Allocator = std.mem.Allocator;
 const ConnectionId = kernel_zig.ConnectionId;

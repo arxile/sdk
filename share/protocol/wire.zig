@@ -11,9 +11,9 @@ const event = @import("message/event.zig");
 const failure = @import("message/failure.zig");
 
 const Command = command.Command;
-const Reply = command.Reply;
 const Event = event.Event;
 const Failure = failure.Failure;
+const Reply = command.Reply;
 
 pub const jsonrpc = "2.0";
 
@@ -248,8 +248,8 @@ pub fn encodeEvent(writer: *std.Io.Writer, occurred: Event) std.Io.Writer.Error!
     }
 }
 
-const testing = std.testing;
 const id = @import("id.zig");
+const testing = std.testing;
 
 const chat_text = "0193a5c0-7e11-7a2b-8f00-00000000c4a7";
 const node_text = "0193a5c0-7e11-7a2b-8f00-0000000000de";

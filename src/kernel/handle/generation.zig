@@ -4,13 +4,13 @@
 //! about it, and its end.
 
 const std = @import("std");
-const protocol = @import("protocol");
 const effects = @import("effects");
+const protocol = @import("protocol");
 
+const Generation = @import("../state/generation.zig").Generation;
 const step_zig = @import("../step.zig");
 const tree_zig = @import("../state/tree.zig");
 const window_zig = @import("../context/window.zig");
-const Generation = @import("../state/generation.zig").Generation;
 
 const Allocator = std.mem.Allocator;
 const Command = protocol.command.Command;
