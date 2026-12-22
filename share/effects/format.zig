@@ -80,12 +80,14 @@ pub const Header = struct {
     value: []const u8,
 };
 
-/// A call as the transport makes it. The transport refuses one that would
-/// leave the endpoint, or whose path or headers hold the end of a line.
+/// A call as the transport makes it. A format is not trusted with where a
+/// call goes, so the transport refuses one that breaks what is said here.
 pub const Call = struct {
     /// What follows the address of the connection: nothing, or a path that
-    /// begins with a slash.
+    /// begins with a slash and does not climb.
     path: []const u8 = "",
+    /// None that the transport writes itself, such as `host`, and none
+    /// under which the key travels.
     headers: []const Header = &.{},
     /// Null for a call that carries no key.
     key: ?Key = null,
@@ -159,6 +161,9 @@ pub const Stream = struct {
         /// What does not yet form a frame is more than the caller allows.
         overlong,
         out_of_memory,
+        /// The format claims more of a chunk than the chunk holds, which
+        /// is no fault of the provider.
+        broken,
     };
 
     pub const Next = struct {
@@ -188,8 +193,7 @@ pub const Stream = struct {
 
         const framed = try format.frame(stream.scan, chunk);
 
-        // The format broke its word.
-        if (framed.done > chunk.len) return error.Malformed;
+        if (framed.done > chunk.len) return stream.fail(&.{}, .broken);
 
         if (framed.done == 0) {
             // Checked before the bytes are kept, so that an answer of one
@@ -442,7 +446,15 @@ test "a format that finds more in a chunk than the chunk holds fails the stream"
 
     format.frame = Lying.frame;
 
-    try check.expectMalformed(format, &.{ "one\n", "" });
+    for ([_][]const u8{ "one\n", "" }) |chunk| {
+        var stream: Stream = .{};
+        defer stream.deinit(testing.allocator);
+
+        const next = try stream.next(testing.allocator, testing.failing_allocator, format, chunk, 64);
+
+        try testing.expectEqual(.broken, next.fault.?);
+        try testing.expect(stream.closed);
+    }
 }
 
 test "the end of a stream ends an answer that no item ended, and loses the frame it cut short" {

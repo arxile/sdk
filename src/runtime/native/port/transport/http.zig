@@ -56,16 +56,19 @@ pub const Endpoint = struct {
     /// `address`, `key`, and the texts of `travels` outlive the endpoint.
     pub fn init(address: []const u8, key: ?[]const u8, travels: ?effects.format.Call.Key) Error!Endpoint {
         if (travels) |how| {
-            if (!named(how.header) or !valued(how.prefix)) return error.InvalidHeader;
+            if (!free(how.header) or !valued(how.prefix)) return error.InvalidHeader;
         }
 
         // A key travels as the value of a header, where the end of a line
         // would begin a header of its own.
-        for (key orelse "") |byte| {
-            if (!std.ascii.isGraphical(byte)) return error.InvalidKey;
-        }
+        if (!graphical(key orelse "")) return error.InvalidKey;
 
         const trimmed = std.mem.trimEnd(u8, address, "/");
+
+        // The parser lets the end of a line through, which would end the
+        // line of the request as well.
+        if (!graphical(trimmed)) return error.InvalidAddress;
+
         const uri = std.Uri.parse(trimmed) catch return error.InvalidAddress;
 
         // A query or a fragment would swallow the path of a call, and a
@@ -88,6 +91,17 @@ pub const Endpoint = struct {
         return .{ .address = trimmed, .key = key, .travels = travels };
     }
 
+    /// How the key travels with a call: as the endpoint has it, or else as
+    /// the format does. Null where the endpoint has no key and where the
+    /// call carries none.
+    fn carrier(endpoint: Endpoint, call: effects.format.Call) ?effects.format.Call.Key {
+        if (endpoint.key == null) return null;
+
+        const written = call.key orelse return null;
+
+        return endpoint.travels orelse written;
+    }
+
     /// Whether a host is this machine. The name of a host holds no address
     /// of the sixth version, which an address writes in brackets.
     fn local(host: []const u8) bool {
@@ -100,34 +114,87 @@ pub const Endpoint = struct {
     }
 };
 
-/// Whether a call stays with its endpoint. The address of the endpoint was
-/// checked without the path that a format writes after it, and a path that
-/// begins with anything but a slash would go on in the name of the host,
-/// which then receives the key. The end of a line in the path or in a
-/// header would begin a header that nobody checked.
-fn sound(call: effects.format.Call) bool {
+/// Whether a call stays with its endpoint, where `key` is how the key
+/// travels with it. The address of the endpoint was checked without the
+/// path that a format writes after it. A path that begins with anything
+/// but a slash would go on in the name of the host, which then receives
+/// the key, and one that climbs would leave the path of the address. The
+/// end of a line in the path or in a header would begin a header that
+/// nobody checked.
+fn sound(call: effects.format.Call, key: ?effects.format.Call.Key) bool {
     if (call.path.len != 0 and call.path[0] != '/') return false;
 
-    for (call.path) |byte| {
+    if (!graphical(call.path) or climbs(call.path)) return false;
+
+    for (call.headers) |header| {
+        if (!free(header.name) or !valued(header.value)) return false;
+
+        if (key) |travels| {
+            if (std.ascii.eqlIgnoreCase(header.name, travels.header)) return false;
+        }
+    }
+
+    const travels = key orelse return true;
+
+    return free(travels.header) and valued(travels.prefix);
+}
+
+fn graphical(text: []const u8) bool {
+    for (text) |byte| {
         if (!std.ascii.isGraphical(byte)) return false;
     }
 
-    for (call.headers) |header| {
-        if (!named(header.name) or !valued(header.value)) return false;
-    }
-
-    const key = call.key orelse return true;
-
-    return named(key.header) and valued(key.prefix);
+    return true;
 }
 
-/// Whether a text is the name of a header (RFC 9110, section 5.6.2).
-fn named(text: []const u8) bool {
+/// Whether a segment of a path is one or two dots, each written as it is
+/// or as its code, which a server may take for the segment above.
+fn climbs(target: []const u8) bool {
+    const path, _ = std.mem.cutScalar(u8, target, '?') orelse .{ target, "" };
+
+    var segments = std.mem.splitScalar(u8, path, '/');
+
+    while (segments.next()) |segment| {
+        var dots: usize = 0;
+        var rest = segment;
+
+        while (std.mem.cutPrefix(u8, rest, ".") orelse
+            std.mem.cutPrefix(u8, rest, "%2e") orelse
+            std.mem.cutPrefix(u8, rest, "%2E")) |after| : (dots += 1) rest = after;
+
+        if (rest.len == 0 and (dots == 1 or dots == 2)) return true;
+    }
+
+    return false;
+}
+
+/// The headers that say where a request goes and where it ends, or what
+/// its connection does. They are the transport's own to write, and a
+/// second one may be the one that a server between the two believes.
+const reserved: std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
+    .{"accept-encoding"},
+    .{"connection"},
+    .{"content-length"},
+    .{"expect"},
+    .{"host"},
+    .{"keep-alive"},
+    .{"proxy-authorization"},
+    .{"proxy-connection"},
+    .{"te"},
+    .{"trailer"},
+    .{"transfer-encoding"},
+    .{"upgrade"},
+    .{"user-agent"},
+});
+
+/// Whether a text is the name of a header (RFC 9110, section 5.6.2) that
+/// is not the transport's own.
+fn free(text: []const u8) bool {
     for (text) |byte| {
         if (!std.ascii.isAlphanumeric(byte) and std.mem.findScalar(u8, "!#$%&'*+-.^_`|~", byte) == null) return false;
     }
 
-    return text.len != 0;
+    return text.len != 0 and !reserved.has(text);
 }
 
 /// Whether a text can be the value of a header, or a part of one.
@@ -215,7 +282,7 @@ pub const Http = struct {
         generation: GenerationId,
         call: effects.format.Call,
     ) StartError!void {
-        if (!sound(call)) return error.InvalidCall;
+        if (!sound(call, http.endpoint.carrier(call))) return error.InvalidCall;
 
         if (http.live.load(.acquire) >= http.limits.calls) return error.TooManyCalls;
 
@@ -283,7 +350,7 @@ const Task = struct {
         errdefer arena.deinit();
 
         const allocator = arena.allocator();
-        const key: ?effects.format.Call.Key = if (http.endpoint.key == null) null else http.endpoint.travels orelse call.key;
+        const key = http.endpoint.carrier(call);
         const headers = try allocator.alloc(std.http.Header, call.headers.len + @intFromBool(key != null));
 
         for (call.headers, headers[0..call.headers.len]) |header, *copy| {
@@ -536,6 +603,8 @@ test "an address is checked before any call goes to it" {
         "https://example.com?key=1",
         "https://example.com/#top",
         "https://user:word@example.com",
+        "https://example.com/v1\r\nx-other: 1",
+        "https://example.com/v 1",
     };
 
     for (invalid) |address| try testing.expectError(error.InvalidAddress, Endpoint.init(address, null, null));
@@ -685,6 +754,17 @@ test "a call that would leave its endpoint, or that is no HTTP, does not begin" 
         .{ .headers = &.{.{ .name = "", .value = "1" }}, .body = "" },
         .{ .key = .{ .header = "x one" }, .body = "" },
         .{ .key = .{ .header = "x-one", .prefix = "\n" }, .body = "" },
+        // A path that climbs out of the one of the address.
+        .{ .path = "/../other", .body = "" },
+        .{ .path = "/v1/%2E%2e", .body = "" },
+        .{ .path = "/v1/.?a=b", .body = "" },
+        // What says where a request goes and where it ends.
+        .{ .headers = &.{.{ .name = "Host", .value = "example.org" }}, .body = "" },
+        .{ .headers = &.{.{ .name = "content-length", .value = "3" }}, .body = "" },
+        .{ .headers = &.{.{ .name = "Transfer-Encoding", .value = "chunked" }}, .body = "" },
+        .{ .key = .{ .header = "host" }, .body = "" },
+        // The name under which the key travels, a second time.
+        .{ .headers = &.{.{ .name = "X-Key", .value = "1" }}, .key = .{ .header = "x-key" }, .body = "" },
     };
 
     for (calls) |call| {
@@ -692,8 +772,13 @@ test "a call that would leave its endpoint, or that is no HTTP, does not begin" 
     }
 
     try testing.expectEqual(0, bench.http.live.load(.acquire));
-    try testing.expect(sound(Bench.asked));
-    try testing.expect(sound(.{ .body = "" }));
+    try testing.expect(sound(Bench.asked, Bench.asked.key));
+    try testing.expect(sound(.{ .body = "" }, null));
+
+    // Dots that name something are no way up.
+    for ([_][]const u8{ "/v1/...", "/v1/a..b", "/..a", "/models/..:stream?alt=sse", "/v1/?a=/../b" }) |path| {
+        try testing.expect(sound(.{ .path = path, .body = "" }, null));
+    }
 }
 
 test "an endpoint that says how its key travels is sent it so, and not as the format has it" {
@@ -713,7 +798,17 @@ test "an endpoint that says how its key travels is sent it so, and not as the fo
     try testing.expectEqualStrings("Bearer secret", bench.peer.seen.authorization.?);
     try testing.expectEqual(null, bench.peer.seen.key);
 
-    for ([_]effects.format.Call.Key{ .{ .header = "" }, .{ .header = "x one" }, .{ .header = "x", .prefix = "\r\n" } }) |travels| {
+    // A call that carries no key is sent none, however one would travel.
+    try testing.expectEqual(null, bench.http.endpoint.carrier(.{ .body = "" }));
+
+    const invalid = [_]effects.format.Call.Key{
+        .{ .header = "" },
+        .{ .header = "x one" },
+        .{ .header = "Host" },
+        .{ .header = "x", .prefix = "\r\n" },
+    };
+
+    for (invalid) |travels| {
         try testing.expectError(error.InvalidHeader, Endpoint.init("https://api.example.com", "secret", travels));
     }
 }

@@ -110,6 +110,15 @@ const Arguments = struct {
 
         return arguments;
     }
+
+    /// How the key travels where the user says so. In `authorization` a key
+    /// is a bearer token.
+    fn travels(arguments: Arguments) @FieldType(native.transport.http.Endpoint, "travels") {
+        const header = arguments.key_header orelse return null;
+        const bearer = std.ascii.eqlIgnoreCase(header, "authorization");
+
+        return .{ .header = header, .prefix = if (bearer) "Bearer " else "" };
+    }
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -156,10 +165,7 @@ fn transport(init: std.process.Init, arguments: Arguments) !native.transport.Tra
             break :key held;
         } else null;
 
-        const endpoint = native.transport.http.Endpoint.init(address, key, if (arguments.key_header) |header| .{
-            .header = header,
-            .prefix = if (std.ascii.eqlIgnoreCase(header, "authorization")) "Bearer " else "",
-        } else null) catch |err| switch (err) {
+        const endpoint = native.transport.http.Endpoint.init(address, key, arguments.travels()) catch |err| switch (err) {
             // The address is not repeated: what is wrong with it may be a
             // password written into it.
             error.InvalidAddress => std.process.fatal("--endpoint takes an address such as https://host/path", .{}),
@@ -167,7 +173,9 @@ fn transport(init: std.process.Init, arguments: Arguments) !native.transport.Tra
             error.InvalidKey => std.process.fatal("the variable {s} holds what is no key, such as the end of a line", .{
                 arguments.key_env.?,
             }),
-            error.InvalidHeader => std.process.fatal("{s} is not the name of a header", .{arguments.key_header.?}),
+            // The value is not repeated: a header written out whole holds
+            // the key.
+            error.InvalidHeader => std.process.fatal("--key-header takes the name of a header alone, such as api-key", .{}),
         };
 
         return .{ .http = .init(init.gpa, init.io, endpoint, .{}) };
@@ -245,6 +253,24 @@ test "an unknown flag, a missing value, and a value that is no number are refuse
     for (invalid) |args| {
         try testing.expectError(error.Invalid, Arguments.parse(args));
     }
+}
+
+test "a key is a bearer token in one header and stands alone in any other" {
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "authorization", "Bearer " },
+        .{ "Authorization", "Bearer " },
+        .{ "api-key", "" },
+    };
+
+    for (cases) |case| {
+        const header, const prefix = case;
+        const travels = (Arguments{ .key_header = header }).travels().?;
+
+        try testing.expectEqualStrings(header, travels.header);
+        try testing.expectEqualStrings(prefix, travels.prefix);
+    }
+
+    try testing.expectEqual(null, (Arguments{}).travels());
 }
 
 test "flags that do not go together are refused" {

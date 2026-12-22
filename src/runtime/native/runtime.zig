@@ -413,6 +413,7 @@ pub const Runtime = struct {
         switch (next.fault orelse return) {
             .overlong => return runtime.fail(generation, .invalid_response),
             .out_of_memory => return runtime.abandon(generation),
+            .broken => return runtime.fail(generation, .internal),
         }
     }
 

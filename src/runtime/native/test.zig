@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const protocol = @import("protocol");
+const effects = @import("effects");
 const extensions = @import("extensions");
 const kernel_zig = @import("kernel");
 
@@ -942,6 +943,8 @@ test "an answer is read in the format its request was written in" {
             .status = 500,
             .body = "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"No.\"}}",
         } } },
+        // An answer in the other format, whose stream ends without a mark.
+        &.{ .{ .chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"Sit.\"},\"finish_reason\":\"stop\"}]}\n\n" }, .hold },
     };
 
     var bench: Bench = .initFor(testing.allocator, .{}, 1 << 20, &script, messages);
@@ -987,6 +990,18 @@ test "an answer is read in the format its request was written in" {
     // Only the format of the request knows the name of this fault, and the
     // status says something else.
     try testing.expectEqualStrings("auth", (try get(refused[0], &.{"category"})).string);
+
+    _ = try scene.generate(&operator, (try get(added[0], &.{ "node", "id" })).string);
+
+    bench.runtime.provider = messages;
+
+    _ = try operator.call("chat.read", command);
+
+    try bench.runtime.pump();
+
+    // A stream that only stops is whole in the one format and cut in the
+    // other.
+    try testing.expectEqual(1, (try events(arena, try operator.lines(), "generation.finished")).len);
 }
 
 /// What a client sends to a runtime layer whose clock and entropy are
@@ -1025,6 +1040,51 @@ test "a call beyond the bound of the host fails its generation as unavailable" {
     try testing.expect(std.mem.find(u8, lines, "\"method\":\"generation.failed\"") != null);
     try testing.expect(std.mem.find(u8, lines, "\"category\":\"unavailable\"") != null);
     try testing.expectEqual(0, runtime.calls.count());
+}
+
+test "a call that would leave its endpoint fails its generation as internal, and nothing is sent" {
+    const io = testing.io;
+
+    const Straying = struct {
+        fn encode(
+            arena: Allocator,
+            target: effects.format.Target,
+            request: effects.Request.Generate,
+        ) Allocator.Error!effects.format.Call {
+            var call = try messages.format.encode(arena, target, request);
+
+            call.path = ".example.org/v1/messages";
+
+            return call;
+        }
+    };
+
+    var provider = messages;
+
+    provider.format.encode = Straying.encode;
+
+    // Nothing is called, so nobody need be at the address.
+    var runtime: Runtime = .init(testing.allocator, io, .{}, .{
+        .clock = .{ .stepping = 1_700_000_000_000 },
+        .entropy = .{ .seeded = .init(1) },
+        .storage = .init(testing.allocator, 1 << 20),
+        .transport = .{ .http = .init(testing.allocator, io, try .init("http://127.0.0.1:9", "secret", null), .{}) },
+    }, provider);
+    defer runtime.deinit();
+
+    var reader: std.Io.Reader = .fixed(asked);
+
+    var written: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer written.deinit();
+
+    try serve(&runtime, .operator, &reader, &written.writer);
+
+    const lines = written.writer.buffered();
+
+    try testing.expect(std.mem.find(u8, lines, "\"id\":4,\"result\":{\"generation\":") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"category\":\"internal\"") != null);
+    try testing.expectEqual(0, runtime.calls.count());
+    try testing.expect(!runtime.calling());
 }
 
 test "a generation is carried to a provider over HTTP and back" {
