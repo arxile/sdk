@@ -95,12 +95,7 @@ pub const Tree = struct {
     }
 };
 
-pub fn sees(role: model.Role, visibility: model.Visibility) bool {
-    const viewer = switch (role) {
-        .operator => return true,
-        .participant => |id| id,
-    };
-
+fn sees(viewer: ParticipantId, visibility: model.Visibility) bool {
     return switch (visibility) {
         .all => true,
         .only => |allowed| for (allowed) |id| {
@@ -121,7 +116,7 @@ pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.E
     var visible: std.ArrayList(model.Part) = .empty;
 
     for (node.parts) |part| {
-        if (sees(role, part.visibility)) try visible.append(arena, part);
+        if (sees(viewer, part.visibility)) try visible.append(arena, part);
     }
 
     var projected = node;

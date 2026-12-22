@@ -61,35 +61,27 @@ pub fn assemble(costs: []const Cost, earlier: ?Earlier, budget: Budget, margin: 
     const kept = rest * budget.keep / whole;
     const held = rest * @min(margin, whole) / whole;
 
-    const counted = if (earlier) |request| request.at else 0;
+    const before: Earlier = earlier orelse .{ .at = 0, .reported = 0 };
 
     // A provider may report any number, so the sum stops at the top.
-    var total: u64 = (if (earlier) |request| request.reported else 0) +| added.tokens;
+    var total: u64 = before.reported +| added.tokens;
     var estimated = !added.exact;
 
-    for (costs[counted..]) |cost| {
+    for (costs[before.at..]) |cost| {
         total +|= cost.tokens;
         estimated = estimated or !cost.exact;
     }
 
     var limit = rest - if (estimated) held else 0;
 
-    if (total <= limit) return .{
-        .start = 0,
-        .total = total,
-        .estimated = estimated,
-        .limit = limit,
-        .overflows = false,
-    };
-
     // Without a node the total is what the format adds, and nothing can
     // be cut.
-    if (costs.len == 0) return .{
+    if (total <= limit or costs.len == 0) return .{
         .start = 0,
         .total = total,
         .estimated = estimated,
         .limit = limit,
-        .overflows = true,
+        .overflows = total > limit,
     };
 
     // The last node stays whatever it costs.

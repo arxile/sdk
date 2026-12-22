@@ -13,7 +13,6 @@ const window_zig = @import("../context/window.zig");
 const Generation = @import("../state/generation.zig").Generation;
 
 const Allocator = std.mem.Allocator;
-const Category = protocol.event.Body.GenerationFailed.Category;
 const Command = protocol.command.Command;
 const HandleError = step_zig.HandleError;
 const NodeId = protocol.id.NodeId;
@@ -34,14 +33,8 @@ const Outcome = union(enum) {
 
 pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleError!Reply.GenerationStart {
     const kernel = step.kernel;
-    const located = try step.locate(role, params.chat);
+    const located = try speakable(step, role, params.chat, params.as, params.budget);
     const tree = located.tree;
-    const speaker = tree.participant(params.as) orelse return error.NotFound;
-
-    // A human writes; only a character is generated.
-    if (speaker.kind != .character) return error.InvalidParams;
-
-    if (!window_zig.valid(params.budget)) return error.InvalidParams;
 
     try step.expectIdle(located.chat, params.expect);
 
@@ -54,7 +47,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
         .generation = id,
         .chat = params.chat,
         .as = params.as,
-    } }, .transient);
+    } });
 
     // The generation ends where it began: it makes no call, holds no chat,
     // and leaves nothing in the state.
@@ -64,7 +57,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
             .category = .context_overflow,
             .node = null,
             .message = null,
-        } }, .transient);
+        } });
 
         return .{ .generation = id };
     }
@@ -103,13 +96,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
 /// Answers with the window that `start` would send at the head. It is a
 /// read, so a chat that is generating and a tree that is full answer too.
 pub fn preview(step: *Step, role: Role, params: Command.GenerationPreview) HandleError!Reply.GenerationPreview {
-    const located = try step.locate(role, params.chat);
-    const speaker = located.tree.participant(params.as) orelse return error.NotFound;
-
-    if (speaker.kind != .character) return error.InvalidParams;
-
-    if (!window_zig.valid(params.budget)) return error.InvalidParams;
-
+    const located = try speakable(step, role, params.chat, params.as, params.budget);
     const assembled = try assemble(step, located.tree, located.chat.chat.head, params.as, params.budget);
 
     return .{
@@ -121,6 +108,25 @@ pub fn preview(step: *Step, role: Role, params: Command.GenerationPreview) Handl
         .limit = assembled.window.limit,
         .overflows = assembled.window.overflows,
     };
+}
+
+/// Finds the chat in which `as` may speak under `budget`.
+fn speakable(
+    step: *Step,
+    role: Role,
+    chat: protocol.id.ChatId,
+    as: ParticipantId,
+    budget: model.Budget,
+) HandleError!step_zig.Located {
+    const located = try step.locate(role, chat);
+    const speaker = located.tree.participant(as) orelse return error.NotFound;
+
+    // A human writes; only a character is generated.
+    if (speaker.kind != .character) return error.InvalidParams;
+
+    if (!window_zig.valid(budget)) return error.InvalidParams;
+
+    return located;
 }
 
 pub fn cancel(step: *Step, params: Command.GenerationCancel) HandleError!Reply.Empty {
@@ -243,7 +249,7 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
             .node = node_id,
             .message = try shown(step.arena, fault.message, kernel.limits.fault_len),
         } },
-    }, .transient);
+    });
 
     if (added) |composed| composed.attach();
 
@@ -268,27 +274,21 @@ fn shown(arena: Allocator, message: []const u8, limit: usize) Allocator.Error!?[
     return if (len == 0) null else try arena.dupe(u8, message[0..len]);
 }
 
-/// The parts of a generation as a node holds them. The texts stay where
-/// the generation keeps them, and the node takes its copy. Every part
-/// holds text, because a delta is never empty.
+/// The parts of a generation as a node holds them. What they point to stays
+/// where the generation keeps it, and the node takes its copy. A hidden part
+/// is seen by the speaker alone. Every part holds text, because a delta is
+/// never empty.
 fn borrow(arena: Allocator, running: *const Generation) Allocator.Error![]const model.Part {
     const parts = try arena.alloc(model.Part, running.parts.items.len);
 
     for (running.parts.items, parts) |part, *borrowed| {
         borrowed.* = .{
-            .visibility = try visibility(arena, part.hidden, running.speaker),
+            .visibility = if (part.hidden) .{ .only = (&running.speaker)[0..1] } else .all,
             .content = .{ .text = part.text.items },
         };
     }
 
     return parts;
-}
-
-/// A hidden part is seen by the speaker alone.
-fn visibility(allocator: Allocator, hidden: bool, speaker: ParticipantId) Allocator.Error!model.Visibility {
-    if (!hidden) return .all;
-
-    return .{ .only = try allocator.dupe(ParticipantId, &.{speaker}) };
 }
 
 /// A node of the path that the speaker sees.

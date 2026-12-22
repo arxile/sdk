@@ -32,14 +32,6 @@ pub const Refusal = error{ Forbidden, NotFound, Conflict, Busy, Full, InvalidPar
 
 pub const HandleError = Refusal || Allocator.Error;
 
-pub const Durability = enum {
-    /// Changes the tree: it is numbered, stored, and sent.
-    durable,
-    /// Tells the course of something whose result other events record: it
-    /// is sent only, under the number of the last change.
-    transient,
-};
-
 pub const Located = struct {
     tree: *Tree,
     chat: *Tree.Chat,
@@ -103,7 +95,7 @@ pub const Step = struct {
     ids: ids.Source,
     now: i64,
     answer: ?Answer = null,
-    /// The head that a `Conflict` reports.
+    /// The head that a `Conflict` reports, set with it alone.
     conflict_head: ?protocol.id.NodeId = null,
     /// The changes composed for the tree this step touches. The tree
     /// counts them at `commit`.
@@ -137,7 +129,7 @@ pub const Step = struct {
                 error.InvalidParams => .invalid_params,
             };
 
-            return .{ .refused = .{ .code = code, .head = if (code == .conflict) step.conflict_head else null } };
+            return .{ .refused = .{ .code = code, .head = step.conflict_head } };
         };
 
         return .{ .reply = reply };
@@ -229,8 +221,8 @@ pub const Step = struct {
             .provenance = draft.provenance,
         };
 
-        try step.emit(tree, .{ .@"node.added" = .{ .node = node } }, .durable);
-        try step.emit(tree, .{ .@"chat.moved" = .{ .chat = located.chat.chat.id, .head = node.id } }, .durable);
+        try step.emit(tree, .{ .@"node.added" = .{ .node = node } });
+        try step.emit(tree, .{ .@"chat.moved" = .{ .chat = located.chat.chat.id, .head = node.id } });
 
         return .{ .located = located, .node = node, .size = copy.size, .block = copy.block };
     }
@@ -239,13 +231,11 @@ pub const Step = struct {
     /// Only a durable event takes a number, and every admitted connection
     /// receives every durable event, so that a receiver sees no gap where
     /// something was hidden from it.
-    pub fn emit(step: *Step, tree: *const Tree, body: Body, durability: Durability) Allocator.Error!void {
-        // A delta is numbered for each receiver, which `emitDelta` does.
-        std.debug.assert(body != .@"generation.delta");
+    pub fn emit(step: *Step, tree: *const Tree, body: Body) Allocator.Error!void {
+        const changes = durable(body);
+        const seq = tree.seq + step.emitted + @intFromBool(changes);
 
-        const seq = tree.seq + step.emitted + @intFromBool(durability == .durable);
-
-        if (durability == .durable) {
+        if (changes) {
             try step.records.append(step.arena, .{ .tree = tree.id, .seq = seq, .body = body });
         }
 
@@ -258,7 +248,7 @@ pub const Step = struct {
             });
         }
 
-        if (durability == .durable) step.emitted += 1;
+        if (changes) step.emitted += 1;
     }
 
     /// Composes a delta of a generation in `tree` for every connection
@@ -332,6 +322,18 @@ pub const Step = struct {
         }
     }
 };
+
+/// Whether an event changes its tree: it is numbered, stored, and sent.
+/// Any other tells the course of something whose result such events
+/// record, and is sent only, under the number of the last change.
+fn durable(name: protocol.event.Name) bool {
+    return switch (name) {
+        .@"tree.created", .@"chat.created", .@"chat.moved", .@"node.added" => true,
+        .@"generation.started", .@"generation.finished", .@"generation.canceled", .@"generation.failed" => false,
+        // A delta is numbered for each receiver, which `emitDelta` does.
+        .@"generation.delta" => unreachable,
+    };
+}
 
 /// Whether a connection hears of what happens in `tree`: it has greeted,
 /// and the tree admits its role.

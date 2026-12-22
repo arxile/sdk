@@ -4,12 +4,13 @@
 //! that a run needs no network and repeats.
 
 const std = @import("std");
+const effects = @import("effects");
 const protocol = @import("protocol");
 
 const inbox_zig = @import("../inbox.zig");
 
 const Allocator = std.mem.Allocator;
-const Category = protocol.event.Body.GenerationFailed.Category;
+const Category = effects.Category;
 const GenerationId = protocol.id.GenerationId;
 
 /// What a call has come to. The bytes it names are the script's.
@@ -93,8 +94,7 @@ pub const Scripted = struct {
     running: std.array_hash_map.Auto(GenerationId, Cursor) = .empty,
 
     const Cursor = struct {
-        /// Null for a call the script has no answer to.
-        answer: ?Answer,
+        answer: Answer,
         /// The step that comes next.
         at: usize = 0,
         /// Set once the answer was found standing at a hold. Only then
@@ -122,7 +122,7 @@ pub const Scripted = struct {
         try transport.running.ensureUnusedCapacity(transport.gpa, 1);
 
         if (answered == transport.script.len) {
-            transport.running.putAssumeCapacity(generation, .{ .answer = null });
+            transport.running.putAssumeCapacity(generation, .{ .answer = &.{.{ .fail = .unavailable }} });
 
             return;
         }
@@ -154,11 +154,9 @@ pub const Scripted = struct {
     /// them stands at a hold.
     pub fn next(transport: *Scripted) ?Event {
         for (transport.running.keys(), transport.running.values()) |generation, *cursor| {
-            const answer = cursor.answer orelse return transport.end(generation, .{ .failed = .unavailable });
+            if (cursor.at == cursor.answer.len) return transport.end(generation, .ended);
 
-            if (cursor.at == answer.len) return transport.end(generation, .ended);
-
-            switch (answer[cursor.at]) {
+            switch (cursor.answer[cursor.at]) {
                 .chunk => |bytes| {
                     cursor.at += 1;
 

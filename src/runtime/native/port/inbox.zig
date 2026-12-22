@@ -6,11 +6,12 @@
 //! nothing piles up between them and nothing is taken out of order.
 
 const std = @import("std");
+const effects = @import("effects");
 const protocol = @import("protocol");
 const kernel_zig = @import("kernel");
 
 const Allocator = std.mem.Allocator;
-const Category = protocol.event.Body.GenerationFailed.Category;
+const Category = effects.Category;
 const ConnectionId = kernel_zig.ConnectionId;
 const GenerationId = protocol.id.GenerationId;
 const Io = std.Io;

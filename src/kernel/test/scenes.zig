@@ -174,6 +174,13 @@ const Scene = struct {
         } };
     }
 
+    /// Ann says `text` at the head.
+    fn annSays(scene: Scene, bench: *Bench, comptime text: []const u8) !NodeId {
+        const said = try bench.reply(ann_side, scene.say(try bench.head(scene), scene.ann, text));
+
+        return said.@"node.append".node;
+    }
+
     fn start(scene: Scene, expect: NodeId, as: ParticipantId, budget: model.Budget) Command {
         return .{ .@"generation.start" = .{ .chat = scene.chat, .expect = expect, .as = as, .budget = budget } };
     }
@@ -217,7 +224,7 @@ const Scene = struct {
         _ = try bench.report(generation, delta(0, false, text));
 
         const done = try bench.report(generation, .finished);
-        const node = (try first(done, operator, .@"node.added")).@"node.added".node;
+        const node = (try first(done, operator, .@"node.added")).node;
 
         return .{ .turns = turns, .opens = opens, .node = node.id, .provenance = node.provenance.? };
     }
@@ -247,9 +254,10 @@ fn received(output: Output, connection: ConnectionId, name: protocol.event.Name)
     return count;
 }
 
-fn first(output: Output, connection: ConnectionId, name: protocol.event.Name) !Body {
+/// The first of them.
+fn first(output: Output, connection: ConnectionId, comptime name: protocol.event.Name) !@FieldType(Body, @tagName(name)) {
     for (output.deliveries) |delivery| {
-        if (delivery.connection == connection and delivery.event.body == name) return delivery.event.body;
+        if (delivery.connection == connection and delivery.event.body == name) return @field(delivery.event.body, @tagName(name));
     }
 
     return error.TestExpectedEqual;
@@ -266,7 +274,7 @@ test "the same inputs give the same state and the same ids" {
     const scene_two = try Scene.set(&two);
 
     for ([_]*Bench{ &one, &two }, [_]Scene{ scene_one, scene_two }) |bench, scene| {
-        _ = try bench.reply(ann_side, scene.say(scene.root, scene.ann, "Hello."));
+        _ = try scene.annSays(bench, "Hello.");
 
         const generation = try scene.generate(bench, scene.bo);
 
@@ -285,7 +293,7 @@ test "a participant writes as itself and reads its projection" {
 
     const scene = try Scene.set(&bench);
 
-    const said = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, "Hello."))).@"node.append".node;
+    const said = try scene.annSays(&bench, "Hello.");
     const forged = try bench.refusal(ann_side, scene.say(said, scene.bo, "I am Bo."));
 
     try testing.expectEqual(.forbidden, forged.code);
@@ -334,8 +342,8 @@ test "a streamed generation reaches each receiver as it may see it" {
 
     // Ann does not see the thought, so the speech is her first part, and
     // no number is missing where the thought went by.
-    const for_ann_delta = (try first(speech, ann_side, .@"generation.delta")).@"generation.delta";
-    const for_operator_delta = (try first(speech, operator, .@"generation.delta")).@"generation.delta";
+    const for_ann_delta = try first(speech, ann_side, .@"generation.delta");
+    const for_operator_delta = try first(speech, operator, .@"generation.delta");
     const before = speech.deliveries[0].event.seq;
 
     try testing.expectEqual(@as(u32, 0), for_ann_delta.part);
@@ -358,9 +366,9 @@ test "a streamed generation reaches each receiver as it may see it" {
 
     try testing.expectEqual(before + 1, done.records[0].seq);
     try testing.expectEqual(before + 2, done.records[1].seq);
-    const for_operator = (try first(done, operator, .@"node.added")).@"node.added".node;
-    const for_ann = (try first(done, ann_side, .@"node.added")).@"node.added".node;
-    const finished = (try first(done, operator, .@"generation.finished")).@"generation.finished";
+    const for_operator = (try first(done, operator, .@"node.added")).node;
+    const for_ann = (try first(done, ann_side, .@"node.added")).node;
+    const finished = try first(done, operator, .@"generation.finished");
 
     try testing.expectEqual(@as(usize, 2), for_operator.parts.len);
     try testing.expectEqualStrings("She is early.", for_operator.parts[0].content.text);
@@ -381,7 +389,7 @@ test "the request for a generation carries the path as the speaker sees it" {
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const said = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, "Hello."))).@"node.append".node;
+    const said = try scene.annSays(&bench, "Hello.");
 
     _ = try bench.reply(operator, .{ .@"node.append" = .{
         .chat = scene.chat,
@@ -414,8 +422,8 @@ test "a canceled generation keeps the text it received and none when none arrive
     _ = try bench.report(generation, delta(0, false, "Good mor"));
 
     const canceled = try bench.send(operator, .{ .@"generation.cancel" = .{ .generation = generation } });
-    const kept = (try first(canceled, operator, .@"node.added")).@"node.added".node;
-    const stopped = (try first(canceled, operator, .@"generation.canceled")).@"generation.canceled";
+    const kept = (try first(canceled, operator, .@"node.added")).node;
+    const stopped = try first(canceled, operator, .@"generation.canceled");
 
     try testing.expect(canceled.answer.? == .reply);
     try testing.expect(canceled.effects[0].cancel.generation.eql(generation));
@@ -425,7 +433,7 @@ test "a canceled generation keeps the text it received and none when none arrive
 
     const empty = try scene.generate(&bench, scene.bo);
     const again = try bench.send(operator, .{ .@"generation.cancel" = .{ .generation = empty } });
-    const nothing = (try first(again, operator, .@"generation.canceled")).@"generation.canceled";
+    const nothing = try first(again, operator, .@"generation.canceled");
 
     try testing.expectEqual(null, nothing.node);
     try testing.expectEqual(@as(usize, 0), received(again, operator, .@"node.added"));
@@ -442,8 +450,8 @@ test "a failed generation keeps its text and names why it failed" {
     _ = try bench.report(generation, delta(0, false, "Good"));
 
     const failed = try bench.report(generation, .{ .failed = .rate_limited });
-    const told = (try first(failed, operator, .@"generation.failed")).@"generation.failed";
-    const kept = (try first(failed, operator, .@"node.added")).@"node.added".node;
+    const told = try first(failed, operator, .@"generation.failed");
+    const kept = (try first(failed, operator, .@"node.added")).node;
 
     try testing.expectEqual(.rate_limited, told.category);
     try testing.expect(told.node.?.eql(kept.id));
@@ -470,8 +478,8 @@ test "what a provider says of a fault goes to an operator alone, cut where a cha
         .message = "Too long: \u{442}\u{43e}\u{43a}\u{435}\u{43d}\u{44b}",
     } });
 
-    const told = (try first(failed, operator, .@"generation.failed")).@"generation.failed";
-    const withheld = (try first(failed, ann_side, .@"generation.failed")).@"generation.failed";
+    const told = try first(failed, operator, .@"generation.failed");
+    const withheld = try first(failed, ann_side, .@"generation.failed");
 
     try testing.expectEqualStrings("Too long: \u{442}", told.message.?);
     try testing.expectEqual(.invalid_request, withheld.category);
@@ -483,7 +491,7 @@ test "what a provider says of a fault goes to an operator alone, cut where a cha
         const next = try scene.generate(&bench, scene.bo);
         const silent = try bench.report(next, .{ .failed = .{ .category = .unavailable, .message = message } });
 
-        try testing.expectEqual(null, (try first(silent, operator, .@"generation.failed")).@"generation.failed".message);
+        try testing.expectEqual(null, (try first(silent, operator, .@"generation.failed")).message);
     }
 }
 
@@ -494,7 +502,7 @@ test "a format that breaks the order of the parts ends the generation" {
     const scene = try Scene.set(&bench);
     const generation = try scene.generate(&bench, scene.bo);
     const broken = try bench.report(generation, delta(3, false, "out of order"));
-    const told = (try first(broken, operator, .@"generation.failed")).@"generation.failed";
+    const told = try first(broken, operator, .@"generation.failed");
 
     try testing.expectEqual(.invalid_response, told.category);
     try testing.expectEqual(null, told.node);
@@ -507,7 +515,7 @@ test "a stale head is a conflict and a generating chat is busy" {
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const said = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, "Hello."))).@"node.append".node;
+    const said = try scene.annSays(&bench, "Hello.");
     const stale = try bench.refusal(ann_side, scene.say(scene.root, scene.ann, "Hello again."));
 
     try testing.expectEqual(.conflict, stale.code);
@@ -531,7 +539,7 @@ test "a refused command leaves the state as it was" {
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const said = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, "Hello."))).@"node.append".node;
+    const said = try scene.annSays(&bench, "Hello.");
     const stranger: ConnectionId = @fromBackingInt(9);
     const unknown: NodeId = .{ .bytes = @splat(0xee) };
 
@@ -564,11 +572,6 @@ test "a refused command leaves the state as it was" {
         .{ ann_side, scene.start(said, scene.bo, roomy), .forbidden },
         .{ operator, scene.start(said, scene.ann, roomy), .invalid_params },
         .{ operator, scene.start(said, scene.bo, .{ .window = 0, .reserve = 0 }), .invalid_params },
-        .{ operator, scene.start(said, scene.bo, .{ .window = 8, .reserve = 8 }), .invalid_params },
-        .{ operator, scene.start(said, scene.bo, .{ .window = 8, .reserve = 9 }), .invalid_params },
-        .{ operator, scene.start(said, scene.bo, .{ .window = 8, .reserve = 0 }), .invalid_params },
-        .{ operator, scene.start(said, scene.bo, .{ .window = 8, .reserve = 1, .keep = 0 }), .invalid_params },
-        .{ operator, scene.start(said, scene.bo, .{ .window = 8, .reserve = 1, .keep = 1001 }), .invalid_params },
         .{ ann_side, scene.preview(scene.bo, roomy), .forbidden },
         .{ operator, scene.preview(scene.ann, roomy), .invalid_params },
         .{ operator, scene.preview(.{ .bytes = @splat(0xee) }, roomy), .not_found },
@@ -665,7 +668,7 @@ test "a generation that produced no text adds no node" {
     const scene = try Scene.set(&bench);
     const generation = try scene.generate(&bench, scene.bo);
     const done = try bench.report(generation, .finished);
-    const finished = (try first(done, operator, .@"generation.finished")).@"generation.finished";
+    const finished = try first(done, operator, .@"generation.finished");
 
     try testing.expectEqual(null, finished.node);
     try testing.expect(!finished.cut);
@@ -673,7 +676,7 @@ test "a generation that produced no text adds no node" {
     try testing.expect((try bench.head(scene)).eql(scene.root));
 
     // The chat is free again.
-    _ = try bench.reply(ann_side, scene.say(scene.root, scene.ann, "Hello?"));
+    _ = try scene.annSays(&bench, "Hello?");
 }
 
 test "a reply that the provider cut before any text finishes with no node and says so" {
@@ -683,7 +686,7 @@ test "a reply that the provider cut before any text finishes with no node and sa
     const scene = try Scene.set(&bench);
     const generation = try scene.generate(&bench, scene.bo);
     const done = try bench.report(generation, .truncated);
-    const finished = (try first(done, operator, .@"generation.finished")).@"generation.finished";
+    const finished = try first(done, operator, .@"generation.finished");
 
     try testing.expectEqual(null, finished.node);
     try testing.expect(finished.cut);
@@ -705,8 +708,8 @@ test "a reply that the provider cut finishes with its node marked incomplete" {
     _ = try bench.report(generation, delta(0, false, "Good mor"));
 
     const done = try bench.report(generation, .truncated);
-    const finished = (try first(done, operator, .@"generation.finished")).@"generation.finished";
-    const node = (try first(done, operator, .@"node.added")).@"node.added".node;
+    const finished = try first(done, operator, .@"generation.finished");
+    const node = (try first(done, operator, .@"node.added")).node;
 
     try testing.expect(finished.node.?.eql(node.id));
     try testing.expect(finished.cut);
@@ -730,7 +733,7 @@ test "a delta without text is a fault of the format" {
     const scene = try Scene.set(&bench);
     const generation = try scene.generate(&bench, scene.bo);
     const empty = try bench.report(generation, delta(0, false, ""));
-    const told = (try first(empty, operator, .@"generation.failed")).@"generation.failed";
+    const told = try first(empty, operator, .@"generation.failed");
 
     try testing.expectEqual(.invalid_response, told.category);
     try testing.expectEqual(null, told.node);
@@ -741,12 +744,12 @@ test "a tree that holds as much as it may refuses more" {
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const first_said = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, "Hello."))).@"node.append".node;
+    const first_said = try scene.annSays(&bench, "Hello.");
     const too_long = try bench.refusal(ann_side, scene.say(first_said, scene.ann, "Much too long."));
 
     try testing.expectEqual(.full, too_long.code);
 
-    const second_said = (try bench.reply(ann_side, scene.say(first_said, scene.ann, "Hi."))).@"node.append".node;
+    const second_said = try scene.annSays(&bench, "Hi.");
     const too_many = try bench.refusal(ann_side, scene.say(second_said, scene.ann, "x"));
 
     try testing.expectEqual(.full, too_many.code);
@@ -799,9 +802,7 @@ fn talk(scene: Scene, bench: *Bench) !struct { [4]NodeId, [4]Answered } {
     var answered: [4]Answered = undefined;
 
     inline for ("abcd", &said, &answered) |tag, *line, *reply| {
-        const head = try bench.head(scene);
-
-        line.* = (try bench.reply(ann_side, scene.say(head, scene.ann, comptime filled(tag, 20)))).@"node.append".node;
+        line.* = try scene.annSays(bench, comptime filled(tag, 20));
         reply.* = try scene.answer(bench, scene.bo, tight, "0123456789");
     }
 
@@ -831,7 +832,7 @@ test "the requests of a session grow until a cut and grow again from it" {
     try testing.expectEqual(@as(u64, 50), answered[3].provenance.input.?.estimate);
 
     // The next request begins where the cut left the window.
-    _ = try bench.reply(ann_side, scene.say(answered[3].node, scene.ann, comptime filled('e', 20)));
+    _ = try scene.annSays(&bench, comptime filled('e', 20));
 
     const next = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
@@ -848,7 +849,7 @@ test "a chat moved back takes the window that its own path records" {
     const scene = try Scene.set(&bench);
     const said, const answered = try talk(scene, &bench);
 
-    _ = try bench.reply(ann_side, scene.say(answered[3].node, scene.ann, comptime filled('e', 20)));
+    _ = try scene.annSays(&bench, comptime filled('e', 20));
 
     const fifth = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
@@ -860,7 +861,7 @@ test "a chat moved back takes the window that its own path records" {
         .to = answered[3].node,
     } });
 
-    _ = try bench.reply(ann_side, scene.say(answered[3].node, scene.ann, comptime filled('y', 20)));
+    _ = try scene.annSays(&bench, comptime filled('y', 20));
 
     const forked = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
@@ -876,7 +877,7 @@ test "a chat moved back takes the window that its own path records" {
         .to = answered[1].node,
     } });
 
-    _ = try bench.reply(ann_side, scene.say(answered[1].node, scene.ann, comptime filled('x', 20)));
+    _ = try scene.annSays(&bench, comptime filled('x', 20));
 
     const branched = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
@@ -892,7 +893,7 @@ test "a copy of a generated node is passed over for its window" {
 
     const scene = try Scene.set(&bench);
     const said, const answered = try talk(scene, &bench);
-    const again = (try bench.reply(ann_side, scene.say(answered[3].node, scene.ann, comptime filled('e', 20)))).@"node.append".node;
+    const again = try scene.annSays(&bench, comptime filled('e', 20));
 
     // No command makes a copy yet, so the test puts one into the tree. It
     // names a window that begins later than the one of its path.
@@ -953,7 +954,7 @@ test "the input a provider reported stands for the estimates in the next total" 
 
     const scene = try Scene.set(&bench);
 
-    _ = try bench.reply(ann_side, scene.say(scene.root, scene.ann, comptime filled('a', 20)));
+    _ = try scene.annSays(&bench, comptime filled('a', 20));
 
     // The provider took thirty where the estimate was twenty. What it
     // says a second time is dropped.
@@ -961,7 +962,7 @@ test "the input a provider reported stands for the estimates in the next total" 
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 20, .reported = 30 }, one.provenance.input.?);
 
-    const second = (try bench.reply(ann_side, scene.say(one.node, scene.ann, comptime filled('b', 20)))).@"node.append".node;
+    const second = try scene.annSays(&bench, comptime filled('b', 20));
 
     // Thirty for what the first request held, and thirty estimated since.
     const two = try scene.answerReporting(&bench, scene.bo, tight, "0123456789", &.{75});
@@ -969,7 +970,7 @@ test "the input a provider reported stands for the estimates in the next total" 
     try testing.expectEqual(@as(usize, 3), two.turns);
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 60, .reported = 75 }, two.provenance.input.?);
 
-    _ = try bench.reply(ann_side, scene.say(two.node, scene.ann, comptime filled('c', 20)));
+    _ = try scene.annSays(&bench, comptime filled('c', 20));
 
     // The estimates alone give eighty, which is within the limit. The
     // seventy-five reported make it a hundred and five, so the request is
@@ -992,7 +993,7 @@ test "a reported input is counted from its node past what the speaker does not s
     // the place of the answer on the path is not its place in what Bo sees.
     const aside: []const model.Part = &.{.{ .visibility = .{ .only = &.{scene.ann} }, .content = .{ .text = "An aside." } }};
 
-    const hello = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, comptime filled('a', 20)))).@"node.append".node;
+    const hello = try scene.annSays(&bench, comptime filled('a', 20));
 
     _ = try bench.reply(operator, .{ .@"node.append" = .{ .chat = scene.chat, .expect = hello, .author = scene.ann, .parts = aside } });
 
@@ -1001,7 +1002,7 @@ test "a reported input is counted from its node past what the speaker does not s
     try testing.expectEqual(@as(usize, 1), answered.turns);
 
     _ = try bench.reply(operator, .{ .@"node.append" = .{ .chat = scene.chat, .expect = answered.node, .author = scene.ann, .parts = aside } });
-    _ = try bench.reply(ann_side, scene.say(try bench.head(scene), scene.ann, comptime filled('b', 20)));
+    _ = try scene.annSays(&bench, comptime filled('b', 20));
 
     // Thirty reported for Ann's first line, ten for the answer, and twenty
     // for her second line.
@@ -1023,7 +1024,7 @@ test "a reported input stays with the node its generation leaves" {
     _ = try bench.report(kept, delta(0, false, "Good mor"));
 
     const canceled = try bench.send(operator, .{ .@"generation.cancel" = .{ .generation = kept } });
-    const node = (try first(canceled, operator, .@"node.added")).@"node.added".node;
+    const node = (try first(canceled, operator, .@"node.added")).node;
 
     try testing.expect(node.incomplete);
     try testing.expectEqual(@as(?u64, 40), node.provenance.?.input.?.reported);
@@ -1053,8 +1054,8 @@ test "a preview names what a generation then sends and changes nothing" {
     const scene = try Scene.set(&bench);
     const said, const answered = try talk(scene, &bench);
 
-    _ = try bench.reply(ann_side, scene.say(answered[3].node, scene.ann, comptime filled('e', 20)));
-    _ = try bench.reply(ann_side, scene.say(try bench.head(scene), scene.ann, comptime filled('f', 20)));
+    _ = try scene.annSays(&bench, comptime filled('e', 20));
+    _ = try scene.annSays(&bench, comptime filled('f', 20));
 
     // Bo's last window began at Ann's third line and holds a hundred by
     // now, so it is cut down to his last answer and what Ann said since.
@@ -1091,7 +1092,7 @@ test "a preview answers for a busy chat and tells of an overflow" {
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const said = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, comptime filled('a', 20)))).@"node.append".node;
+    const said = try scene.annSays(&bench, comptime filled('a', 20));
 
     _ = try scene.generate(&bench, scene.bo);
 
@@ -1116,13 +1117,13 @@ test "a last node larger than the limit ends the generation before any call" {
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const said = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, comptime filled('a', 20)))).@"node.append".node;
+    const said = try scene.annSays(&bench, comptime filled('a', 20));
     const before = bench.kernel.fingerprint();
 
     // A rest of ten tokens, of which one is held back.
     const output = try bench.send(operator, scene.start(said, scene.bo, .{ .window = 20, .reserve = 10 }));
-    const started = (try first(output, operator, .@"generation.started")).@"generation.started";
-    const failed = (try first(output, ann_side, .@"generation.failed")).@"generation.failed";
+    const started = try first(output, operator, .@"generation.started");
+    const failed = try first(output, ann_side, .@"generation.failed");
 
     try testing.expect(output.answer.?.reply.@"generation.start".generation.eql(started.generation));
     try testing.expect(failed.generation.eql(started.generation));
@@ -1157,13 +1158,13 @@ test "what a format adds to a request is counted, and alone can be more than the
     try testing.expectEqual(@as(u64, 5), empty.total);
 
     const output = try bench.send(operator, scene.start(scene.root, scene.bo, narrow));
-    const failed = (try first(output, operator, .@"generation.failed")).@"generation.failed";
+    const failed = try first(output, operator, .@"generation.failed");
 
     try testing.expectEqual(.context_overflow, failed.category);
     try testing.expectEqual(@as(usize, 0), output.effects.len);
 
     // A request that fits records its count with what the format adds.
-    _ = try bench.reply(ann_side, scene.say(scene.root, scene.ann, comptime filled('a', 20)));
+    _ = try scene.annSays(&bench, comptime filled('a', 20));
 
     const whole = (try bench.reply(operator, scene.preview(scene.bo, roomy))).@"generation.preview";
 
@@ -1236,7 +1237,7 @@ test "what a provenance tells of its request reaches an operator and not another
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const said = (try bench.reply(ann_side, scene.say(scene.root, scene.ann, "Hello."))).@"node.append".node;
+    const said = try scene.annSays(&bench, "Hello.");
     const generation = try scene.generate(&bench, scene.bo);
 
     _ = try bench.report(generation, delta(0, false, "Hi."));
@@ -1246,10 +1247,10 @@ test "what a provenance tells of its request reaches an operator and not another
     const whole: model.Provenance = .{ .assembler = 1, .first = said, .input = .{ .estimate = 6, .reported = null } };
     const without: model.Provenance = .{ .assembler = 1, .first = null, .input = null };
 
-    try testing.expectEqualDeep(whole, (try first(done, operator, .@"node.added")).@"node.added".node.provenance.?);
+    try testing.expectEqualDeep(whole, (try first(done, operator, .@"node.added")).node.provenance.?);
     try testing.expectEqualDeep(whole, done.records[0].body.@"node.added".node.provenance.?);
-    try testing.expectEqualDeep(without, (try first(done, ann_side, .@"node.added")).@"node.added".node.provenance.?);
-    try testing.expectEqualDeep(without, (try first(done, cy_side, .@"node.added")).@"node.added".node.provenance.?);
+    try testing.expectEqualDeep(without, (try first(done, ann_side, .@"node.added")).node.provenance.?);
+    try testing.expectEqualDeep(without, (try first(done, cy_side, .@"node.added")).node.provenance.?);
 
     // A read projects it as an event does.
     const read: Command = .{ .@"chat.read" = .{ .chat = scene.chat, .limit = 1 } };

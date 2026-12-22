@@ -23,7 +23,6 @@ const Entropy = @import("port/entropy.zig").Entropy;
 const Memory = @import("port/storage.zig").Memory;
 
 const Allocator = std.mem.Allocator;
-const Category = protocol.event.Body.GenerationFailed.Category;
 const ConnectionId = kernel_zig.ConnectionId;
 const Failure = protocol.failure.Failure;
 const GenerationId = protocol.id.GenerationId;
@@ -214,7 +213,7 @@ pub const Runtime = struct {
 
     /// Takes one message of a client: a line without its end.
     pub fn receive(runtime: *Runtime, connection: ConnectionId, line: []const u8) Error!void {
-        if (line.len > runtime.options.line_len) return runtime.refuseOverlong(connection);
+        if (line.len > runtime.options.line_len) return runtime.refuse(connection, null, .{ .code = .invalid_request });
 
         _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
 
@@ -236,11 +235,6 @@ pub const Runtime = struct {
 
         try runtime.settle(.{ .connection = connection, .id = request.id }, output);
         try runtime.finish();
-    }
-
-    /// Refuses a message that was too long to be read as a line.
-    fn refuseOverlong(runtime: *Runtime, connection: ConnectionId) Error!void {
-        return runtime.refuse(connection, null, .{ .code = .invalid_request });
     }
 
     /// Carries forward the calls that move when the host says, until each
@@ -421,12 +415,7 @@ pub const Runtime = struct {
         // chunk, so the call that an item ends may be freed before the
         // kernel hears of the item.
         for (next.items) |item| {
-            // Only the end of an answer ends its call. An item that tells
-            // something about the answer leaves the call to go on.
-            switch (item) {
-                .delta, .input => {},
-                .finished, .truncated, .failed => runtime.drop(generation),
-            }
+            if (item.ends()) runtime.drop(generation);
 
             try runtime.report(generation, item);
 

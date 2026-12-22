@@ -13,7 +13,7 @@ const inbox_zig = @import("../inbox.zig");
 
 const Allocator = std.mem.Allocator;
 const Call = inbox_zig.Call;
-const Category = protocol.event.Body.GenerationFailed.Category;
+const Category = effects.Category;
 const GenerationId = protocol.id.GenerationId;
 const HostName = std.Io.net.HostName;
 const Inbox = inbox_zig.Inbox;
