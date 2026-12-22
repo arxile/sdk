@@ -132,7 +132,7 @@ const State = struct {
                     @"error": ?chat.Fault = null,
                 }, arena, data, sse.lenient);
 
-                const fault = told.@"error" orelse chat.Fault{ .code = told.code, .message = told.message };
+                const fault: chat.Fault = told.@"error" orelse .{ .code = told.code, .message = told.message };
 
                 return fault_zig.broken(fault);
             },
@@ -345,7 +345,7 @@ test "a reply that the model declined keeps its words and fails as refused" {
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = false, .text = "I will " } }, decoded.items[0]);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = false, .text = "not." } }, decoded.items[1]);
     try testing.expectEqual(9, decoded.items[2].input);
-    try testing.expectEqual(Category.refused, decoded.items[3].failed.category);
+    try testing.expectEqual(.refused, decoded.items[3].failed.category);
 
     // A refusal that was cut at the limit is a refusal still.
     const cut = try format.decode(arena.allocator(), "",
@@ -356,7 +356,7 @@ test "a reply that the model declined keeps its words and fails as refused" {
         \\
     );
 
-    try testing.expectEqual(Category.refused, cut.items[1].failed.category);
+    try testing.expectEqual(.refused, cut.items[1].failed.category);
 }
 
 test "an event that the format does not read tells nothing, and nothing follows the end" {
@@ -383,7 +383,7 @@ test "an event that the format does not read tells nothing, and nothing follows 
     const done = "{\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":0}}}";
     const ended = try effects.format.check.read(arena.allocator(), format, &.{
         comptime ending(done) ++ ending(done),
-        comptime ending(done),
+        ending(done),
     });
 
     try testing.expectEqual(2, ended.len);
@@ -395,7 +395,7 @@ test "an event that the format does not read tells nothing, and nothing follows 
     });
 
     try testing.expectEqual(2, stopped.len);
-    try testing.expectEqual(Category.invalid_response, stopped[1].failed.category);
+    try testing.expectEqual(.invalid_response, stopped[1].failed.category);
 }
 
 test "a fault in place of an answer is told by its name, or else by the status" {

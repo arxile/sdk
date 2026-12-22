@@ -811,12 +811,12 @@ fn spoken(comptime reason: []const u8) []const u8 {
 }
 
 test "a generation in the format of a provider is read from its stream" {
-    const whole = comptime spoken("end_turn");
+    const whole = spoken("end_turn");
 
     const script = [_]transport.Answer{
         // The second chunk begins in the middle of an event.
         &.{ .{ .chunk = whole[0..150] }, .{ .chunk = whole[150..] } },
-        &.{.{ .chunk = comptime spoken("max_tokens") }},
+        &.{.{ .chunk = spoken("max_tokens") }},
         &.{.{ .refuse = .{
             .status = 401,
             .body = "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"No.\"}}",
@@ -976,7 +976,7 @@ test "a generation is carried to a provider over HTTP and back" {
 
     var peer: Peer = undefined;
 
-    try peer.start(io, &.{.{ .say = comptime spoken("end_turn") }});
+    try peer.start(io, &.{.{ .say = spoken("end_turn") }});
     defer peer.deinit();
 
     var runtime: Runtime = .init(testing.allocator, io, .{}, .{

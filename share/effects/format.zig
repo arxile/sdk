@@ -453,7 +453,7 @@ test "a frame that does not end costs the work of its bytes once, and stops at t
     // The byte past the limit is not kept, and nothing was read twice.
     const over = try stream.next(testing.allocator, arena.allocator(), Lines.format, "x", limit);
 
-    try testing.expectEqual(Stream.Fault.overlong, over.fault.?);
+    try testing.expectEqual(.overlong, over.fault.?);
     try testing.expectEqual(limit, stream.held.items.len);
     try testing.expectEqual(limit + 1, Lines.scanned);
     try testing.expectEqual(0, Lines.decoded);
@@ -474,7 +474,7 @@ test "the items before what is too long to keep stand" {
 
     try testing.expectEqual(1, next.items.len);
     try testing.expectEqualStrings("one", next.items[0].delta.text);
-    try testing.expectEqual(Stream.Fault.overlong, next.fault.?);
+    try testing.expectEqual(.overlong, next.fault.?);
 }
 
 test "a stream that cannot keep what a chunk leaves hands out its items, and changes nothing before that" {
@@ -496,7 +496,7 @@ test "a stream that cannot keep what a chunk leaves hands out its items, and cha
         const first = try stream.next(failing.allocator(), arena.allocator(), Lines.format, "on", 1024);
 
         if (first.fault) |fault| {
-            try testing.expectEqual(Stream.Fault.out_of_memory, fault);
+            try testing.expectEqual(.out_of_memory, fault);
             try testing.expectEqual(0, stream.held.items.len);
 
             failed += 1;
@@ -510,7 +510,7 @@ test "a stream that cannot keep what a chunk leaves hands out its items, and cha
         try testing.expectEqualStrings("one", second.items[0].delta.text);
 
         if (second.fault) |fault| {
-            try testing.expectEqual(Stream.Fault.out_of_memory, fault);
+            try testing.expectEqual(.out_of_memory, fault);
             try testing.expectEqualStrings("on", stream.held.items);
 
             failed += 1;

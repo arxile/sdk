@@ -93,8 +93,8 @@ test "a code is a name or a status, and one that is out of range is none that a 
     try testing.expectEqual(null, coded(.{ .string = "slow_down" }));
 
     try testing.expectEqual(null, named(.{ .integer = 429 }));
-    try testing.expectEqual(Category.rate_limited, coded(.{ .integer = 429 }).?);
-    try testing.expectEqual(Category.invalid_response, coded(.{ .integer = -1 }).?);
+    try testing.expectEqual(.rate_limited, coded(.{ .integer = 429 }).?);
+    try testing.expectEqual(.invalid_response, coded(.{ .integer = -1 }).?);
 
     try testing.expectEqual(null, named(.null));
     try testing.expectEqual(null, coded(.null));

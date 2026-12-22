@@ -431,7 +431,7 @@ test "an answer says its input once it counts any, and nothing after its end" {
 
     const ended = try effects.format.check.read(arena.allocator(), format, &.{
         comptime stopping("\"stop\"") ++ stopping("\"length\""),
-        comptime stopping("\"length\""),
+        stopping("\"length\""),
     });
 
     try testing.expectEqual(2, ended.len);

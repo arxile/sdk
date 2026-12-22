@@ -446,7 +446,7 @@ pub const Runtime = struct {
 
         // A call whose answer an item ended was dropped with that item,
         // unless the step that took the item failed and left the call.
-        const last = ended orelse effects.Item{ .failed = .internal };
+        const last: effects.Item = ended orelse .{ .failed = .internal };
 
         runtime.drop(generation);
 

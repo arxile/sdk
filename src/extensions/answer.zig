@@ -50,7 +50,7 @@ pub fn count(usage: std.json.Value, name: []const u8) ?u64 {
 
     const tokens: ?u64 = switch (members.get(name) orelse return null) {
         .integer => |tokens| std.math.cast(u64, tokens),
-        .float => |tokens| if (tokens >= 0 and tokens < 0x1p64 and @round(tokens) == tokens) @intFromFloat(tokens) else null,
+        .float => |tokens| if (tokens >= 0 and tokens < 0x1p64 and @round(tokens) == tokens) @trunc(tokens) else null,
         .number_string => |digits| std.fmt.parseInt(u64, digits, 10) catch null,
         else => null,
     };

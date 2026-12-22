@@ -302,11 +302,11 @@ test "consecutive turns of one role form one message" {
     }));
 
     try testing.expectEqual(3, made.len);
-    try testing.expectEqual(Role.other, made[0].role);
+    try testing.expectEqual(.other, made[0].role);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hello.", "Hi, Ann." }), made[0].texts);
-    try testing.expectEqual(Role.speaker, made[1].role);
+    try testing.expectEqual(.speaker, made[1].role);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Good ", "morning." }), made[1].texts);
-    try testing.expectEqual(Role.other, made[2].role);
+    try testing.expectEqual(.other, made[2].role);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"You are early."}), made[2].texts);
 }
 
@@ -375,7 +375,7 @@ test "what the measure adds to a request is the longest turn that the format add
         const last = made[made.len - 1];
 
         try testing.expectEqual(turns.len + 1, made.len);
-        try testing.expectEqual(Role.other, last.role);
+        try testing.expectEqual(.other, last.role);
         try testing.expectEqualDeep(@as([]const []const u8, &.{text}), last.texts);
 
         const turn: Turn = .{ .author = ann, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
@@ -416,7 +416,7 @@ test "a request that would hold no message is opened with one" {
             const made = try messages(arena.allocator(), prefill, asked(bo, turns));
 
             try testing.expectEqual(1, made.len);
-            try testing.expectEqual(Role.other, made[0].role);
+            try testing.expectEqual(.other, made[0].role);
             try testing.expectEqualDeep(@as([]const []const u8, &.{opening}), made[0].texts);
         }
     }
@@ -498,7 +498,7 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
         const closed = try messages(arena.allocator(), prefill, asked(bo, &turns));
 
         try testing.expectEqual(3, closed.len);
-        try testing.expectEqual(Role.other, closed[2].role);
+        try testing.expectEqual(.other, closed[2].role);
         try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor \n"}), closed[1].texts);
         try testing.expectEqualDeep(@as([]const []const u8, &.{closing}), closed[2].texts);
     }
@@ -518,7 +518,7 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     const open = try messages(arena.allocator(), true, asked(bo, &cut));
 
     try testing.expectEqual(2, open.len);
-    try testing.expectEqual(Role.speaker, open[1].role);
+    try testing.expectEqual(.speaker, open[1].role);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor"}), open[1].texts);
     try testing.expectEqualStrings("Good\u{a0}mor", trimmed("Good\u{a0}mor\u{3000}\t"));
     try testing.expectEqualStrings("mor\xff ", trimmed("mor\xff "));

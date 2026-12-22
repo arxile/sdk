@@ -224,7 +224,7 @@ test "a line without its end waits for the rest, and an answer that only stops w
     const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{"{\"input\":12}\n{\"finished\":{}}"});
 
     try testing.expectEqual(2, stopped.len);
-    try testing.expectEqual(effects.Category.invalid_response, stopped[1].failed.category);
+    try testing.expectEqual(.invalid_response, stopped[1].failed.category);
 }
 
 test "decoding arbitrary bytes does not crash, and a cut does not change the items" {

@@ -403,7 +403,7 @@ test "an answer ends as the reason of its stop says" {
     }
 
     // A reason that names none does not end the answer.
-    const going = try format.decode(arena.allocator(), "", comptime stopping("FINISH_REASON_UNSPECIFIED"));
+    const going = try format.decode(arena.allocator(), "", stopping("FINISH_REASON_UNSPECIFIED"));
 
     try testing.expectEqual(1, going.items.len);
 }
@@ -423,7 +423,7 @@ test "a request that the provider refused whole, and a fault in the middle of an
 
     for (cases) |case| {
         const data, const expected = case;
-        const text = try std.mem.concat(arena.allocator(), u8, &.{ "data: ", data, "\n\n", comptime stopping("STOP") });
+        const text = try std.mem.concat(arena.allocator(), u8, &.{ "data: ", data, "\n\n", stopping("STOP") });
         const decoded = try format.decode(arena.allocator(), "", text);
 
         try testing.expectEqual(1, decoded.items.len);
@@ -455,17 +455,17 @@ test "an answer says its input once, and nothing after its end" {
 
     const ended = try effects.format.check.read(arena.allocator(), format, &.{
         comptime stopping("STOP") ++ stopping("MAX_TOKENS"),
-        comptime stopping("MAX_TOKENS"),
+        stopping("MAX_TOKENS"),
     });
 
     try testing.expectEqual(2, ended.len);
     try testing.expectEqual(.finished, ended[1]);
 
     // An answer whose stream stops before it named a reason was cut.
-    const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{comptime stopping("FINISH_REASON_UNSPECIFIED")});
+    const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{stopping("FINISH_REASON_UNSPECIFIED")});
 
     try testing.expectEqual(2, stopped.len);
-    try testing.expectEqual(Category.invalid_response, stopped[1].failed.category);
+    try testing.expectEqual(.invalid_response, stopped[1].failed.category);
 }
 
 test "a fault carries the words of the provider, in place of an answer and in the middle of one" {

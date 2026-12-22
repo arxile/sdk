@@ -151,14 +151,10 @@ pub fn build(b: *std.Build) void {
 /// of the provider, the lines a client sends, and the lines it must receive.
 const scenarios_path = "tests/scenarios";
 
-/// The bytes a session may produce. The files belong to the package; the
-/// bound only keeps a mistake from filling the memory.
-const max_output_len = 16 << 20;
-
 /// Feeds each session to the command-line client and compares what it
 /// writes. A fixed time and seed make the run repeat byte for byte. The
 /// sessions are found and not listed, so the build is configured anew when
-/// one appears or goes, or when what one must produce changes.
+/// one appears or goes.
 fn addScenarios(b: *std.Build, test_step: *std.Build.Step, cli: *std.Build.Step.Compile) void {
     const io = b.graph.io;
 
@@ -173,21 +169,16 @@ fn addScenarios(b: *std.Build, test_step: *std.Build.Step, cli: *std.Build.Step.
     while (entries.next(io) catch |err| std.process.fatal("cannot list {s}: {t}", .{ scenarios_path, err })) |entry| {
         if (entry.kind != .directory) continue;
 
-        const name = b.graph.dupeString(entry.name);
-        const output = b.pathJoin(&.{ name, "output.jsonl" });
-
-        b.dependOnFileContents(b.path(b.pathJoin(&.{ scenarios_path, output })));
-
-        const expected = scenarios.readFileAlloc(io, output, b.graph.arena, .limited(max_output_len)) catch |err|
-            std.process.fatal("cannot read {s}/{s}: {t}", .{ scenarios_path, output, err });
+        const session = b.path(b.pathJoin(&.{ scenarios_path, entry.name }));
 
         const run = b.addRunArtifact(cli);
 
-        run.setName(b.fmt("scenario {s}", .{name}));
+        run.setName(b.fmt("scenario {s}", .{entry.name}));
         run.addArgs(&.{ "--time", "1700000000000", "--seed", "1", "--script" });
-        run.addFileArg(b.path(b.pathJoin(&.{ scenarios_path, name, "script.json" })));
-        run.setStdIn(.{ .lazy_path = b.path(b.pathJoin(&.{ scenarios_path, name, "input.jsonl" })) });
-        run.expectStdOutEqual(expected);
+        run.addFileArg(session.path(b, "script.json"));
+        run.setStdIn(.{ .lazy_path = session.path(b, "input.jsonl") });
+        run.addCheck(.{ .expect_stdout_snapshot = session.path(b, "output.jsonl") });
+        run.expectExitCode(0);
 
         test_step.dependOn(&run.step);
     }

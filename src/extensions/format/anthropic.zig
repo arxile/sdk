@@ -478,7 +478,7 @@ test "an answer says its input once it counts any, and nothing after its end" {
 
     const ended = try effects.format.check.read(arena.allocator(), format, &.{
         comptime stopping("\"end_turn\"") ++ stopping("\"max_tokens\""),
-        comptime stopping("\"max_tokens\""),
+        stopping("\"max_tokens\""),
     });
 
     try testing.expectEqual(2, ended.len);
@@ -489,12 +489,12 @@ test "an answer whose stream stops before the event that ends it was cut" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const whole = comptime stopping("\"end_turn\"");
+    const whole = stopping("\"end_turn\"");
     const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{whole[0 .. whole.len - 2]});
 
     try testing.expectEqual(2, stopped.len);
     try testing.expectEqualStrings("Good mor", stopped[0].delta.text);
-    try testing.expectEqual(Category.invalid_response, stopped[1].failed.category);
+    try testing.expectEqual(.invalid_response, stopped[1].failed.category);
 }
 
 test "a fault ends an answer by its type, in the stream and in place of it" {
@@ -566,13 +566,13 @@ test "a fault the format cannot read is told by the status, and in a stream is t
     };
 
     for (bodies) |body| {
-        try testing.expectEqual(Category.auth, format.refuse(arena.allocator(), 401, body).category);
-        try testing.expectEqual(Category.unavailable, format.refuse(arena.allocator(), 502, body).category);
+        try testing.expectEqual(.auth, format.refuse(arena.allocator(), 401, body).category);
+        try testing.expectEqual(.unavailable, format.refuse(arena.allocator(), 502, body).category);
     }
 
     const decoded = try format.decode(arena.allocator(), "", "data: {\"type\":\"error\",\"error\":{\"type\":\"a fault of tomorrow\"}}\n\n");
 
-    try testing.expectEqual(Category.unavailable, decoded.items[0].failed.category);
+    try testing.expectEqual(.unavailable, decoded.items[0].failed.category);
 }
 
 test "an event that is not what its type says is malformed" {

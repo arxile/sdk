@@ -433,8 +433,12 @@ const Task = struct {
     }
 };
 
+/// What a call can fail with. A set of its own, and not any error, keeps a
+/// name that the standard library drops from compiling below.
+const Fault = @typeInfo(@typeInfo(@TypeOf(Task.carry)).@"fn".return_type.?).error_union.error_set;
+
 /// The kind of the fault behind a call that did not come to an answer.
-fn category(fault: anyerror) Category {
+fn category(fault: Fault) Category {
     return switch (fault) {
         // The core could not make the call.
         error.OutOfMemory,
@@ -815,7 +819,7 @@ test "a provider that stays silent ends its call as unavailable" {
 
         const what, _ = try bench.outcome();
 
-        try testing.expectEqual(Category.unavailable, what.failed);
+        try testing.expectEqual(.unavailable, what.failed);
     }
 }
 
@@ -830,7 +834,7 @@ test "an answer that is cut, and a provider that is not there, fail the call" {
     const cut, const text = try bench.outcome();
 
     try testing.expectEqualStrings("data: one\n\n", text);
-    try testing.expectEqual(Category.unavailable, cut.failed);
+    try testing.expectEqual(.unavailable, cut.failed);
 
     // The peer goes away, and the next call finds nobody at its address.
     bench.http.cancel(Bench.generation);
@@ -841,7 +845,7 @@ test "an answer that is cut, and a provider that is not there, fail the call" {
 
     const absent, _ = try bench.outcome();
 
-    try testing.expectEqual(Category.unavailable, absent.failed);
+    try testing.expectEqual(.unavailable, absent.failed);
 
     // The bench closes the listener again, so it gets one to close.
     const loopback: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
@@ -870,7 +874,7 @@ test "a call that failed leaves the next one a connection of its own" {
 
     const dropped, _ = try bench.outcome();
 
-    try testing.expectEqual(Category.unavailable, dropped.failed);
+    try testing.expectEqual(.unavailable, dropped.failed);
 
     bench.http.cancel(Bench.generation);
 
@@ -884,11 +888,11 @@ test "a call that failed leaves the next one a connection of its own" {
 }
 
 test "a fault of a call is told by its kind" {
-    try testing.expectEqual(Category.internal, category(error.OutOfMemory));
-    try testing.expectEqual(Category.internal, category(error.CertificateBundleLoadFailure));
-    try testing.expectEqual(Category.invalid_response, category(error.HttpHeadersInvalid));
-    try testing.expectEqual(Category.unavailable, category(error.HttpChunkTruncated));
-    try testing.expectEqual(Category.unavailable, category(error.TlsInitializationFailed));
-    try testing.expectEqual(Category.unavailable, category(error.ConnectionRefused));
-    try testing.expectEqual(Category.unavailable, category(error.ReadFailed));
+    try testing.expectEqual(.internal, category(error.OutOfMemory));
+    try testing.expectEqual(.internal, category(error.CertificateBundleLoadFailure));
+    try testing.expectEqual(.invalid_response, category(error.HttpHeadersInvalid));
+    try testing.expectEqual(.unavailable, category(error.HttpChunkTruncated));
+    try testing.expectEqual(.unavailable, category(error.TlsInitializationFailed));
+    try testing.expectEqual(.unavailable, category(error.ConnectionRefused));
+    try testing.expectEqual(.unavailable, category(error.ReadFailed));
 }

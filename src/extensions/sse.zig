@@ -78,7 +78,7 @@ pub fn frame(scan: Scan, chunk: []const u8) error{Malformed}!Framed {
         }
     }
 
-    return .{ .scan = @fromBackingInt(@intCast(@backingInt(position))), .done = done };
+    return .{ .scan = @fromBackingInt(@backingInt(position)), .done = done };
 }
 
 /// Reads the events of `text`, which ends where an event does. The events
@@ -392,7 +392,7 @@ test "a scan goes on where the chunk before it stopped" {
         }
     }
 
-    try testing.expectError(error.Malformed, frame(@fromBackingInt(@intCast(99)), "data: a\n\n"));
+    try testing.expectError(error.Malformed, frame(@fromBackingInt(99), "data: a\n\n"));
 }
 
 test "the mark that may begin a stream is passed over, and a part of it is text" {
@@ -446,7 +446,7 @@ test "the end of a stream ends an answer by what the format remembers, and drops
     const none = try check.readAll(arena.allocator(), echo, &.{"data: a\n"});
 
     try testing.expectEqual(1, none.len);
-    try testing.expectEqual(effects.Category.invalid_response, none[0].failed.category);
+    try testing.expectEqual(.invalid_response, none[0].failed.category);
 
     const some = try check.readAll(arena.allocator(), echo, &.{ "data: a\n\ndata: ", "b\n" });
 

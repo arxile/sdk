@@ -802,7 +802,7 @@ fn talk(scene: Scene, bench: *Bench) !struct { [4]NodeId, [4]Answered } {
     var answered: [4]Answered = undefined;
 
     inline for ("abcd", &said, &answered) |tag, *line, *reply| {
-        line.* = try scene.annSays(bench, comptime filled(tag, 20));
+        line.* = try scene.annSays(bench, filled(tag, 20));
         reply.* = try scene.answer(bench, scene.bo, tight, "0123456789");
     }
 
@@ -832,7 +832,7 @@ test "the requests of a session grow until a cut and grow again from it" {
     try testing.expectEqual(50, answered[3].provenance.input.?.estimate);
 
     // The next request begins where the cut left the window.
-    _ = try scene.annSays(&bench, comptime filled('e', 20));
+    _ = try scene.annSays(&bench, filled('e', 20));
 
     const next = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
@@ -849,7 +849,7 @@ test "a chat moved back takes the window that its own path records" {
     const scene = try Scene.set(&bench);
     const said, const answered = try talk(scene, &bench);
 
-    _ = try scene.annSays(&bench, comptime filled('e', 20));
+    _ = try scene.annSays(&bench, filled('e', 20));
 
     const fifth = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
@@ -861,7 +861,7 @@ test "a chat moved back takes the window that its own path records" {
         .to = answered[3].node,
     } });
 
-    _ = try scene.annSays(&bench, comptime filled('y', 20));
+    _ = try scene.annSays(&bench, filled('y', 20));
 
     const forked = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
@@ -877,7 +877,7 @@ test "a chat moved back takes the window that its own path records" {
         .to = answered[1].node,
     } });
 
-    _ = try scene.annSays(&bench, comptime filled('x', 20));
+    _ = try scene.annSays(&bench, filled('x', 20));
 
     const branched = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
@@ -893,7 +893,7 @@ test "a copy of a generated node is passed over for its window" {
 
     const scene = try Scene.set(&bench);
     const said, const answered = try talk(scene, &bench);
-    const again = try scene.annSays(&bench, comptime filled('e', 20));
+    const again = try scene.annSays(&bench, filled('e', 20));
 
     // No command makes a copy yet, so the test puts one into the tree. It
     // names a window that begins later than the one of its path.
@@ -954,7 +954,7 @@ test "the input a provider reported stands for the estimates in the next total" 
 
     const scene = try Scene.set(&bench);
 
-    _ = try scene.annSays(&bench, comptime filled('a', 20));
+    _ = try scene.annSays(&bench, filled('a', 20));
 
     // The provider took thirty where the estimate was twenty. What it
     // says a second time is dropped.
@@ -962,7 +962,7 @@ test "the input a provider reported stands for the estimates in the next total" 
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 20, .reported = 30 }, one.provenance.input.?);
 
-    const second = try scene.annSays(&bench, comptime filled('b', 20));
+    const second = try scene.annSays(&bench, filled('b', 20));
 
     // Thirty for what the first request held, and thirty estimated since.
     const two = try scene.answerReporting(&bench, scene.bo, tight, "0123456789", &.{75});
@@ -970,7 +970,7 @@ test "the input a provider reported stands for the estimates in the next total" 
     try testing.expectEqual(3, two.turns);
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 60, .reported = 75 }, two.provenance.input.?);
 
-    _ = try scene.annSays(&bench, comptime filled('c', 20));
+    _ = try scene.annSays(&bench, filled('c', 20));
 
     // The estimates alone give eighty, which is within the limit. The
     // seventy-five reported make it a hundred and five, so the request is
@@ -993,7 +993,7 @@ test "a reported input is counted from its node past what the speaker does not s
     // the place of the answer on the path is not its place in what Bo sees.
     const aside: []const model.Part = &.{.{ .visibility = .{ .only = &.{scene.ann} }, .content = .{ .text = "An aside." } }};
 
-    const hello = try scene.annSays(&bench, comptime filled('a', 20));
+    const hello = try scene.annSays(&bench, filled('a', 20));
 
     _ = try bench.reply(operator, .{ .@"node.append" = .{ .chat = scene.chat, .expect = hello, .author = scene.ann, .parts = aside } });
 
@@ -1002,7 +1002,7 @@ test "a reported input is counted from its node past what the speaker does not s
     try testing.expectEqual(1, answered.turns);
 
     _ = try bench.reply(operator, .{ .@"node.append" = .{ .chat = scene.chat, .expect = answered.node, .author = scene.ann, .parts = aside } });
-    _ = try scene.annSays(&bench, comptime filled('b', 20));
+    _ = try scene.annSays(&bench, filled('b', 20));
 
     // Thirty reported for Ann's first line, ten for the answer, and twenty
     // for her second line.
@@ -1054,8 +1054,8 @@ test "a preview names what a generation then sends and changes nothing" {
     const scene = try Scene.set(&bench);
     const said, const answered = try talk(scene, &bench);
 
-    _ = try scene.annSays(&bench, comptime filled('e', 20));
-    _ = try scene.annSays(&bench, comptime filled('f', 20));
+    _ = try scene.annSays(&bench, filled('e', 20));
+    _ = try scene.annSays(&bench, filled('f', 20));
 
     // Bo's last window began at Ann's third line and holds a hundred by
     // now, so it is cut down to his last answer and what Ann said since.
@@ -1092,7 +1092,7 @@ test "a preview answers for a busy chat and tells of an overflow" {
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const said = try scene.annSays(&bench, comptime filled('a', 20));
+    const said = try scene.annSays(&bench, filled('a', 20));
 
     _ = try scene.generate(&bench, scene.bo);
 
@@ -1117,7 +1117,7 @@ test "a last node larger than the limit ends the generation before any call" {
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const said = try scene.annSays(&bench, comptime filled('a', 20));
+    const said = try scene.annSays(&bench, filled('a', 20));
     const before = bench.kernel.fingerprint();
 
     // A rest of ten tokens, of which one is held back.
@@ -1164,7 +1164,7 @@ test "what a format adds to a request is counted, and alone can be more than the
     try testing.expectEqual(0, output.effects.len);
 
     // A request that fits records its count with what the format adds.
-    _ = try scene.annSays(&bench, comptime filled('a', 20));
+    _ = try scene.annSays(&bench, filled('a', 20));
 
     const whole = (try bench.reply(operator, scene.preview(scene.bo, roomy))).@"generation.preview";
 
