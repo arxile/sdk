@@ -29,59 +29,45 @@ pub const Parts = struct {
 };
 
 /// The tokens that the member `name` of `usage` tells, or null when it
-/// tells none. A count is a whole number that is not negative, however a
-/// server writes it: as `125`, as `125.0`, or wider than the parser reads
-/// a number. Anything else is no count and no fault: the core estimates
-/// what no provider tells, and an answer is not lost to its accounting.
+/// tells none. A count is a whole number above zero, however a server
+/// writes it: as `125`, as `125.0`, or wider than the parser reads a
+/// number. Zero is what a server says that does not count, or not yet.
+/// Anything else is no count and no fault: the core estimates what no
+/// provider tells, and an answer is not lost to its accounting.
 pub fn count(usage: std.json.Value, name: []const u8) ?u64 {
     const members = switch (usage) {
         .object => |members| members,
         else => return null,
     };
 
-    return switch (members.get(name) orelse return null) {
+    const tokens: ?u64 = switch (members.get(name) orelse return null) {
         .integer => |tokens| std.math.cast(u64, tokens),
         .float => |tokens| if (tokens >= 0 and tokens < 0x1p64 and @round(tokens) == tokens) @intFromFloat(tokens) else null,
         .number_string => |digits| std.fmt.parseInt(u64, digits, 10) catch null,
         else => null,
     };
-}
 
-/// What a provider says of a fault, as its `message` holds it: a text, and
-/// nothing for a value of any other kind. The text is shown and never
-/// read, so nothing depends on its form.
-pub fn words(message: std.json.Value) []const u8 {
-    return switch (message) {
-        .string => |text| text,
-        else => "",
-    };
+    return if (tokens == 0) null else tokens;
 }
 
 const testing = std.testing;
 
-test "the words of a fault are a text, and a value of another kind says nothing" {
-    try testing.expectEqualStrings("Slow down.", words(.{ .string = "Slow down." }));
-    try testing.expectEqualStrings("", words(.null));
-    try testing.expectEqualStrings("", words(.{ .integer = 429 }));
-}
-
-test "a count is a whole number that is not negative, and anything else is none" {
+test "a count is a whole number above zero, and anything else is none" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
     const usage = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(),
-        \\{"whole":125,"none":0,"pointed":125.0,"powered":1e2,"large":18446744073709551615,
-        \\ "below":-1,"under":-1.0,"broken":12.5,"wide":1e30,"over":18446744073709551616,
+        \\{"whole":125,"pointed":125.0,"powered":1e2,"large":18446744073709551615,
+        \\ "none":0,"nought":0.0,"below":-1,"under":-1.0,"broken":12.5,"wide":1e30,"over":18446744073709551616,
         \\ "text":"125","absent":null,"nested":{"whole":1}}
     , .{});
 
     try testing.expectEqual(@as(?u64, 125), count(usage, "whole"));
-    try testing.expectEqual(@as(?u64, 0), count(usage, "none"));
     try testing.expectEqual(@as(?u64, 125), count(usage, "pointed"));
     try testing.expectEqual(@as(?u64, 100), count(usage, "powered"));
     try testing.expectEqual(@as(?u64, std.math.maxInt(u64)), count(usage, "large"));
 
-    for ([_][]const u8{ "below", "under", "broken", "wide", "over", "text", "absent", "nested", "missing" }) |name| {
+    for ([_][]const u8{ "none", "nought", "below", "under", "broken", "wide", "over", "text", "absent", "nested", "missing" }) |name| {
         try testing.expectEqual(null, count(usage, name));
     }
 

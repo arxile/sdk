@@ -10,8 +10,8 @@ const std = @import("std");
 const effects = @import("effects");
 
 const answer_zig = @import("../answer.zig");
+const fault_zig = @import("../fault.zig");
 const sse = @import("../sse.zig");
-const status_zig = @import("../status.zig");
 const transcript = @import("../transcript.zig");
 
 const Allocator = std.mem.Allocator;
@@ -121,17 +121,14 @@ const State = struct {
     pub fn take(state: *State, arena: Allocator, items: *std.ArrayList(Item), event: sse.Event) DecodeError!?Item {
         const chunk = try sse.json(Chunk, arena, event.data, sse.lenient);
 
-        // A fault in the middle of an answer is one of the provider, unless
-        // it says otherwise.
-        if (chunk.@"error") |fault| return .{ .failed = fault.told(.unavailable) };
+        if (chunk.@"error") |fault| return fault_zig.broken(fault);
 
-        if (answer_zig.count(chunk.usageMetadata, "promptTokenCount")) |input| count: {
-            // A chunk that does not count yet says zero, which is no report.
-            if (state.counted or input == 0) break :count;
+        if (!state.counted) {
+            if (answer_zig.count(chunk.usageMetadata, "promptTokenCount")) |input| {
+                try items.append(arena, .{ .input = input });
 
-            try items.append(arena, .{ .input = input });
-
-            state.counted = true;
+                state.counted = true;
+            }
         }
 
         if (chunk.promptFeedback) |feedback| {
@@ -238,12 +235,6 @@ const Fault = struct {
     /// What the provider says of the fault, which is shown as it is.
     message: std.json.Value = .null,
 
-    /// The fault as an answer ends on it, of the kind `otherwise` when it
-    /// names none that the format knows.
-    fn told(fault: Fault, otherwise: Category) Item.Fault {
-        return .{ .category = fault.category() orelse otherwise, .message = answer_zig.words(fault.message) };
-    }
-
     /// The names of a fault, in the two ways the provider writes them,
     /// and the reason by which it tells a key that is none.
     const Name = enum {
@@ -302,58 +293,39 @@ const Fault = struct {
     /// Null for a fault that says nothing the format knows. A reason comes
     /// first, since it tells a key that is none from a request that is
     /// wrong, which share a name and a status.
-    fn category(fault: Fault) ?Category {
+    pub fn category(fault: Fault) ?Category {
         for (fault.details) |detail| {
             const name = std.meta.stringToEnum(Name, detail.reason orelse continue) orelse continue;
 
             return name.category();
         }
 
-        const code: ?[]const u8 = switch (fault.code) {
-            .string => |name| name,
-            else => null,
-        };
-
-        for ([_]?[]const u8{ fault.status, code }) |candidate| {
+        for ([_]?[]const u8{ fault.status, fault_zig.named(fault.code) }) |candidate| {
             const name = std.meta.stringToEnum(Name, candidate orelse continue) orelse continue;
 
             return name.category();
         }
 
-        return switch (fault.code) {
-            .integer => |status| status_zig.category(std.math.cast(u16, status) orelse 0),
-            else => null,
-        };
+        return fault_zig.coded(fault.code);
     }
 };
 
 fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
-    const otherwise = status_zig.category(status);
-
-    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
-        return .{ .category = otherwise };
-
-    return refused.@"error".told(otherwise);
+    return fault_zig.refused(Fault, arena, status, body);
 }
 
 const testing = std.testing;
 
-const ann: effects.ParticipantId = .{ .bytes = @splat(0xa1) };
-const bo: effects.ParticipantId = .{ .bytes = @splat(0xb0) };
-
-fn said(author: effects.ParticipantId, comptime text: []const u8) effects.Request.Turn {
-    return .{ .author = author, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
-}
-
-fn asked(turns: []const effects.Request.Turn) effects.Request.Generate {
-    return .{ .generation = .{ .bytes = @splat(0x9e) }, .speaker = bo, .reply = 512, .transcript = turns };
-}
+const ann = transcript.sample.ann;
+const bo = transcript.sample.bo;
+const said = transcript.sample.said;
+const asked = transcript.sample.asked;
 
 test "a request becomes the body of a call whose path names the model" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const call = try format.encode(arena.allocator(), .{ .model = "a-model-2.5_pro" }, asked(&.{
+    const call = try format.encode(arena.allocator(), .{ .model = "a-model-2.5_pro" }, asked(bo, &.{
         said(ann, "Hello."),
         said(ann, "Are you there?"),
         said(bo, "Good \"morning\"."),
@@ -378,7 +350,7 @@ test "the name of a model cannot change where a call goes" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const call = try format.encode(arena.allocator(), .{ .model = "../a?b#c:d e/\xff" }, asked(&.{said(ann, "Hello.")}));
+    const call = try format.encode(arena.allocator(), .{ .model = "../a?b#c:d e/\xff" }, asked(bo, &.{said(ann, "Hello.")}));
 
     try testing.expectEqualStrings(
         "/models/..%2Fa%3Fb%23c%3Ad%20e%2F%FF:streamGenerateContent?alt=sse",
@@ -398,31 +370,16 @@ const answer =
     \\
 ;
 
-fn expectAnswer(items: []const Item) !void {
-    try testing.expectEqual(@as(usize, 5), items.len);
-    try testing.expectEqual(@as(u64, 125), items[0].input);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = "She is early." } }, items[1]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 1, .hidden = false, .text = "Good " } }, items[2]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 1, .hidden = false, .text = "\"morning\"." } }, items[3]);
-    try testing.expectEqual(.finished, std.meta.activeTag(items[4]));
-}
+const answer_items = [_]Item{
+    .{ .input = 125 },
+    .{ .delta = .{ .part = 0, .hidden = true, .text = "She is early." } },
+    .{ .delta = .{ .part = 1, .hidden = false, .text = "Good " } },
+    .{ .delta = .{ .part = 1, .hidden = false, .text = "\"morning\"." } },
+    .finished,
+};
 
-test "an answer decodes into its items" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const decoded = try format.decode(arena.allocator(), "", answer);
-
-    try expectAnswer(decoded.items);
-}
-
-test "an answer cut anywhere decodes into the same items" {
-    for (0..answer.len + 1) |cut| {
-        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-        defer arena.deinit();
-
-        try expectAnswer(try effects.format.check.read(arena.allocator(), format, &.{ answer[0..cut], answer[cut..] }));
-    }
+test "an answer decodes into its items, cut anywhere" {
+    try effects.format.check.expectItems(format, &answer_items, answer);
 }
 
 /// An answer of one chunk that stops for `reason`.

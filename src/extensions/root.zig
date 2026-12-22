@@ -12,8 +12,8 @@ pub const responses = @import("format/responses.zig");
 pub const scripted = @import("format/scripted.zig");
 
 pub const answer = @import("answer.zig");
+pub const fault = @import("fault.zig");
 pub const sse = @import("sse.zig");
-pub const status = @import("status.zig");
 pub const transcript = @import("transcript.zig");
 
 test {

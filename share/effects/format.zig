@@ -299,6 +299,17 @@ pub const check = if (@import("builtin").is_test) struct {
         return items.items;
     }
 
+    /// Expects that `answer` reads as `items`, whole and cut in two
+    /// anywhere.
+    pub fn expectItems(format: Format, items: []const effects.Item, answer: []const u8) !void {
+        for (0..answer.len + 1) |cut| {
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+
+            try testing.expectEqualDeep(items, try read(arena.allocator(), format, &.{ answer[0..cut], answer[cut..] }));
+        }
+    }
+
     /// An input for `fuzz`, as that takes it apart again: the length of
     /// the text, the text, and where it is cut.
     pub fn seed(comptime text: []const u8, comptime cut: u64) []const u8 {

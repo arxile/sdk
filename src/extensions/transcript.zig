@@ -269,15 +269,28 @@ pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Er
     return list.items;
 }
 
+/// The participants, the turns, and the request that the tests of the chat
+/// formats share. Outside a test it is nothing.
+pub const sample = if (@import("builtin").is_test) struct {
+    pub const ann: effects.ParticipantId = .{ .bytes = @splat(0xa1) };
+    pub const bo: effects.ParticipantId = .{ .bytes = @splat(0xb0) };
+
+    pub fn said(author: effects.ParticipantId, comptime text: []const u8) Turn {
+        return .{ .author = author, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
+    }
+
+    pub fn asked(speaker: effects.ParticipantId, turns: []const Turn) Generate {
+        return .{ .generation = .{ .bytes = @splat(0x9e) }, .speaker = speaker, .reply = 512, .transcript = turns };
+    }
+} else struct {};
+
 const testing = std.testing;
 
-const ann: effects.ParticipantId = .{ .bytes = @splat(0xa1) };
-const bo: effects.ParticipantId = .{ .bytes = @splat(0xb0) };
+const ann = sample.ann;
+const bo = sample.bo;
 const cy: effects.ParticipantId = .{ .bytes = @splat(0xc7) };
-
-fn said(author: effects.ParticipantId, comptime text: []const u8) Turn {
-    return .{ .author = author, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
-}
+const said = sample.said;
+const asked = sample.asked;
 
 /// A turn of Bo that begins with a thought.
 const thoughtful: Turn = .{ .author = bo, .name = "Bo", .parts = &.{
@@ -289,10 +302,6 @@ const thoughtful: Turn = .{ .author = bo, .name = "Bo", .parts = &.{
 const whispered: Turn = .{ .author = ann, .name = "Ann", .parts = &.{
     .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "Not a word to Cy." } },
 } };
-
-fn asked(speaker: effects.ParticipantId, turns: []const Turn) Generate {
-    return .{ .generation = .{ .bytes = @splat(0x9e) }, .speaker = speaker, .reply = 512, .transcript = turns };
-}
 
 test "consecutive turns of one role form one message" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

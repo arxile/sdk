@@ -127,17 +127,12 @@ const answer =
     \\
 ;
 
-fn expectAnswer(items: []const effects.Item) !void {
-    try testing.expectEqual(@as(usize, 4), items.len);
-    try testing.expectEqual(@as(u32, 0), items[0].delta.part);
-    try testing.expect(items[0].delta.hidden);
-    try testing.expectEqualStrings("She is early.", items[0].delta.text);
-    try testing.expectEqual(@as(u32, 1), items[1].delta.part);
-    try testing.expect(!items[1].delta.hidden);
-    try testing.expectEqualStrings("Good \"morning\".", items[1].delta.text);
-    try testing.expectEqual(@as(u64, 12), items[2].input);
-    try testing.expectEqual(.finished, std.meta.activeTag(items[3]));
-}
+const answer_items = [_]effects.Item{
+    .{ .delta = .{ .part = 0, .hidden = true, .text = "She is early." } },
+    .{ .delta = .{ .part = 1, .hidden = false, .text = "Good \"morning\"." } },
+    .{ .input = 12 },
+    .finished,
+};
 
 test "a call carries the speaker, the limit of the reply, and the transcript" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -178,13 +173,8 @@ test "a turn costs a token to every four bytes of its text" {
     try testing.expectEqual(effects.format.Cost.nothing, format.measure.added);
 }
 
-test "an answer decodes into its items" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const decoded = try format.decode(arena.allocator(), "", answer);
-
-    try expectAnswer(decoded.items);
+test "an answer decodes into its items, cut anywhere" {
+    try effects.format.check.expectItems(format, &answer_items, answer);
 }
 
 test "an answer may say that its reply was cut or how it failed, and nothing after that is read" {
@@ -206,15 +196,6 @@ test "an answer may say that its reply was cut or how it failed, and nothing aft
 
     try testing.expectEqualDeep(effects.Item{ .failed = .{ .category = .refused, .message = "No." } }, worded.items[0]);
     try testing.expectError(error.Malformed, format.decode(arena.allocator(), "", "{\"input\":-1}\n"));
-}
-
-test "an answer cut anywhere decodes into the same items" {
-    for (0..answer.len + 1) |cut| {
-        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-        defer arena.deinit();
-
-        try expectAnswer(try effects.format.check.read(arena.allocator(), format, &.{ answer[0..cut], answer[cut..] }));
-    }
 }
 
 test "a line that is not an item is malformed" {

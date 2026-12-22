@@ -9,8 +9,8 @@ const std = @import("std");
 const effects = @import("effects");
 
 const answer_zig = @import("../answer.zig");
+const fault_zig = @import("../fault.zig");
 const sse = @import("../sse.zig");
-const status_zig = @import("../status.zig");
 const transcript = @import("../transcript.zig");
 
 const Allocator = std.mem.Allocator;
@@ -110,14 +110,9 @@ const State = struct {
 
         const chunk = try sse.json(Chunk, arena, event.data, sse.lenient);
 
-        // A fault in the middle of an answer is one of the provider, unless
-        // it says otherwise.
-        if (chunk.@"error") |fault| return .{ .failed = fault.told(.unavailable) };
+        if (chunk.@"error") |fault| return fault_zig.broken(fault);
 
-        // A server that does not count says zero, which is no report.
-        if (answer_zig.count(chunk.usage, "prompt_tokens")) |input| {
-            if (input != 0) try items.append(arena, .{ .input = input });
-        }
+        if (answer_zig.count(chunk.usage, "prompt_tokens")) |input| try items.append(arena, .{ .input = input });
 
         // A request asks for one reply.
         if (chunk.choices.len == 0) return null;
@@ -197,12 +192,6 @@ pub const Fault = struct {
     /// What the provider says of the fault, which is shown as it is.
     message: std.json.Value = .null,
 
-    /// The fault as an answer ends on it, of the kind `otherwise` when it
-    /// names none that the format knows.
-    pub fn told(fault: Fault, otherwise: Category) Item.Fault {
-        return .{ .category = fault.category() orelse otherwise, .message = answer_zig.words(fault.message) };
-    }
-
     /// The names of a fault that say more than a status does, or that
     /// come where no status does, in the middle of an answer.
     const Name = enum {
@@ -222,12 +211,7 @@ pub const Fault = struct {
     /// Null for a fault that says nothing the format knows. A name comes
     /// before a status, since it says more.
     pub fn category(fault: Fault) ?Category {
-        const code: ?[]const u8 = switch (fault.code) {
-            .string => |name| name,
-            else => null,
-        };
-
-        for ([_]?[]const u8{ code, fault.type }) |candidate| {
+        for ([_]?[]const u8{ fault_zig.named(fault.code), fault.type }) |candidate| {
             const name = std.meta.stringToEnum(Name, candidate orelse continue) orelse continue;
 
             return switch (name) {
@@ -241,39 +225,20 @@ pub const Fault = struct {
             };
         }
 
-        return switch (fault.code) {
-            .integer => |status| status_zig.category(std.math.cast(u16, status) orelse 0),
-            else => null,
-        };
+        return fault_zig.coded(fault.code);
     }
 };
 
 fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
-    const otherwise = status_zig.category(status);
-
-    const refused = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
-        return .{ .category = otherwise };
-
-    return refused.@"error".told(otherwise);
+    return fault_zig.refused(Fault, arena, status, body);
 }
 
 const testing = std.testing;
 
-const ann: effects.ParticipantId = .{ .bytes = @splat(0xa1) };
-const bo: effects.ParticipantId = .{ .bytes = @splat(0xb0) };
-
-fn said(author: effects.ParticipantId, comptime text: []const u8) effects.Request.Turn {
-    return .{
-        .author = author,
-        .name = "",
-        .incomplete = false,
-        .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }},
-    };
-}
-
-fn asked(turns: []const effects.Request.Turn) effects.Request.Generate {
-    return .{ .generation = .{ .bytes = @splat(0x9e) }, .speaker = bo, .reply = 512, .transcript = turns };
-}
+const ann = transcript.sample.ann;
+const bo = transcript.sample.bo;
+const said = transcript.sample.said;
+const asked = transcript.sample.asked;
 
 test "a request becomes the body of a call that names how its key travels" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -286,7 +251,7 @@ test "a request becomes the body of a call that names how its key travels" {
         said(ann, "You are early."),
     };
 
-    const call = try format.encode(arena.allocator(), .{ .model = "a-model" }, asked(&turns));
+    const call = try format.encode(arena.allocator(), .{ .model = "a-model" }, asked(bo, &turns));
 
     try testing.expectEqualStrings("/chat/completions", call.path);
     try testing.expectEqualStrings("authorization", call.key.?.header);
@@ -303,7 +268,7 @@ test "a request becomes the body of a call that names how its key travels" {
     );
 
     // An endpoint that knows the limit only by its older name is given that.
-    const older = try format.encode(arena.allocator(), .{ .model = "a-model", .max_tokens = true }, asked(&turns));
+    const older = try format.encode(arena.allocator(), .{ .model = "a-model", .max_tokens = true }, asked(bo, &turns));
 
     try testing.expect(std.mem.startsWith(u8, older.body, "{\"model\":\"a-model\",\"max_tokens\":512,\"stream\":true,"));
 }
@@ -318,8 +283,8 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
 
     cut[1].incomplete = true;
 
-    const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(&turns));
-    const open = try format.encode(arena.allocator(), .{ .model = "m", .prefill = true }, asked(&cut));
+    const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(bo, &turns));
+    const open = try format.encode(arena.allocator(), .{ .model = "m", .prefill = true }, asked(bo, &cut));
 
     try testing.expect(std.mem.endsWith(u8, closed.body, "{\"role\":\"user\",\"content\":\"" ++ transcript.closing ++ "\"}]}"));
     try testing.expect(std.mem.endsWith(u8, open.body, "{\"role\":\"assistant\",\"content\":\"Good mor\"}]}"));
@@ -347,31 +312,16 @@ const answer =
     \\
 ;
 
-fn expectAnswer(items: []const Item) !void {
-    try testing.expectEqual(@as(usize, 5), items.len);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = "She is early." } }, items[0]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 1, .hidden = false, .text = "Good " } }, items[1]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 1, .hidden = false, .text = "\"morning\"." } }, items[2]);
-    try testing.expectEqual(@as(u64, 125), items[3].input);
-    try testing.expectEqual(.finished, std.meta.activeTag(items[4]));
-}
+const answer_items = [_]Item{
+    .{ .delta = .{ .part = 0, .hidden = true, .text = "She is early." } },
+    .{ .delta = .{ .part = 1, .hidden = false, .text = "Good " } },
+    .{ .delta = .{ .part = 1, .hidden = false, .text = "\"morning\"." } },
+    .{ .input = 125 },
+    .finished,
+};
 
-test "an answer decodes into its items" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const decoded = try format.decode(arena.allocator(), "", answer);
-
-    try expectAnswer(decoded.items);
-}
-
-test "an answer cut anywhere decodes into the same items" {
-    for (0..answer.len + 1) |cut| {
-        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-        defer arena.deinit();
-
-        try expectAnswer(try effects.format.check.read(arena.allocator(), format, &.{ answer[0..cut], answer[cut..] }));
-    }
+test "an answer decodes into its items, cut anywhere" {
+    try effects.format.check.expectItems(format, &answer_items, answer);
 }
 
 /// An answer of one chunk that stops for `reason`, written as JSON.

@@ -11,8 +11,8 @@ const effects = @import("effects");
 
 const answer_zig = @import("../answer.zig");
 const chat = @import("chat_completions.zig");
+const fault_zig = @import("../fault.zig");
 const sse = @import("../sse.zig");
-const status_zig = @import("../status.zig");
 const transcript = @import("../transcript.zig");
 
 const Allocator = std.mem.Allocator;
@@ -125,9 +125,8 @@ const State = struct {
             },
             .@"response.failed" => {
                 const told = try sse.json(struct { response: Response = .{} }, arena, data, sse.lenient);
-                const fault = told.response.@"error" orelse chat.Fault{};
 
-                return .{ .failed = fault.told(.unavailable) };
+                return fault_zig.broken(told.response.@"error" orelse chat.Fault{});
             },
             .@"error" => {
                 // The event holds the fault itself, or holds it as the body
@@ -140,9 +139,7 @@ const State = struct {
 
                 const fault = told.@"error" orelse chat.Fault{ .code = told.code, .message = told.message };
 
-                // A fault in the middle of an answer is one of the provider,
-                // unless it says otherwise.
-                return .{ .failed = fault.told(.unavailable) };
+                return fault_zig.broken(fault);
             },
         }
 
@@ -191,39 +188,25 @@ const Response = struct {
 
 /// Reports what the request took, which the end of an answer tells.
 fn count(arena: Allocator, items: *std.ArrayList(Item), response: Response) Allocator.Error!void {
-    const input = answer_zig.count(response.usage, "input_tokens") orelse return;
-
-    // A server that does not count says zero, which is no report.
-    if (input != 0) try items.append(arena, .{ .input = input });
+    if (answer_zig.count(response.usage, "input_tokens")) |input| try items.append(arena, .{ .input = input });
 }
 
 fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
-    const otherwise = status_zig.category(status);
-
-    const refused = sse.json(struct { @"error": chat.Fault = .{} }, arena, body, sse.lenient) catch
-        return .{ .category = otherwise };
-
-    return refused.@"error".told(otherwise);
+    return fault_zig.refused(chat.Fault, arena, status, body);
 }
 
 const testing = std.testing;
 
-const ann: effects.ParticipantId = .{ .bytes = @splat(0xa1) };
-const bo: effects.ParticipantId = .{ .bytes = @splat(0xb0) };
-
-fn said(author: effects.ParticipantId, comptime text: []const u8) effects.Request.Turn {
-    return .{ .author = author, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
-}
-
-fn asked(turns: []const effects.Request.Turn) effects.Request.Generate {
-    return .{ .generation = .{ .bytes = @splat(0x9e) }, .speaker = bo, .reply = 512, .transcript = turns };
-}
+const ann = transcript.sample.ann;
+const bo = transcript.sample.bo;
+const said = transcript.sample.said;
+const asked = transcript.sample.asked;
 
 test "a request becomes the body of a call that stores nothing at the provider" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const call = try format.encode(arena.allocator(), .{ .model = "a-model" }, asked(&.{
+    const call = try format.encode(arena.allocator(), .{ .model = "a-model" }, asked(bo, &.{
         said(ann, "Hello."),
         said(bo, "Good \"morning\"."),
         said(ann, "You are early."),
@@ -281,32 +264,17 @@ const answer =
     \\
 ;
 
-fn expectAnswer(items: []const Item) !void {
-    try testing.expectEqual(@as(usize, 6), items.len);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = "She is " } }, items[0]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = "early." } }, items[1]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 1, .hidden = false, .text = "Good " } }, items[2]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 1, .hidden = false, .text = "\"morning\"." } }, items[3]);
-    try testing.expectEqual(@as(u64, 125), items[4].input);
-    try testing.expectEqual(.finished, std.meta.activeTag(items[5]));
-}
+const answer_items = [_]Item{
+    .{ .delta = .{ .part = 0, .hidden = true, .text = "She is " } },
+    .{ .delta = .{ .part = 0, .hidden = true, .text = "early." } },
+    .{ .delta = .{ .part = 1, .hidden = false, .text = "Good " } },
+    .{ .delta = .{ .part = 1, .hidden = false, .text = "\"morning\"." } },
+    .{ .input = 125 },
+    .finished,
+};
 
-test "an answer decodes into its items" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const decoded = try format.decode(arena.allocator(), "", answer);
-
-    try expectAnswer(decoded.items);
-}
-
-test "an answer cut anywhere decodes into the same items" {
-    for (0..answer.len + 1) |cut| {
-        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-        defer arena.deinit();
-
-        try expectAnswer(try effects.format.check.read(arena.allocator(), format, &.{ answer[0..cut], answer[cut..] }));
-    }
+test "an answer decodes into its items, cut anywhere" {
+    try effects.format.check.expectItems(format, &answer_items, answer);
 }
 
 test "a thought is read in the kind of event that tells it first" {
