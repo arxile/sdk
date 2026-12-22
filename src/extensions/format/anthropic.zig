@@ -377,9 +377,6 @@ fn stopping(comptime reason: []const u8) []const u8 {
 }
 
 test "an answer ends as the reason of its stop says" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
     const cases = [_]struct { []const u8, Item }{
         .{ stopping("\"end_turn\""), .finished },
         .{ stopping("\"stop_sequence\""), .finished },
@@ -394,19 +391,18 @@ test "an answer ends as the reason of its stop says" {
 
     for (cases) |case| {
         const text, const expected = case;
-        const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(2, decoded.items.len);
-        try testing.expectEqualStrings("Good mor", decoded.items[0].delta.text);
-        try testing.expectEqualDeep(expected, decoded.items[1]);
+        try effects.format.check.expectItems(format, &.{ .{ .delta = .{ .part = 0, .hidden = false, .text = "Good mor" } }, expected }, text);
     }
 }
 
 test "blocks of one kind are one part, and a block of another kind opens the next" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const decoded = try format.decode(arena.allocator(), "",
+    try effects.format.check.expectItems(format, &.{
+        .{ .delta = .{ .part = 0, .hidden = false, .text = "One" } },
+        .{ .delta = .{ .part = 0, .hidden = false, .text = " two." } },
+        .{ .delta = .{ .part = 1, .hidden = true, .text = "Three?" } },
+        .{ .delta = .{ .part = 2, .hidden = false, .text = "Three." } },
+    },
         \\data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"One"}}
         \\
         \\data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
@@ -423,12 +419,6 @@ test "blocks of one kind are one part, and a block of another kind opens the nex
         \\
         \\
     );
-
-    try testing.expectEqual(4, decoded.items.len);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = false, .text = "One" } }, decoded.items[0]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = false, .text = " two." } }, decoded.items[1]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 1, .hidden = true, .text = "Three?" } }, decoded.items[2]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 2, .hidden = false, .text = "Three." } }, decoded.items[3]);
 }
 
 test "an answer says its input once it counts any, and nothing after its end" {
@@ -579,7 +569,7 @@ test "an event that is not what its type says is malformed" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const malformed = [_][]const u8{
+    try effects.format.check.expectMalformed(format, &.{
         "event: message_start\ndata: not JSON\n\n",
         "event: ping\ndata: {}\n\n",
         "data: {\"type\":\"message_start\"}\n\n",
@@ -587,11 +577,7 @@ test "an event that is not what its type says is malformed" {
         "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":7}}\n\n",
         "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":7}}\n\n",
         "data: {\"type\":\"error\",\"error\":7}\n\n",
-    };
-
-    for (malformed) |text| {
-        try testing.expectError(error.Malformed, format.decode(arena.allocator(), "", text));
-    }
+    });
 
     // What the format carries is its own, and anything else is not it.
     try testing.expectError(error.Malformed, format.decode(arena.allocator(), "data: {}", "\n\n"));

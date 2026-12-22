@@ -330,9 +330,6 @@ fn stopping(comptime reason: []const u8) []const u8 {
 }
 
 test "an answer ends as the reason of its stop says" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
     const cases = [_]struct { []const u8, Item }{
         .{ stopping("\"stop\""), .finished },
         .{ stopping("\"length\""), .truncated },
@@ -346,11 +343,8 @@ test "an answer ends as the reason of its stop says" {
 
     for (cases) |case| {
         const text, const expected = case;
-        const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(2, decoded.items.len);
-        try testing.expectEqualStrings("Good mor", decoded.items[0].delta.text);
-        try testing.expectEqualDeep(expected, decoded.items[1]);
+        try effects.format.check.expectItems(format, &.{ .{ .delta = .{ .part = 0, .hidden = false, .text = "Good mor" } }, expected }, text);
     }
 }
 
@@ -388,10 +382,11 @@ test "a stream that ends without its marker ends the answer by the reason it nam
 }
 
 test "a thought is read under either of its names, and only as text" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const decoded = try format.decode(arena.allocator(), "",
+    try effects.format.check.expectItems(format, &.{
+        .{ .delta = .{ .part = 0, .hidden = true, .text = "One" } },
+        .{ .delta = .{ .part = 0, .hidden = true, .text = " two." } },
+        .{ .delta = .{ .part = 1, .hidden = false, .text = "Three." } },
+    },
         \\data: {"choices":[{"delta":{"reasoning":"One"}}]}
         \\
         \\data: {"choices":[{"delta":{"reasoning_content":" two.","content":null}}]}
@@ -402,11 +397,6 @@ test "a thought is read under either of its names, and only as text" {
         \\
         \\
     );
-
-    try testing.expectEqual(3, decoded.items.len);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = "One" } }, decoded.items[0]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = " two." } }, decoded.items[1]);
-    try testing.expectEqualDeep(Item{ .delta = .{ .part = 1, .hidden = false, .text = "Three." } }, decoded.items[2]);
 }
 
 test "an answer says its input once it counts any, and nothing after its end" {
@@ -506,20 +496,13 @@ test "a fault in the middle of an answer ends it" {
 }
 
 test "a chunk that is not what the format reads is malformed" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const malformed = [_][]const u8{
+    try effects.format.check.expectMalformed(format, &.{
         "data: not JSON\n\n",
         "data: [done]\n\n",
         "data: {\"choices\":7}\n\n",
         "data: {\"choices\":[{\"delta\":{\"content\":7}}]}\n\n",
         "data: {\"choices\":[{\"finish_reason\":7}]}\n\n",
-    };
-
-    for (malformed) |text| {
-        try testing.expectError(error.Malformed, format.decode(arena.allocator(), "", text));
-    }
+    });
 }
 
 test "decoding arbitrary bytes does not crash, and a cut does not change the items" {

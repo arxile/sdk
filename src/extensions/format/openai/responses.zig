@@ -295,9 +295,6 @@ fn ending(comptime event: []const u8) []const u8 {
 }
 
 test "an answer ends as its last event says" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
     const cases = [_]struct { []const u8, Item }{
         .{ ending("{\"type\":\"response.completed\",\"response\":{}}"), .finished },
         .{ ending("{\"type\":\"response.completed\"}"), .finished },
@@ -319,11 +316,8 @@ test "an answer ends as its last event says" {
 
     for (cases) |case| {
         const text, const expected = case;
-        const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(2, decoded.items.len);
-        try testing.expectEqualStrings("Good mor", decoded.items[0].delta.text);
-        try testing.expectEqualDeep(expected, decoded.items[1]);
+        try effects.format.check.expectItems(format, &.{ .{ .delta = .{ .part = 0, .hidden = false, .text = "Good mor" } }, expected }, text);
     }
 }
 
@@ -422,17 +416,13 @@ test "an event that is not what its type says is malformed" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const malformed = [_][]const u8{
+    try effects.format.check.expectMalformed(format, &.{
         "event: response.completed\ndata: not JSON\n\n",
         "data: {\"type\":\"response.output_text.delta\"}\n\n",
         "data: {\"type\":\"response.output_text.delta\",\"delta\":7}\n\n",
         "data: {\"type\":\"response.completed\",\"response\":7}\n\n",
         "data: {\"type\":\"response.failed\",\"response\":{\"error\":7}}\n\n",
-    };
-
-    for (malformed) |text| {
-        try testing.expectError(error.Malformed, format.decode(arena.allocator(), "", text));
-    }
+    });
 
     // A count that is no count is no report, and the answer ends all the
     // same.

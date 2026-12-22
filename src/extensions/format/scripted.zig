@@ -194,10 +194,7 @@ test "an answer may say that its reply was cut or how it failed, and nothing aft
 }
 
 test "a line that is not an item is malformed" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const malformed = [_][]const u8{
+    try effects.format.check.expectMalformed(format, &.{
         "\n",
         "not JSON\n",
         "{\"delta\":{\"part\":0,\"hidden\":false}}\n",
@@ -207,11 +204,7 @@ test "a line that is not an item is malformed" {
         "{\"failed\":{\"message\":\"No.\"}}\n",
         "{\"stopped\":{}}\n",
         "{\"finished\":{}} {\"finished\":{}}\n",
-    };
-
-    for (malformed) |line| {
-        try testing.expectError(error.Malformed, format.decode(arena.allocator(), "", line));
-    }
+    });
 }
 
 test "a line without its end waits for the rest, and an answer that only stops was cut" {

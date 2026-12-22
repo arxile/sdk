@@ -395,11 +395,8 @@ test "an answer ends as the reason of its stop says" {
 
     for (cases) |case| {
         const text, const expected = case;
-        const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(2, decoded.items.len);
-        try testing.expectEqualStrings("Good mor", decoded.items[0].delta.text);
-        try testing.expectEqualDeep(expected, decoded.items[1]);
+        try effects.format.check.expectItems(format, &.{ .{ .delta = .{ .part = 0, .hidden = false, .text = "Good mor" } }, expected }, text);
     }
 
     // A reason that names none does not end the answer.
@@ -512,20 +509,13 @@ test "an answer that is no success is told by its reason, its name, or else its 
 }
 
 test "a chunk that is not what the format reads is malformed" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const malformed = [_][]const u8{
+    try effects.format.check.expectMalformed(format, &.{
         "data: not JSON\n\n",
         "data: {\"candidates\":7}\n\n",
         "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":7}]}}]}\n\n",
         "data: {\"candidates\":[{\"finishReason\":7}]}\n\n",
         "data: {\"error\":7}\n\n",
-    };
-
-    for (malformed) |text| {
-        try testing.expectError(error.Malformed, format.decode(arena.allocator(), "", text));
-    }
+    });
 }
 
 test "decoding arbitrary bytes does not crash, and a cut does not change the items" {
