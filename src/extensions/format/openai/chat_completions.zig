@@ -28,9 +28,7 @@ pub const format: effects.format.Format = .{
     .refuse = refuse,
 };
 
-const headers = [_]effects.format.Header{
-    .{ .name = "content-type", .value = "application/json" },
-};
+const headers = [_]effects.format.Header{.json};
 
 /// What stands between the texts of one message, which the format writes
 /// as one string.
@@ -88,7 +86,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
     return .{
         .path = "/chat/completions",
         .headers = &headers,
-        .key = .{ .header = "authorization", .prefix = "Bearer " },
+        .key = .bearer,
         .body = body,
     };
 }

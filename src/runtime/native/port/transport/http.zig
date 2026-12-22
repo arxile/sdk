@@ -23,6 +23,10 @@ const Io = std.Io;
 /// names the toolchain and its version.
 const client_name = "arxile";
 
+/// How a call asks for the body of its answer: as it is, since nothing here
+/// decompresses one.
+const encoding: std.http.ContentEncoding = .identity;
+
 /// The bytes of an answer that one read may bring.
 const transfer_len = 16 << 10;
 
@@ -451,7 +455,7 @@ const Task = struct {
             .keep_alive = false,
             .headers = .{
                 .user_agent = .{ .override = client_name },
-                .accept_encoding = .{ .override = "identity" },
+                .accept_encoding = .{ .override = @tagName(encoding) },
             },
             // The standard client never sends the headers it calls
             // privileged, so the key travels with the others.
@@ -475,8 +479,7 @@ const Task = struct {
         const status: u16 = @backingInt(response.head.status);
         const success = response.head.status.class() == .success;
 
-        // The call asked for no compression.
-        if (response.head.content_encoding != .identity) return .{ .failed = .invalid_response };
+        if (response.head.content_encoding != encoding) return .{ .failed = .invalid_response };
 
         var transfer: [transfer_len]u8 = undefined;
         const reader = response.reader(&transfer);
@@ -650,6 +653,10 @@ const Bench = struct {
     /// where a test would hang with it.
     const patient: Limits = .{ .silence = .fromSeconds(5) };
 
+    /// Longer than it takes to end a call, and shorter than any wait that
+    /// a test must not sit out.
+    const at_once: Io.Duration = .fromSeconds(1);
+
     /// The tasks point to the bench, so it is set up where it stays.
     fn start(bench: *Bench, behaviors: []const Peer.Behavior, key: ?[]const u8, limits: Limits) !void {
         return bench.startOn(testing.io, behaviors, key, limits);
@@ -722,14 +729,14 @@ test "an answer arrives as it is sent, and the call carries its key and names it
     const what, const text = try bench.outcome();
 
     try testing.expectEqual(.ended, what);
-    try testing.expectEqualStrings("data: one\n\ndata: two\n\n", text);
+    try testing.expectEqualStrings(Peer.one ++ Peer.two, text);
 
     bench.peer.stop();
 
     const seen = bench.peer.seen;
 
-    try testing.expectEqualStrings("/v1/messages", seen.target);
-    try testing.expectEqualStrings("{\"stream\":true}", seen.body);
+    try testing.expectEqualStrings(Bench.asked.path, seen.target);
+    try testing.expectEqualStrings(Bench.asked.body, seen.body);
     try testing.expectEqualStrings("key secret", seen.key.?);
     try testing.expectEqualStrings(client_name, seen.agent.?);
     try testing.expectEqualStrings("application/json", seen.content_type.?);
@@ -839,7 +846,7 @@ test "an answer that is no success is handed over with its status and its body" 
     const what, const text = try bench.outcome();
 
     try testing.expectEqual(429, what.refused.status);
-    try testing.expectEqualStrings("Slow down.\n", what.refused.body);
+    try testing.expectEqualStrings(Peer.refusal, what.refused.body);
     try testing.expectEqualStrings("", text);
 }
 
@@ -866,7 +873,7 @@ test "a call that waits in a read is canceled at once, and leaves nothing" {
 
     const arrival = try bench.inbox.take();
 
-    try testing.expectEqualStrings("data: one\n\n", arrival.call.what.chunk);
+    try testing.expectEqualStrings(Peer.one, arrival.call.what.chunk);
 
     bench.inbox.free(arrival);
 
@@ -875,7 +882,7 @@ test "a call that waits in a read is canceled at once, and leaves nothing" {
     bench.http.cancel(Bench.generation);
     bench.http.cancel(Bench.generation);
 
-    try testing.expect(before.untilNow(testing.io, clock).toMilliseconds() < 1000);
+    try testing.expect(before.untilNow(testing.io, clock).toMilliseconds() < Bench.at_once.toMilliseconds());
     try testing.expectEqual(0, bench.http.tasks.count());
 
     try bench.settled();
@@ -946,10 +953,10 @@ test "a call that still looks its host up is ended at once, and freed when the l
 
     // The ended call may still connect once its lookup returns, before its
     // task hears of the end, and that connection takes an answer too.
-    try bench.startOn(Stuck.io(), &.{ .stream, .stream }, "secret", .{ .silence = .fromSeconds(5), .calls = 1 });
+    try bench.startOn(Stuck.io(), &.{ .stream, .stream }, "secret", .{ .silence = Bench.patient.silence, .calls = 1 });
     defer bench.deinit();
 
-    var rescue = try io.concurrent(Stuck.release, .{Io.Duration.fromSeconds(2)});
+    var rescue = try io.concurrent(Stuck.release, .{Io.Duration.fromMilliseconds(2 * Bench.at_once.toMilliseconds())});
     defer rescue.cancel(io);
 
     try bench.call();
@@ -959,7 +966,7 @@ test "a call that still looks its host up is ended at once, and freed when the l
 
     bench.http.cancel(Bench.generation);
 
-    try testing.expect(before.untilNow(io, clock).toMilliseconds() < 1000);
+    try testing.expect(before.untilNow(io, clock).toMilliseconds() < Bench.at_once.toMilliseconds());
     try testing.expectEqual(0, bench.http.tasks.count());
 
     // The call lives while its lookup does, and the bound counts it.
@@ -1031,7 +1038,7 @@ test "an answer that is cut, and a provider that is not there, fail the call" {
 
     const cut, const text = try bench.outcome();
 
-    try testing.expectEqualStrings("data: one\n\n", text);
+    try testing.expectEqualStrings(Peer.one, text);
     try testing.expectEqual(.unavailable, cut.failed);
 
     // The peer goes away, and the next call finds nobody at its address.
@@ -1082,7 +1089,7 @@ test "a call that failed leaves the next one a connection of its own" {
     const what, const text = try bench.outcome();
 
     try testing.expectEqual(.ended, what);
-    try testing.expectEqualStrings("data: one\n\ndata: two\n\n", text);
+    try testing.expectEqualStrings(Peer.one ++ Peer.two, text);
 }
 
 test "a fault of a call is told by its kind" {

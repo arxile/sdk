@@ -10,7 +10,10 @@ const Malformed = error{Malformed};
 
 /// The module file is produced by the build, not taken from outside; the
 /// limit only bounds a mistake.
-const max_module_len = 256 << 20;
+const module_len: usize = 256 << 20;
+
+/// What a module begins with.
+const header: [8]u8 = std.wasm.magic ++ std.wasm.version;
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
@@ -18,7 +21,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (args.len != 2) return error.ExpectedOnePath;
 
-    const module = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .limited(max_module_len));
+    const module = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .limited(module_len));
     const count = try importCount(module);
 
     if (count != 0) {
@@ -30,8 +33,6 @@ pub fn main(init: std.process.Init) !void {
 
 /// The number of imports the module declares.
 fn importCount(module: []const u8) Malformed!u32 {
-    const header = std.wasm.magic ++ std.wasm.version;
-
     if (!std.mem.startsWith(u8, module, &header)) return error.Malformed;
 
     var rest = module[header.len..];
@@ -83,23 +84,23 @@ fn takeU32(bytes: *[]const u8) Malformed!u32 {
 const testing = std.testing;
 
 test "a module without an import section imports nothing" {
-    try testing.expectEqual(0, try importCount("\x00asm\x01\x00\x00\x00"));
+    try testing.expectEqual(0, try importCount(&header));
 
     // A type section and nothing else.
-    try testing.expectEqual(0, try importCount("\x00asm\x01\x00\x00\x00" ++ "\x01\x04\x01\x60\x00\x00"));
+    try testing.expectEqual(0, try importCount(header ++ "\x01\x04\x01\x60\x00\x00"));
 }
 
 test "the imports of a module are counted" {
     // A type section, then an import section with one function, `env.f`.
-    const module = "\x00asm\x01\x00\x00\x00" ++ "\x01\x04\x01\x60\x00\x00" ++ "\x02\x09\x01\x03env\x01f\x00\x00";
+    const module = header ++ "\x01\x04\x01\x60\x00\x00" ++ "\x02\x09\x01\x03env\x01f\x00\x00";
 
     try testing.expectEqual(1, try importCount(module));
 }
 
 test "a file that is not a module is refused" {
     try testing.expectError(error.Malformed, importCount("not a module"));
-    try testing.expectError(error.Malformed, importCount("\x00asm\x01\x00\x00\x00" ++ "\x02\x7f"));
-    try testing.expectError(error.Malformed, importCount("\x00asm\x01\x00\x00\x00" ++ "\x02\xff\xff\xff\xff\xff"));
+    try testing.expectError(error.Malformed, importCount(header ++ "\x02\x7f"));
+    try testing.expectError(error.Malformed, importCount(header ++ "\x02\xff\xff\xff\xff\xff"));
 }
 
 test "a number of several bytes is read whole" {

@@ -10,6 +10,9 @@ const source = struct {
     const extensions = "src/extensions/root.zig";
     const runtime = "src/runtime/root.zig";
     const cli = "apps/cli/main.zig";
+
+    const imports = "tests/imports.zig";
+    const purity = "tests/purity.zig";
 };
 
 /// The modules that perform no input or output, built for one target.
@@ -196,7 +199,7 @@ fn addPurityCheck(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Bu
     const linked = b.addExecutable(.{
         .name = "purity",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/purity.zig"),
+            .root_source_file = b.path(source.purity),
             .target = bare_target,
             .optimize = .safe,
             .imports = &bare.imports(),
@@ -211,7 +214,7 @@ fn addPurityCheck(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Bu
     const imports = b.addExecutable(.{
         .name = "imports",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/imports.zig"),
+            .root_source_file = b.path(source.imports),
             .target = b.graph.host,
             .optimize = .debug,
         }),

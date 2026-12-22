@@ -33,7 +33,7 @@ pub const format: effects.format.Format = .{
 
 const headers = [_]effects.format.Header{
     .{ .name = "anthropic-version", .value = "2026-10-21" },
-    .{ .name = "content-type", .value = "application/json" },
+    .json,
 };
 
 const Body = struct {

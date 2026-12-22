@@ -113,11 +113,11 @@ const Arguments = struct {
 
     /// How the key travels where the user says so. In `authorization` a key
     /// is a bearer token.
-    fn travels(arguments: Arguments) @FieldType(native.transport.http.Endpoint, "travels") {
+    fn travels(arguments: Arguments) ?native.Key {
         const header = arguments.key_header orelse return null;
-        const bearer = std.ascii.eqlIgnoreCase(header, "authorization");
+        const bearer = std.ascii.eqlIgnoreCase(header, native.Key.bearer.header);
 
-        return .{ .header = header, .prefix = if (bearer) "Bearer " else "" };
+        return .{ .header = header, .prefix = if (bearer) native.Key.bearer.prefix else "" };
     }
 };
 

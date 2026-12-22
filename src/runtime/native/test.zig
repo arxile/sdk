@@ -26,13 +26,21 @@ const Empty = struct {};
 /// A budget that no test here fills.
 const roomy: protocol.model.Budget = .{ .window = 1 << 20, .reserve = 1 << 10 };
 
+/// The bytes of a storage that no test here fills.
+const roomy_len: usize = 1 << 20;
+
+/// Where the clock of a test starts, in milliseconds since the Unix epoch,
+/// and the seed of its entropy. The ids in `asked` follow from the two.
+const began: i64 = 1_700_000_000_000;
+const seed: u64 = 1;
+
 const Bench = struct {
     /// Holds the lines the test writes and the lines it reads.
     arena: std.heap.ArenaAllocator,
     runtime: Runtime,
 
     fn init(gpa: Allocator, script: []const transport.Answer) Bench {
-        return .initWith(gpa, .{}, 1 << 20, script);
+        return .initWith(gpa, .{}, roomy_len, script);
     }
 
     fn initWith(gpa: Allocator, options: runtime_zig.Options, storage_len: usize, script: []const transport.Answer) Bench {
@@ -49,8 +57,8 @@ const Bench = struct {
         return .{
             .arena = .init(testing.allocator),
             .runtime = .init(gpa, testing.io, options, .{
-                .clock = .{ .stepping = 1_700_000_000_000 },
-                .entropy = .{ .seeded = .init(1) },
+                .clock = .{ .stepping = began },
+                .entropy = .{ .seeded = .init(seed) },
                 .storage = .init(gpa, storage_len),
                 .transport = .{ .scripted = .init(gpa, script) },
             }, provider),
@@ -216,13 +224,13 @@ fn code(lines: []const Value) ![]const u8 {
 }
 
 /// The data of each event of one name among `lines`, in their order.
-fn events(arena: Allocator, lines: []const Value, name: []const u8) ![]const Value {
+fn events(arena: Allocator, lines: []const Value, name: protocol.event.Name) ![]const Value {
     var found: std.ArrayList(Value) = .empty;
 
     for (lines) |line| {
         const method = line.object.get("method") orelse continue;
 
-        if (std.mem.eql(u8, method.string, name)) try found.append(arena, try get(line, &.{ "params", "data" }));
+        if (std.mem.eql(u8, method.string, @tagName(name))) try found.append(arena, try get(line, &.{ "params", "data" }));
     }
 
     return found.items;
@@ -264,9 +272,9 @@ test "a streamed generation reaches each client as it may see it" {
     const projected = try ann.lines();
 
     // The operator sees the thought and the speech.
-    const deltas = try events(arena, seen, "generation.delta");
-    const added = try events(arena, seen, "node.added");
-    const finished = try events(arena, seen, "generation.finished");
+    const deltas = try events(arena, seen, .@"generation.delta");
+    const added = try events(arena, seen, .@"node.added");
+    const finished = try events(arena, seen, .@"generation.finished");
 
     try testing.expectEqual(2, deltas.len);
     try testing.expectEqual(0, (try get(deltas[0], &.{"part"})).integer);
@@ -281,7 +289,7 @@ test "a streamed generation reaches each client as it may see it" {
     // counts. "Hello." is two tokens to the scripted format.
     try testing.expectEqual(2, (try get(added[0], &.{ "node", "provenance", "input", "estimate" })).integer);
     try testing.expectEqual(17, (try get(added[0], &.{ "node", "provenance", "input", "reported" })).integer);
-    try testing.expectEqual(1, (try events(arena, seen, "chat.moved")).len);
+    try testing.expectEqual(1, (try events(arena, seen, .@"chat.moved")).len);
     try testing.expectEqual(1, finished.len);
 
     try testing.expectEqualStrings(
@@ -290,15 +298,15 @@ test "a streamed generation reaches each client as it may see it" {
     );
 
     // Ann sees the speech alone, numbered as she will find it in the node.
-    const open_deltas = try events(arena, projected, "generation.delta");
-    const open_added = try events(arena, projected, "node.added");
+    const open_deltas = try events(arena, projected, .@"generation.delta");
+    const open_added = try events(arena, projected, .@"node.added");
 
     try testing.expectEqual(1, open_deltas.len);
     try testing.expectEqual(0, (try get(open_deltas[0], &.{"part"})).integer);
     try testing.expectEqualStrings("Good morning.", (try get(open_deltas[0], &.{"text"})).string);
     try testing.expectEqual(1, open_added.len);
     try testing.expectEqual(1, (try get(open_added[0], &.{ "node", "parts" })).array.items.len);
-    try testing.expectEqual(1, (try events(arena, projected, "generation.finished")).len);
+    try testing.expectEqual(1, (try events(arena, projected, .@"generation.finished")).len);
 
     // The call carried the path as Bo sees it.
     const body = bench.runtime.ports.transport.scripted.bodies.items[0];
@@ -338,11 +346,11 @@ test "a canceled generation keeps the text it received and none when none arrive
     const scene = try Scene.set(&operator);
     const interrupted, const begun = try scene.generate(&operator, scene.root);
 
-    try testing.expectEqual(1, (try events(arena, begun, "generation.delta")).len);
+    try testing.expectEqual(1, (try events(arena, begun, .@"generation.delta")).len);
 
     const stopped = try operator.call("generation.cancel", .{ .generation = interrupted });
-    const kept = try events(arena, stopped, "node.added");
-    const canceled = try events(arena, stopped, "generation.canceled");
+    const kept = try events(arena, stopped, .@"node.added");
+    const canceled = try events(arena, stopped, .@"generation.canceled");
 
     _ = try result(stopped);
 
@@ -361,12 +369,12 @@ test "a canceled generation keeps the text it received and none when none arrive
 
     const silent, const nothing = try scene.generate(&operator, head);
 
-    try testing.expectEqual(0, (try events(arena, nothing, "generation.delta")).len);
+    try testing.expectEqual(0, (try events(arena, nothing, .@"generation.delta")).len);
 
     const dropped = try operator.call("generation.cancel", .{ .generation = silent });
-    const ended = try events(arena, dropped, "generation.canceled");
+    const ended = try events(arena, dropped, .@"generation.canceled");
 
-    try testing.expectEqual(0, (try events(arena, dropped, "node.added")).len);
+    try testing.expectEqual(0, (try events(arena, dropped, .@"node.added")).len);
     try testing.expectEqual(1, ended.len);
     try testing.expectEqual(.null, try get(ended[0], &.{"node"}));
     try testing.expectEqual(0, bench.runtime.calls.count());
@@ -401,8 +409,8 @@ test "a generation that cannot go on fails by the kind of its fault" {
 
     for (expected) |fault| {
         _, const followed = try scene.generate(&operator, head);
-        const failed = try events(arena, followed, "generation.failed");
-        const kept = try events(arena, followed, "node.added");
+        const failed = try events(arena, followed, .@"generation.failed");
+        const kept = try events(arena, followed, .@"node.added");
 
         try testing.expectEqual(1, failed.len);
         try testing.expectEqualStrings(fault.category, (try get(failed[0], &.{"category"})).string);
@@ -415,7 +423,7 @@ test "a generation that cannot go on fails by the kind of its fault" {
 }
 
 test "what is not a message is refused and changes nothing" {
-    var bench: Bench = .initWith(testing.allocator, .{ .line_len = 96 }, 1 << 20, &.{});
+    var bench: Bench = .initWith(testing.allocator, .{ .line_len = 96 }, roomy_len, &.{});
     defer bench.deinit();
 
     var operator: Client = try .open(&bench, .operator);
@@ -506,7 +514,7 @@ test "the text before an answer that runs on without an item is kept" {
         .{ .chunk = "{\"delta\":{\"part\":0,\"hidden\":false,\"text\":\"Hi\"}}\n" ++ runaway },
     }};
 
-    var bench: Bench = .initWith(testing.allocator, .{ .pending_len = 32 }, 1 << 20, &script);
+    var bench: Bench = .initWith(testing.allocator, .{ .pending_len = 32 }, roomy_len, &script);
     defer bench.deinit();
 
     const arena = bench.arena.allocator();
@@ -516,8 +524,8 @@ test "the text before an answer that runs on without an item is kept" {
     const scene = try Scene.set(&operator);
 
     _, const followed = try scene.generate(&operator, scene.root);
-    const failed = try events(arena, followed, "generation.failed");
-    const kept = try events(arena, followed, "node.added");
+    const failed = try events(arena, followed, .@"generation.failed");
+    const kept = try events(arena, followed, .@"node.added");
 
     try testing.expectEqual(1, failed.len);
     try testing.expectEqualStrings("invalid_response", (try get(failed[0], &.{"category"})).string);
@@ -691,8 +699,8 @@ fn sweepAnswer(run: usize) !Tally {
         };
 
         const followed = try operator.lines();
-        const added = try events(arena, followed, "node.added");
-        const failed = try events(arena, followed, "generation.failed");
+        const added = try events(arena, followed, .@"node.added");
+        const failed = try events(arena, followed, .@"generation.failed");
 
         try testing.expectEqual(0, bench.runtime.calls.count());
         try testing.expectEqual(0, bench.runtime.kernel.generations.count());
@@ -701,7 +709,7 @@ fn sweepAnswer(run: usize) !Tally {
             // The generation was given up, and what it had received stays.
             try testing.expect(faults.failed);
             try testing.expectEqualStrings("internal", (try get(failed[0], &.{"category"})).string);
-            try testing.expectEqual(0, (try events(arena, followed, "generation.finished")).len);
+            try testing.expectEqual(0, (try events(arena, followed, .@"generation.finished")).len);
 
             if (added.len == 1) {
                 try testing.expect((try get(added[0], &.{ "node", "incomplete" })).bool);
@@ -716,7 +724,7 @@ fn sweepAnswer(run: usize) !Tally {
         // No delta was lost and none was taken twice.
         try testing.expectEqual(1, added.len);
         try testing.expectEqualStrings(whole, try firstText(added[0]));
-        try testing.expectEqual(1, (try events(arena, followed, "generation.finished")).len);
+        try testing.expectEqual(1, (try events(arena, followed, .@"generation.finished")).len);
 
         if (!faults.failed) return tally;
 
@@ -771,7 +779,7 @@ test "a generation whose call cannot begin ends as an internal failure" {
             continue;
         }
 
-        const failed = try events(arena, followed, "generation.failed");
+        const failed = try events(arena, followed, .@"generation.failed");
 
         if (failed.len == 1) {
             // The generation began in the kernel, and its call did not.
@@ -801,6 +809,9 @@ const messages: runtime_zig.Provider = .{
     .target = .{ .model = "a-model" },
 };
 
+/// A length that cuts what `spoken` returns in the middle of its second event.
+const mid_event: usize = 150;
+
 /// An answer in that format that stops for `reason`: what the provider
 /// took, a thought, and a reply.
 fn spoken(comptime reason: []const u8) []const u8 {
@@ -816,7 +827,7 @@ test "a generation in the format of a provider is read from its stream" {
 
     const script = [_]transport.Answer{
         // The second chunk begins in the middle of an event.
-        &.{ .{ .chunk = whole[0..150] }, .{ .chunk = whole[150..] } },
+        &.{ .{ .chunk = whole[0..mid_event] }, .{ .chunk = whole[mid_event..] } },
         &.{.{ .chunk = spoken("max_tokens") }},
         &.{.{ .refuse = .{
             .status = 401,
@@ -825,7 +836,7 @@ test "a generation in the format of a provider is read from its stream" {
         &.{.{ .refuse = .{ .status = 503, .body = "<html>" } }},
     };
 
-    var bench: Bench = .initFor(testing.allocator, .{}, 1 << 20, &script, messages);
+    var bench: Bench = .initFor(testing.allocator, .{}, roomy_len, &script, messages);
     defer bench.deinit();
 
     const arena = bench.arena.allocator();
@@ -843,8 +854,8 @@ test "a generation in the format of a provider is read from its stream" {
 
     // The answer becomes a thought and a reply, and tells what it took.
     _, const seen = try scene.generate(&operator, (try get(said, &.{"node"})).string);
-    const deltas = try events(arena, seen, "generation.delta");
-    const added = try events(arena, seen, "node.added");
+    const deltas = try events(arena, seen, .@"generation.delta");
+    const added = try events(arena, seen, .@"node.added");
     const parts = (try get(added[0], &.{ "node", "parts" })).array.items;
 
     try testing.expectEqual(2, deltas.len);
@@ -855,7 +866,7 @@ test "a generation in the format of a provider is read from its stream" {
     try testing.expect((try get(parts[1], &.{"visibility"})).object.get("all") != null);
     try testing.expect(!(try get(added[0], &.{ "node", "incomplete" })).bool);
     try testing.expectEqual(42, (try get(added[0], &.{ "node", "provenance", "input", "reported" })).integer);
-    try testing.expectEqual(1, (try events(arena, seen, "generation.finished")).len);
+    try testing.expectEqual(1, (try events(arena, seen, .@"generation.finished")).len);
 
     // The call names its model, takes the reserve of the budget as the
     // limit of the reply, and carries the turn of Ann as one of a user.
@@ -868,10 +879,10 @@ test "a generation in the format of a provider is read from its stream" {
     const reply = (try get(added[0], &.{ "node", "id" })).string;
 
     _, const cut = try scene.generate(&operator, reply);
-    const kept = try events(arena, cut, "node.added");
+    const kept = try events(arena, cut, .@"node.added");
 
-    try testing.expectEqual(1, (try events(arena, cut, "generation.finished")).len);
-    try testing.expectEqual(0, (try events(arena, cut, "generation.failed")).len);
+    try testing.expectEqual(1, (try events(arena, cut, .@"generation.finished")).len);
+    try testing.expectEqual(0, (try events(arena, cut, .@"generation.failed")).len);
     try testing.expect((try get(kept[0], &.{ "node", "incomplete" })).bool);
 
     // Its request carried the reply before it as the speaker's, without
@@ -886,11 +897,11 @@ test "a generation in the format of a provider is read from its stream" {
 
     for ([_][]const u8{ "auth", "unavailable" }) |category| {
         _, const refused = try scene.generate(&operator, head);
-        const failed = try events(arena, refused, "generation.failed");
+        const failed = try events(arena, refused, .@"generation.failed");
 
         try testing.expectEqual(1, failed.len);
         try testing.expectEqualStrings(category, (try get(failed[0], &.{"category"})).string);
-        try testing.expectEqual(0, (try events(arena, refused, "node.added")).len);
+        try testing.expectEqual(0, (try events(arena, refused, .@"node.added")).len);
         try testing.expectEqual(0, bench.runtime.calls.count());
     }
 }
@@ -905,7 +916,7 @@ test "a stream that ends ends its generation as the format of the provider says"
         &.{.{ .chunk = said ++ "data: {\"choices\":[{\"delta\":{\"content\":\" Sit" }},
     };
 
-    var bench: Bench = .initFor(testing.allocator, .{}, 1 << 20, &script, .{
+    var bench: Bench = .initFor(testing.allocator, .{}, roomy_len, &script, .{
         .format = extensions.chat_completions.format,
         .target = .{ .model = "a-model" },
     });
@@ -918,14 +929,14 @@ test "a stream that ends ends its generation as the format of the provider says"
     const scene = try Scene.set(&operator);
 
     _, const whole = try scene.generate(&operator, scene.root);
-    const added = try events(arena, whole, "node.added");
+    const added = try events(arena, whole, .@"node.added");
 
-    try testing.expectEqual(1, (try events(arena, whole, "generation.finished")).len);
+    try testing.expectEqual(1, (try events(arena, whole, .@"generation.finished")).len);
     try testing.expect(!(try get(added[0], &.{ "node", "incomplete" })).bool);
 
     _, const cut = try scene.generate(&operator, (try get(added[0], &.{ "node", "id" })).string);
-    const failed = try events(arena, cut, "generation.failed");
-    const kept = try events(arena, cut, "node.added");
+    const failed = try events(arena, cut, .@"generation.failed");
+    const kept = try events(arena, cut, .@"node.added");
 
     try testing.expectEqual(1, failed.len);
     try testing.expectEqualStrings("invalid_response", (try get(failed[0], &.{"category"})).string);
@@ -938,7 +949,7 @@ test "an answer is read in the format its request was written in" {
     const whole = spoken("end_turn");
 
     const script = [_]transport.Answer{
-        &.{ .{ .chunk = whole[0..150] }, .hold, .{ .chunk = whole[150..] } },
+        &.{ .{ .chunk = whole[0..mid_event] }, .hold, .{ .chunk = whole[mid_event..] } },
         &.{ .hold, .{ .refuse = .{
             .status = 500,
             .body = "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"No.\"}}",
@@ -947,7 +958,7 @@ test "an answer is read in the format its request was written in" {
         &.{ .{ .chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"Sit.\"},\"finish_reason\":\"stop\"}]}\n\n" }, .hold },
     };
 
-    var bench: Bench = .initFor(testing.allocator, .{}, 1 << 20, &script, messages);
+    var bench: Bench = .initFor(testing.allocator, .{}, roomy_len, &script, messages);
     defer bench.deinit();
 
     const arena = bench.arena.allocator();
@@ -970,9 +981,9 @@ test "an answer is read in the format its request was written in" {
     try bench.runtime.pump();
 
     const read = try operator.lines();
-    const added = try events(arena, read, "node.added");
+    const added = try events(arena, read, .@"node.added");
 
-    try testing.expectEqual(1, (try events(arena, read, "generation.finished")).len);
+    try testing.expectEqual(1, (try events(arena, read, .@"generation.finished")).len);
     try testing.expectEqual(1, added.len);
 
     bench.runtime.provider = messages;
@@ -985,7 +996,7 @@ test "an answer is read in the format its request was written in" {
 
     try bench.runtime.pump();
 
-    const refused = try events(arena, try operator.lines(), "generation.failed");
+    const refused = try events(arena, try operator.lines(), .@"generation.failed");
 
     // Only the format of the request knows the name of this fault, and the
     // status says something else.
@@ -1001,12 +1012,12 @@ test "an answer is read in the format its request was written in" {
 
     // A stream that only stops is whole in the one format and cut in the
     // other.
-    try testing.expectEqual(1, (try events(arena, try operator.lines(), "generation.finished")).len);
+    try testing.expectEqual(1, (try events(arena, try operator.lines(), .@"generation.finished")).len);
 }
 
-/// What a client sends to a runtime layer whose clock and entropy are
-/// those of the two tests below: a tree, a turn of Ann, and a generation
-/// as Bo. The ids follow from the seed, so the commands can name them.
+/// What a client sends to a runtime layer whose clock starts at `began` and
+/// whose entropy is that of `seed`: a tree, a turn of Ann, and a generation
+/// as Bo. The ids follow from both, so the commands can name them.
 const asked =
     \\{"jsonrpc":"2.0","id":1,"method":"hello","params":{"versions":[0]}}
     \\{"jsonrpc":"2.0","id":2,"method":"tree.create","params":{"participants":[{"kind":"human","name":"Ann"},{"kind":"character","name":"Bo"}],"chat":"main"}}
@@ -1020,9 +1031,9 @@ test "a call beyond the bound of the host fails its generation as unavailable" {
 
     // Nothing is called, so nobody need be at the address.
     var runtime: Runtime = .init(testing.allocator, io, .{}, .{
-        .clock = .{ .stepping = 1_700_000_000_000 },
-        .entropy = .{ .seeded = .init(1) },
-        .storage = .init(testing.allocator, 1 << 20),
+        .clock = .{ .stepping = began },
+        .entropy = .{ .seeded = .init(seed) },
+        .storage = .init(testing.allocator, roomy_len),
         .transport = .{ .http = .init(testing.allocator, io, try .init("http://127.0.0.1:9", null, null), .{ .calls = 0 }) },
     }, messages);
     defer runtime.deinit();
@@ -1065,9 +1076,9 @@ test "a call that would leave its endpoint fails its generation as internal, and
 
     // Nothing is called, so nobody need be at the address.
     var runtime: Runtime = .init(testing.allocator, io, .{}, .{
-        .clock = .{ .stepping = 1_700_000_000_000 },
-        .entropy = .{ .seeded = .init(1) },
-        .storage = .init(testing.allocator, 1 << 20),
+        .clock = .{ .stepping = began },
+        .entropy = .{ .seeded = .init(seed) },
+        .storage = .init(testing.allocator, roomy_len),
         .transport = .{ .http = .init(testing.allocator, io, try .init("http://127.0.0.1:9", "secret", null), .{}) },
     }, provider);
     defer runtime.deinit();
@@ -1096,9 +1107,9 @@ test "a generation is carried to a provider over HTTP and back" {
     defer peer.deinit();
 
     var runtime: Runtime = .init(testing.allocator, io, .{}, .{
-        .clock = .{ .stepping = 1_700_000_000_000 },
-        .entropy = .{ .seeded = .init(1) },
-        .storage = .init(testing.allocator, 1 << 20),
+        .clock = .{ .stepping = began },
+        .entropy = .{ .seeded = .init(seed) },
+        .storage = .init(testing.allocator, roomy_len),
         .transport = .{ .http = .init(testing.allocator, io, try .init(peer.address, "secret", null), .{
             .silence = .fromSeconds(5),
         }) },

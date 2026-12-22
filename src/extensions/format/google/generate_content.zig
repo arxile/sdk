@@ -29,9 +29,7 @@ pub const format: effects.format.Format = .{
     .refuse = refuse,
 };
 
-const headers = [_]effects.format.Header{
-    .{ .name = "content-type", .value = "application/json" },
-};
+const headers = [_]effects.format.Header{.json};
 
 const Body = struct {
     contents: []const Content,

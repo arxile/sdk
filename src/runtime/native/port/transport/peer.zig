@@ -22,6 +22,11 @@ pub const Peer = struct {
     seen: Seen = .{},
     serving: Io.Future(void) = undefined,
 
+    /// The chunks of an answer, and the body of one that is no success.
+    pub const one: []const u8 = "data: one\n\n";
+    pub const two: []const u8 = "data: two\n\n";
+    pub const refusal: []const u8 = "Slow down.\n";
+
     pub const Behavior = union(enum) {
         /// One chunk, and the connection closes in the middle of the answer.
         cut,
@@ -137,9 +142,9 @@ pub const Peer = struct {
             .drop => unreachable,
             .stream => {
                 try w.writeAll(streaming);
-                try chunk(w, "data: one\n\n");
+                try chunk(w, one);
                 try io.sleep(.fromMilliseconds(20), clock);
-                try chunk(w, "data: two\n\n");
+                try chunk(w, two);
                 try w.writeAll(end);
                 try w.flush();
             },
@@ -151,12 +156,15 @@ pub const Peer = struct {
             },
             .stall => {
                 try w.writeAll(streaming);
-                try chunk(w, "data: one\n\n");
+                try chunk(w, one);
                 try io.sleep(.fromSeconds(60), clock);
             },
             .silent => try io.sleep(.fromSeconds(60), clock),
             .refuse => {
-                try w.writeAll("HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\nSlow down.\n");
+                try w.print("HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ncontent-length: {d}\r\n\r\n{s}", .{
+                    refusal.len,
+                    refusal,
+                });
                 try w.flush();
             },
             .redirect => {
@@ -165,7 +173,7 @@ pub const Peer = struct {
             },
             .cut => {
                 try w.writeAll(streaming);
-                try chunk(w, "data: one\n\n");
+                try chunk(w, one);
             },
         }
     }

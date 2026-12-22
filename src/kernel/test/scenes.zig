@@ -47,6 +47,9 @@ const roomy: model.Budget = .{ .window = 1 << 20, .reserve = 1 << 10 };
 /// while the costs are estimates.
 const tight: model.Budget = .{ .window = 110, .reserve = 10 };
 
+/// An answer of ten tokens, as `byByte` counts them.
+const ten: []const u8 = "0123456789";
+
 const Bench = struct {
     kernel: kernel_zig.Kernel,
     arena: std.heap.ArenaAllocator,
@@ -803,7 +806,7 @@ fn talk(scene: Scene, bench: *Bench) !struct { [4]NodeId, [4]Answered } {
 
     inline for ("abcd", &said, &answered) |tag, *line, *reply| {
         line.* = try scene.annSays(bench, filled(tag, 20));
-        reply.* = try scene.answer(bench, scene.bo, tight, "0123456789");
+        reply.* = try scene.answer(bench, scene.bo, tight, ten);
     }
 
     return .{ said, answered };
@@ -834,7 +837,7 @@ test "the requests of a session grow until a cut and grow again from it" {
     // The next request begins where the cut left the window.
     _ = try scene.annSays(&bench, filled('e', 20));
 
-    const next = try scene.answer(&bench, scene.bo, tight, "0123456789");
+    const next = try scene.answer(&bench, scene.bo, tight, ten);
 
     try testing.expectEqual(5, next.turns);
     try testing.expectEqual('c', next.opens[0]);
@@ -851,7 +854,7 @@ test "a chat moved back takes the window that its own path records" {
 
     _ = try scene.annSays(&bench, filled('e', 20));
 
-    const fifth = try scene.answer(&bench, scene.bo, tight, "0123456789");
+    const fifth = try scene.answer(&bench, scene.bo, tight, ten);
 
     // A branch at Bo's fourth answer begins where that answer's window
     // did. From the root it would hold a hundred and thirty and be cut.
@@ -863,7 +866,7 @@ test "a chat moved back takes the window that its own path records" {
 
     _ = try scene.annSays(&bench, filled('y', 20));
 
-    const forked = try scene.answer(&bench, scene.bo, tight, "0123456789");
+    const forked = try scene.answer(&bench, scene.bo, tight, ten);
 
     try testing.expectEqual(5, forked.turns);
     try testing.expectEqual('c', forked.opens[0]);
@@ -879,7 +882,7 @@ test "a chat moved back takes the window that its own path records" {
 
     _ = try scene.annSays(&bench, filled('x', 20));
 
-    const branched = try scene.answer(&bench, scene.bo, tight, "0123456789");
+    const branched = try scene.answer(&bench, scene.bo, tight, ten);
 
     try testing.expectEqual(5, branched.turns);
     try testing.expectEqual('a', branched.opens[0]);
@@ -933,14 +936,14 @@ test "a window begins where the last request of its own speaker did" {
     const said, _ = try talk(scene, &bench);
 
     // Cy has made no request on this path, so hers holds all of it.
-    const for_cy = try scene.answer(&bench, scene.cy, roomy, "0123456789");
+    const for_cy = try scene.answer(&bench, scene.cy, roomy, ten);
 
     try testing.expectEqual(8, for_cy.turns);
     try testing.expectEqual(said[0], for_cy.provenance.first.?);
 
     // Cy's answer is the nearest generated node, and Bo's window still
     // begins where his own last request did.
-    const for_bo = try scene.answer(&bench, scene.bo, tight, "0123456789");
+    const for_bo = try scene.answer(&bench, scene.bo, tight, ten);
 
     try testing.expectEqual(5, for_bo.turns);
     try testing.expectEqual('c', for_bo.opens[0]);
@@ -958,14 +961,14 @@ test "the input a provider reported stands for the estimates in the next total" 
 
     // The provider took thirty where the estimate was twenty. What it
     // says a second time is dropped.
-    const one = try scene.answerReporting(&bench, scene.bo, tight, "0123456789", &.{ 30, 99 });
+    const one = try scene.answerReporting(&bench, scene.bo, tight, ten, &.{ 30, 99 });
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 20, .reported = 30 }, one.provenance.input.?);
 
     const second = try scene.annSays(&bench, filled('b', 20));
 
     // Thirty for what the first request held, and thirty estimated since.
-    const two = try scene.answerReporting(&bench, scene.bo, tight, "0123456789", &.{75});
+    const two = try scene.answerReporting(&bench, scene.bo, tight, ten, &.{75});
 
     try testing.expectEqual(3, two.turns);
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 60, .reported = 75 }, two.provenance.input.?);
@@ -975,7 +978,7 @@ test "the input a provider reported stands for the estimates in the next total" 
     // The estimates alone give eighty, which is within the limit. The
     // seventy-five reported make it a hundred and five, so the request is
     // cut, and what is left is counted in estimates again.
-    const three = try scene.answer(&bench, scene.bo, tight, "0123456789");
+    const three = try scene.answer(&bench, scene.bo, tight, ten);
 
     try testing.expectEqual(3, three.turns);
     try testing.expectEqual('b', three.opens[0]);
@@ -997,7 +1000,7 @@ test "a reported input is counted from its node past what the speaker does not s
 
     _ = try bench.reply(operator, .{ .@"node.append" = .{ .chat = scene.chat, .expect = hello, .author = scene.ann, .parts = aside } });
 
-    const answered = try scene.answerReporting(&bench, scene.bo, tight, "0123456789", &.{30});
+    const answered = try scene.answerReporting(&bench, scene.bo, tight, ten, &.{30});
 
     try testing.expectEqual(1, answered.turns);
 
@@ -1006,7 +1009,7 @@ test "a reported input is counted from its node past what the speaker does not s
 
     // Thirty reported for Ann's first line, ten for the answer, and twenty
     // for her second line.
-    const next = try scene.answer(&bench, scene.bo, tight, "0123456789");
+    const next = try scene.answer(&bench, scene.bo, tight, ten);
 
     try testing.expectEqual(3, next.turns);
     try testing.expectEqual(60, next.provenance.input.?.estimate);
@@ -1080,7 +1083,7 @@ test "a preview names what a generation then sends and changes nothing" {
     // The reply lies in the arena that the next step takes back.
     const entered = previewed.entered;
     const total = previewed.total;
-    const sent = try scene.answer(&bench, scene.bo, tight, "0123456789");
+    const sent = try scene.answer(&bench, scene.bo, tight, ten);
 
     try testing.expectEqual(entered, sent.turns);
     try testing.expectEqual(total, sent.provenance.input.?.estimate);
@@ -1171,7 +1174,7 @@ test "what a format adds to a request is counted, and alone can be more than the
     try testing.expectEqual(25, whole.total);
     try testing.expect(whole.estimated);
 
-    const sent = try scene.answer(&bench, scene.bo, roomy, "0123456789");
+    const sent = try scene.answer(&bench, scene.bo, roomy, ten);
 
     try testing.expectEqual(25, sent.provenance.input.?.estimate);
 }

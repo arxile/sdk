@@ -78,6 +78,9 @@ pub const Quirk = std.meta.FieldEnum(Quirks);
 pub const Header = struct {
     name: []const u8,
     value: []const u8,
+
+    /// Says that the body of a call is one JSON value.
+    pub const json: Header = .{ .name = "content-type", .value = "application/json" };
 };
 
 /// A call as the transport makes it. A format is not trusted with where a
@@ -98,6 +101,9 @@ pub const Call = struct {
     pub const Key = struct {
         header: []const u8,
         prefix: []const u8 = "",
+
+        /// The key as a bearer token (RFC 6750, section 2.1).
+        pub const bearer: Key = .{ .header = "authorization", .prefix = "Bearer " };
     };
 };
 

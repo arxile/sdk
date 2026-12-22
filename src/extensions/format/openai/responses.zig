@@ -30,9 +30,7 @@ pub const format: effects.format.Format = .{
     .refuse = refuse,
 };
 
-const headers = [_]effects.format.Header{
-    .{ .name = "content-type", .value = "application/json" },
-};
+const headers = [_]effects.format.Header{.json};
 
 const Body = struct {
     model: []const u8,
@@ -69,7 +67,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
     return .{
         .path = "/responses",
         .headers = &headers,
-        .key = .{ .header = "authorization", .prefix = "Bearer " },
+        .key = .bearer,
         .body = body,
     };
 }

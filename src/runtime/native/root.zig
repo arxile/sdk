@@ -11,6 +11,7 @@ const runtime = @import("runtime.zig");
 
 pub const Dialect = extensions.Dialect;
 pub const Error = runtime.Error;
+pub const Key = effects.format.Call.Key;
 pub const Options = runtime.Options;
 pub const Ports = runtime.Ports;
 pub const Provider = runtime.Provider;

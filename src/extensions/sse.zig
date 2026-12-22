@@ -25,6 +25,9 @@ pub const Event = struct {
 /// The byte order mark that may begin a stream.
 const mark = "\xef\xbb\xbf";
 
+/// The bytes that end a line, each of them alone or the two in this order.
+const line_ends: []const u8 = "\r\n";
+
 /// Where the scan of a stream stands between two of its bytes.
 const Position = enum(u64) {
     /// Before the first byte, where the mark may begin.
@@ -73,7 +76,7 @@ pub fn frame(scan: Scan, chunk: []const u8) error{Malformed}!Framed {
                 };
 
                 // Inside a line only its end changes anything.
-                if (position == .in_line) at = std.mem.findAnyPos(u8, chunk, at, "\r\n") orelse chunk.len;
+                if (position == .in_line) at = std.mem.findAnyPos(u8, chunk, at, line_ends) orelse chunk.len;
             },
         }
     }
@@ -124,7 +127,7 @@ pub fn parse(arena: Allocator, text: []const u8) Allocator.Error![]const Event {
 pub fn Reader(comptime State: type) type {
     return struct {
         pub fn end(arena: Allocator, state: []const u8) DecodeError!Item {
-            const kept: State = if (state.len == 0) .{} else try json(State, arena, state, .{ .allocate = .alloc_always });
+            const kept: State = if (state.len == 0) .{} else try json(State, arena, state, own);
 
             return kept.cut();
         }
@@ -136,9 +139,7 @@ pub fn Reader(comptime State: type) type {
             const first = state.len == 0;
             const text = if (first) std.mem.cutPrefix(u8, frames, mark) orelse frames else frames;
 
-            // A copy of every value, so that nothing of the result lies in
-            // the state that the caller holds.
-            var kept: State = if (first) .{} else try json(State, arena, state, .{ .allocate = .alloc_always });
+            var kept: State = if (first) .{} else try json(State, arena, state, own);
             var items: std.ArrayList(Item) = .empty;
 
             for (try parse(arena, text)) |event| {
@@ -157,6 +158,10 @@ pub fn Reader(comptime State: type) type {
 /// How the formats read what a provider wrote: a field they do not know
 /// is one the provider added since.
 pub const lenient: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+
+/// How a reader reads the state it wrote: a copy of every value, so that
+/// nothing of a result lies in the state that the caller holds.
+const own: std.json.ParseOptions = .{ .allocate = .alloc_always };
 
 /// The kind of an event whose data names it in a `type`, or null for a
 /// kind that `Kind` lacks, since a provider adds kinds without a new
@@ -197,7 +202,7 @@ const Lines = struct {
     /// The next line that has its end, without that end.
     fn next(lines: *Lines) ?[]const u8 {
         const rest = lines.rest;
-        const end = std.mem.findAny(u8, rest, "\r\n") orelse return null;
+        const end = std.mem.findAny(u8, rest, line_ends) orelse return null;
 
         var after = end + 1;
 
