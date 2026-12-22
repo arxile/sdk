@@ -56,7 +56,7 @@ const Body = struct {
 };
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
-    const turns = try transcript.messages(arena, target.quirks.prefill, request);
+    const turns = try transcript.messages(arena, target.quirks, request);
     const messages = try arena.alloc(Body.Message, turns.len);
 
     for (turns, messages) |turn, *message| {
@@ -167,12 +167,12 @@ const State = struct {
 
     /// Adds the text of a piece to the part of its kind.
     fn add(state: *State, arena: Allocator, items: *std.ArrayList(Item), piece: Piece) DecodeError!void {
-        const hidden, const text = switch (std.meta.stringToEnum(Piece.Type, piece.type) orelse return) {
-            .text, .text_delta => .{ false, piece.text orelse return },
-            .thinking, .thinking_delta => .{ true, piece.thinking orelse return },
+        const kind: answer_zig.Parts.Kind, const text = switch (std.meta.stringToEnum(Piece.Type, piece.type) orelse return) {
+            .text, .text_delta => .{ .reply, piece.text orelse return },
+            .thinking, .thinking_delta => .{ .thought, piece.thinking orelse return },
         };
 
-        try state.parts.add(arena, items, hidden, text);
+        try state.parts.add(arena, items, kind, text);
     }
 };
 
@@ -464,7 +464,7 @@ test "an answer says its input once it counts any, and nothing after its end" {
         \\
     });
 
-    try testing.expectEqualDeep(@as([]const Item, &.{ .{ .input = 47 }, .finished }), late);
+    try testing.expectEqualDeep(&[_]Item{ .{ .input = 47 }, .finished }, late);
 
     const ended = try effects.format.check.read(arena.allocator(), format, &.{
         comptime stopping("\"end_turn\"") ++ stopping("\"max_tokens\""),

@@ -216,7 +216,7 @@ pub const Stream = struct {
         const rest = chunk[framed.done..];
         const held = stream.held.items;
 
-        const frames = if (held.len == 0) whole else try std.mem.concat(arena, u8, &.{ held, whole });
+        const frames: []const u8 = if (held.len == 0) whole else try std.mem.concat(arena, u8, &.{ held, whole });
         const decoded = try format.decode(arena, stream.state.items, frames);
 
         for (decoded.items, 1..) |item, count| {

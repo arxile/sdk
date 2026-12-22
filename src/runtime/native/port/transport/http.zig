@@ -28,7 +28,7 @@ const client_name = "arxile";
 const encoding: std.http.ContentEncoding = .identity;
 
 /// The bytes of an answer that one read may bring.
-const transfer_len = 16 << 10;
+const transfer_len: usize = 16 << 10;
 
 /// Time that stands still while the machine sleeps, so that a sleep is no
 /// silence of the provider.
@@ -354,7 +354,7 @@ const Task = struct {
         errdefer arena.deinit();
 
         const allocator = arena.allocator();
-        const key = http.endpoint.carrier(call);
+        const key: ?effects.format.Call.Key = http.endpoint.carrier(call);
         const headers = try allocator.alloc(std.http.Header, call.headers.len + @intFromBool(key != null));
 
         for (call.headers, headers[0..call.headers.len]) |header, *copy| {

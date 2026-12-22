@@ -266,7 +266,7 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
 fn shown(arena: Allocator, message: []const u8, limit: usize) Allocator.Error!?[]const u8 {
     if (!std.unicode.utf8ValidateSlice(message)) return null;
 
-    var len = @min(message.len, limit);
+    var len: usize = @min(message.len, limit);
 
     // A byte that continues a character is not where one ends.
     while (len != 0 and len != message.len and message[len] & 0xc0 == 0x80) len -= 1;

@@ -11,7 +11,7 @@ const std = @import("std");
 /// ids under any release of the compiler.
 const Cipher = std.crypto.stream.chacha.ChaCha20IETF;
 
-pub const entropy_len = Cipher.key_length;
+pub const entropy_len: usize = Cipher.key_length;
 
 pub const Source = struct {
     /// Milliseconds since the Unix epoch.

@@ -109,7 +109,7 @@ pub fn chatRead(step: *Step, role: Role, params: Command.ChatRead) HandleError!R
     const located = try step.locate(role, params.chat);
 
     // A read asks for at most so many nodes; fewer is still an answer.
-    const limit = @min(params.limit, step.kernel.limits.read);
+    const limit: usize = @min(params.limit, step.kernel.limits.read);
 
     var nodes: std.ArrayList(model.Node) = .empty;
     var at: ?NodeId = located.chat.chat.head;

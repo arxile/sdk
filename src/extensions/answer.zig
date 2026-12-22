@@ -16,16 +16,21 @@ pub const Parts = struct {
     /// Whether the last part is hidden; it says nothing while there is none.
     hidden: bool = false,
 
+    /// What the text of an answer is. A thought becomes a hidden part.
+    pub const Kind = enum { reply, thought };
+
     /// Adds `text` to the part of its kind. A text of nothing adds no
     /// item, since a delta never carries one.
     pub fn add(
         parts: *Parts,
         arena: Allocator,
         items: *std.ArrayList(effects.Item),
-        hidden: bool,
+        kind: Kind,
         text: []const u8,
     ) effects.format.DecodeError!void {
         if (text.len == 0) return;
+
+        const hidden = kind == .thought;
 
         if (parts.count == 0 or parts.hidden != hidden) {
             parts.count = std.math.add(u32, parts.count, 1) catch return error.Malformed;
@@ -91,23 +96,25 @@ test "text of one kind is one part, and text of the other kind opens the next" {
     var parts: Parts = .{};
     var items: std.ArrayList(effects.Item) = .empty;
 
-    for ([_]struct { bool, []const u8 }{
-        .{ true, "" }, .{ true, "a" }, .{ true, "b" }, .{ false, "c" }, .{ true, "" }, .{ false, "d" }, .{ true, "e" },
+    for ([_]struct { Parts.Kind, []const u8 }{
+        .{ .thought, "" }, .{ .thought, "a" }, .{ .thought, "b" }, .{ .reply, "c" }, .{ .thought, "" }, .{ .reply, "d" }, .{ .thought, "e" },
     }) |piece| {
-        const hidden, const text = piece;
+        const kind, const text = piece;
 
-        try parts.add(arena.allocator(), &items, hidden, text);
+        try parts.add(arena.allocator(), &items, kind, text);
     }
 
-    try testing.expectEqualDeep(@as([]const effects.Item, &.{
+    const expected: []const effects.Item = &.{
         .{ .delta = .{ .part = 0, .hidden = true, .text = "a" } },
         .{ .delta = .{ .part = 0, .hidden = true, .text = "b" } },
         .{ .delta = .{ .part = 1, .hidden = false, .text = "c" } },
         .{ .delta = .{ .part = 1, .hidden = false, .text = "d" } },
         .{ .delta = .{ .part = 2, .hidden = true, .text = "e" } },
-    }), items.items);
+    };
+
+    try testing.expectEqualDeep(expected, items.items);
 
     var full: Parts = .{ .count = std.math.maxInt(u32), .hidden = true };
 
-    try testing.expectError(error.Malformed, full.add(arena.allocator(), &items, false, "f"));
+    try testing.expectError(error.Malformed, full.add(arena.allocator(), &items, .reply, "f"));
 }

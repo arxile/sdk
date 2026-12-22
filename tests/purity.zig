@@ -25,9 +25,9 @@ const modules = .{
 };
 
 /// How deep the walk follows nested namespaces and the types inside a signature.
-const max_depth = 8;
+const max_depth: usize = 8;
 
-const eval_branch_quota = 1_000_000;
+const eval_branch_quota: u32 = 1_000_000;
 
 comptime {
     @setEvalBranchQuota(eval_branch_quota);

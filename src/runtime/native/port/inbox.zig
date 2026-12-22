@@ -37,7 +37,9 @@ pub const Arrival = union(enum) {
     /// The stream of a client came to its end, or failed.
     pub const Ended = struct {
         connection: ConnectionId,
-        failed: bool,
+        how: How,
+
+        pub const How = enum { complete, failed };
     };
 };
 

@@ -17,7 +17,7 @@ pub const version: u32 = 1;
 
 /// A share is written in thousandths, because the protocol has no form for
 /// a fraction.
-const whole = 1000;
+const whole: u32 = 1000;
 
 /// A budget reserves room for a reply, leaves room for a history, and
 /// keeps a share of it. A reserve of nothing would ask a provider for a
@@ -58,8 +58,8 @@ pub fn assemble(costs: []const Cost, earlier: ?Earlier, budget: Budget, margin: 
     std.debug.assert(valid(budget));
 
     const rest: u64 = budget.window - budget.reserve;
-    const kept = rest * budget.keep / whole;
-    const held = rest * @min(margin, whole) / whole;
+    const kept: u64 = rest * budget.keep / whole;
+    const held: u64 = rest * @min(margin, whole) / whole;
 
     const before: Earlier = earlier orelse .{ .at = 0, .reported = 0 };
 
@@ -72,7 +72,7 @@ pub fn assemble(costs: []const Cost, earlier: ?Earlier, budget: Budget, margin: 
         estimated = estimated or !cost.exact;
     }
 
-    var limit = rest - if (estimated) held else 0;
+    var limit: u64 = rest - if (estimated) held else 0;
 
     // Without a node the total is what the format adds, and nothing can
     // be cut.
@@ -87,7 +87,8 @@ pub fn assemble(costs: []const Cost, earlier: ?Earlier, budget: Budget, margin: 
     // The last node stays whatever it costs.
     const last = costs.len - 1;
 
-    total = @as(u64, costs[last].tokens) + added.tokens;
+    total = added.tokens;
+    total += costs[last].tokens;
     estimated = !costs[last].exact or !added.exact;
     limit = rest - if (estimated) held else 0;
 
@@ -122,7 +123,7 @@ const testing = std.testing;
 
 /// A rest of a hundred tokens, half of it kept, and a tenth held back.
 const hundred: Budget = .{ .window = 110, .reserve = 10 };
-const tenth = 100;
+const tenth: u32 = 100;
 
 fn estimates(comptime tokens: []const u32) [tokens.len]Cost {
     var costs: [tokens.len]Cost = undefined;

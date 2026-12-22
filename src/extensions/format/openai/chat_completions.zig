@@ -48,8 +48,10 @@ const Body = struct {
 
 /// A message as this API and the Responses API after it write one.
 pub const Message = struct {
-    role: enum { user, assistant },
+    role: Role,
     content: []const u8,
+
+    pub const Role = enum { user, assistant };
 };
 
 /// The messages of a request, each as one string of its texts. The result
@@ -59,7 +61,7 @@ pub fn written(
     target: effects.format.Target,
     request: effects.Request.Generate,
 ) Allocator.Error![]const Message {
-    const turns = try transcript.messages(arena, target.quirks.prefill, request);
+    const turns = try transcript.messages(arena, target.quirks, request);
     const messages = try arena.alloc(Message, turns.len);
 
     for (turns, messages) |turn, *message| {
@@ -119,12 +121,12 @@ const State = struct {
 
         for ([_]std.json.Value{ choice.delta.reasoning_content, choice.delta.reasoning }) |thought| {
             switch (thought) {
-                .string => |text| try state.parts.add(arena, items, true, text),
+                .string => |text| try state.parts.add(arena, items, .thought, text),
                 else => {},
             }
         }
 
-        if (choice.delta.content) |text| try state.parts.add(arena, items, false, text);
+        if (choice.delta.content) |text| try state.parts.add(arena, items, .reply, text);
 
         if (choice.finish_reason) |reason| state.stop = std.meta.stringToEnum(Stop, reason) orelse .unknown;
 
@@ -376,7 +378,7 @@ test "a stream that ends without its marker ends the answer by the reason it nam
     // A stream that ends before its first chunk was cut as well.
     const none = try effects.format.check.readAll(arena.allocator(), format, &.{});
 
-    try testing.expectEqualDeep(@as([]const Item, &.{.{ .failed = .invalid_response }}), none);
+    try testing.expectEqualDeep(&[_]Item{.{ .failed = .invalid_response }}, none);
 }
 
 test "a thought is read under either of its names, and only as text" {

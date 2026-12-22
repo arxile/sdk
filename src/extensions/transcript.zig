@@ -22,13 +22,13 @@ pub const Message = struct {
 /// What a request of no message opens with, since a provider refuses a
 /// request that holds none. It stands where the first message of a
 /// scenario will.
-pub const opening = "Begin the conversation.";
+pub const opening: []const u8 = "Begin the conversation.";
 
 /// What closes a request that would end with a reply of the speaker, for
 /// an endpoint that continues no reply it is given: after a reply that was
 /// cut short, and after one that came to its end.
-pub const continuing = "Continue your last message from where it stopped.";
-pub const closing = "Write your next message.";
+pub const continuing: []const u8 = "Continue your last message from where it stopped.";
+pub const closing: []const u8 = "Write your next message.";
 
 pub fn role(speaker: effects.ParticipantId, turn: Turn) Role {
     return if (turn.author.eql(speaker)) .speaker else .other;
@@ -124,12 +124,12 @@ pub const Rate = struct {
 const common: Rate = .{ .bytes = 3, .tokens = 1 };
 
 /// The tokens a message takes beside its text.
-const message_cost = 4;
+const message_cost: u32 = 4;
 
 const Common = Measured(common);
 
 /// The measure of a chat format that counts at the common rate.
-pub const measure = Common.measure;
+pub const measure: effects.format.Measure = Common.measure;
 
 /// The measure of a chat format whose provider takes `rate`.
 pub fn Measured(comptime rate: Rate) type {
@@ -183,7 +183,7 @@ pub fn Measured(comptime rate: Rate) type {
 /// and it goes without the whitespace at its end. A request that would
 /// hold no message is opened with one. The result lives in `arena` or in
 /// static memory.
-pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Error![]const Message {
+pub fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Generate) Allocator.Error![]const Message {
     var list: std.ArrayList(Message) = .empty;
     var texts: std.ArrayList([]const u8) = .empty;
     var current: ?Role = null;
@@ -240,7 +240,7 @@ pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Er
 
     // The endpoint goes on in a reply cut short, and may refuse one that
     // ends with whitespace, which it writes again as it goes on.
-    if (cut and prefill) {
+    if (cut and quirks.prefill) {
         const end = &texts.items[texts.items.len - 1];
 
         end.* = trimmed(end.*);
@@ -248,7 +248,7 @@ pub fn messages(arena: Allocator, prefill: bool, request: Generate) Allocator.Er
 
     try list.append(arena, .{ .role = last, .texts = try texts.toOwnedSlice(arena) });
 
-    if (last == .speaker and !(cut and prefill)) {
+    if (last == .speaker and !(cut and quirks.prefill)) {
         try list.append(arena, .{ .role = .other, .texts = if (cut) &.{continuing} else &.{closing} });
     }
 
@@ -289,11 +289,15 @@ const whispered: Turn = .{ .author = ann, .name = "Ann", .parts = &.{
     .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "Not a word to Cy." } },
 } };
 
+fn expectTexts(expected: []const []const u8, message: Message) !void {
+    try testing.expectEqualDeep(expected, message.texts);
+}
+
 test "consecutive turns of one role form one message" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const made = try messages(arena.allocator(), false, asked(bo, &.{
+    const made = try messages(arena.allocator(), .{}, asked(bo, &.{
         said(ann, "Hello."),
         said(cy, "Hi, Ann."),
         said(bo, "Good "),
@@ -303,22 +307,22 @@ test "consecutive turns of one role form one message" {
 
     try testing.expectEqual(3, made.len);
     try testing.expectEqual(.other, made[0].role);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hello.", "Hi, Ann." }), made[0].texts);
+    try expectTexts(&.{ "Hello.", "Hi, Ann." }, made[0]);
     try testing.expectEqual(.speaker, made[1].role);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Good ", "morning." }), made[1].texts);
+    try expectTexts(&.{ "Good ", "morning." }, made[1]);
     try testing.expectEqual(.other, made[2].role);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"You are early."}), made[2].texts);
+    try expectTexts(&.{"You are early."}, made[2]);
 }
 
 test "a call carries no thought of its speaker, and what was hidden for the speaker by another" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const made = try messages(arena.allocator(), false, asked(bo, &.{ thoughtful, whispered }));
+    const made = try messages(arena.allocator(), .{}, asked(bo, &.{ thoughtful, whispered }));
 
     try testing.expectEqual(2, made.len);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"Good morning."}), made[0].texts);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"Not a word to Cy."}), made[1].texts);
+    try expectTexts(&.{"Good morning."}, made[0]);
+    try expectTexts(&.{"Not a word to Cy."}, made[1]);
 
     try testing.expectEqual(5 + message_cost, Common.cost(bo, thoughtful).tokens);
     try testing.expectEqual(6 + message_cost, Common.cost(bo, whispered).tokens);
@@ -335,10 +339,10 @@ test "what the speaker hid for some is no thought, and a call carries it" {
         .{ .visibility = .{ .only = &.{} }, .content = .{ .text = "Nobody sees this." } },
     } };
 
-    const made = try messages(arena.allocator(), true, asked(bo, &.{aside}));
+    const made = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{aside}));
 
     try testing.expectEqual(2, made.len);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Meet me at noon.", "Nobody sees this." }), made[0].texts);
+    try expectTexts(&.{ "Meet me at noon.", "Nobody sees this." }, made[0]);
     try testing.expectEqual(11 + message_cost, Common.cost(bo, aside).tokens);
 }
 
@@ -371,12 +375,12 @@ test "what the measure adds to a request is the longest turn that the format add
 
     for (added) |one| {
         const turns, const text = one;
-        const made = try messages(arena.allocator(), false, asked(bo, turns));
+        const made = try messages(arena.allocator(), .{}, asked(bo, turns));
         const last = made[made.len - 1];
 
         try testing.expectEqual(turns.len + 1, made.len);
         try testing.expectEqual(.other, last.role);
-        try testing.expectEqualDeep(@as([]const []const u8, &.{text}), last.texts);
+        try expectTexts(&.{text}, last);
 
         const turn: Turn = .{ .author = ann, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
 
@@ -393,7 +397,7 @@ test "a turn of which a call carries nothing forms no message" {
 
     const silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
 
-    const made = try messages(arena.allocator(), false, asked(bo, &.{
+    const made = try messages(arena.allocator(), .{}, asked(bo, &.{
         said(ann, "Hello."),
         silent,
         said(ann, ""),
@@ -401,7 +405,7 @@ test "a turn of which a call carries nothing forms no message" {
     }));
 
     try testing.expectEqual(1, made.len);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hello.", "Bo?" }), made[0].texts);
+    try expectTexts(&.{ "Hello.", "Bo?" }, made[0]);
     try testing.expectEqual(0, Common.cost(bo, silent).tokens);
 }
 
@@ -413,11 +417,11 @@ test "a request that would hold no message is opened with one" {
 
     for ([_][]const Turn{ &.{}, &.{silent}, &.{ said(ann, ""), silent } }) |turns| {
         for ([_]bool{ false, true }) |prefill| {
-            const made = try messages(arena.allocator(), prefill, asked(bo, turns));
+            const made = try messages(arena.allocator(), .{ .prefill = prefill }, asked(bo, turns));
 
             try testing.expectEqual(1, made.len);
             try testing.expectEqual(.other, made[0].role);
-            try testing.expectEqualDeep(@as([]const []const u8, &.{opening}), made[0].texts);
+            try expectTexts(&.{opening}, made[0]);
         }
     }
 }
@@ -434,10 +438,10 @@ test "a blank text forms no message, and goes on in a reply cut short" {
 
     // A reply of whitespace alone stands between two turns of Ann, which
     // form one message without it.
-    const made = try messages(arena.allocator(), true, asked(bo, &.{ said(ann, "Hello."), said(bo, "\n\n"), spaced }));
+    const made = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ said(ann, "Hello."), said(bo, "\n\n"), spaced }));
 
     try testing.expectEqual(1, made.len);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hello.", "Bo?" }), made[0].texts);
+    try expectTexts(&.{ "Hello.", "Bo?" }, made[0]);
 
     // A blank text counts its bytes, and a turn of blank texts alone
     // nothing beside them.
@@ -445,9 +449,9 @@ test "a blank text forms no message, and goes on in a reply cut short" {
     try testing.expectEqual(effects.format.Cost{ .tokens = 1, .exact = false }, Common.cost(bo, said(bo, "\n\n")));
 
     // A request of blank turns alone holds no message.
-    const opened = try messages(arena.allocator(), false, asked(bo, &.{said(ann, " ")}));
+    const opened = try messages(arena.allocator(), .{}, asked(bo, &.{said(ann, " ")}));
 
-    try testing.expectEqualDeep(@as([]const []const u8, &.{opening}), opened[0].texts);
+    try expectTexts(&.{opening}, opened[0]);
 
     // A zero-width space and a byte order mark are no whitespace to a
     // provider, and bytes that are no text are not judged.
@@ -462,9 +466,9 @@ test "a blank text forms no message, and goes on in a reply cut short" {
 
     gap.incomplete = true;
 
-    const joined = try messages(arena.allocator(), true, asked(bo, &.{ cut, gap, said(bo, "morning.") }));
+    const joined = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ cut, gap, said(bo, "morning.") }));
 
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"Good morning."}), joined[0].texts);
+    try expectTexts(&.{"Good morning."}, joined[0]);
 
     // So is one that ends the piece cut short, behind a thought.
     const trailed: Turn = .{ .author = bo, .name = "Bo", .incomplete = true, .parts = &.{
@@ -474,16 +478,16 @@ test "a blank text forms no message, and goes on in a reply cut short" {
         .{ .visibility = .all, .content = .{ .text = "\n" } },
     } };
 
-    const parted = try messages(arena.allocator(), true, asked(bo, &.{ trailed, said(bo, "Found it.") }));
+    const parted = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ trailed, said(bo, "Found it.") }));
 
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"Let me look.\n\nFound it."}), parted[0].texts);
+    try expectTexts(&.{"Let me look.\n\nFound it."}, parted[0]);
 
     // A blank text that nothing goes on in is gone with the next text.
-    const apart = try messages(arena.allocator(), true, asked(bo, &.{ trailed, said(ann, "Well?"), said(bo, "Found it.") }));
+    const apart = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ trailed, said(ann, "Well?"), said(bo, "Found it.") }));
 
     try testing.expectEqual(4, apart.len);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"Let me look."}), apart[0].texts);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"Found it."}), apart[2].texts);
+    try expectTexts(&.{"Let me look."}, apart[0]);
+    try expectTexts(&.{"Found it."}, apart[2]);
 }
 
 test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply cut short" {
@@ -495,12 +499,12 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     const turns = [_]Turn{ said(ann, "Hello."), said(bo, "Good mor \n") };
 
     for ([_]bool{ false, true }) |prefill| {
-        const closed = try messages(arena.allocator(), prefill, asked(bo, &turns));
+        const closed = try messages(arena.allocator(), .{ .prefill = prefill }, asked(bo, &turns));
 
         try testing.expectEqual(3, closed.len);
         try testing.expectEqual(.other, closed[2].role);
-        try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor \n"}), closed[1].texts);
-        try testing.expectEqualDeep(@as([]const []const u8, &.{closing}), closed[2].texts);
+        try expectTexts(&.{"Good mor \n"}, closed[1]);
+        try expectTexts(&.{closing}, closed[2]);
     }
 
     // A reply that was cut short is asked to go on, and no new one.
@@ -508,30 +512,30 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
 
     cut[1].incomplete = true;
 
-    const resumed = try messages(arena.allocator(), false, asked(bo, &cut));
+    const resumed = try messages(arena.allocator(), .{}, asked(bo, &cut));
 
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor \n"}), resumed[1].texts);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{continuing}), resumed[2].texts);
+    try expectTexts(&.{"Good mor \n"}, resumed[1]);
+    try expectTexts(&.{continuing}, resumed[2]);
 
     // An endpoint that continues a reply is given the cut one as the end
     // of its request, without the whitespace at the end of the reply.
-    const open = try messages(arena.allocator(), true, asked(bo, &cut));
+    const open = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &cut));
 
     try testing.expectEqual(2, open.len);
     try testing.expectEqual(.speaker, open[1].role);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor"}), open[1].texts);
+    try expectTexts(&.{"Good mor"}, open[1]);
     try testing.expectEqualStrings("Good\u{a0}mor", trimmed("Good\u{a0}mor\u{3000}\t"));
     try testing.expectEqualStrings("mor\xff ", trimmed("mor\xff "));
 
     // The cut reply is the one that the last text is of, whatever follows
     // it without a text of its own.
     const silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
-    const trailed = try messages(arena.allocator(), false, asked(bo, &.{ cut[0], cut[1], silent }));
+    const trailed = try messages(arena.allocator(), .{}, asked(bo, &.{ cut[0], cut[1], silent }));
 
-    try testing.expectEqualDeep(@as([]const []const u8, &.{continuing}), trailed[2].texts);
+    try expectTexts(&.{continuing}, trailed[2]);
 
     // To another speaker the same reply is a turn of someone else.
-    try testing.expectEqual(1, (try messages(arena.allocator(), false, asked(cy, &turns))).len);
+    try testing.expectEqual(1, (try messages(arena.allocator(), .{}, asked(cy, &turns))).len);
 }
 
 test "a turn that continues a reply cut short goes on in its text" {
@@ -553,32 +557,32 @@ test "a turn that continues a reply cut short goes on in its text" {
 
     again.incomplete = true;
 
-    const joined = try messages(arena.allocator(), true, asked(bo, &.{ said(ann, "Hello."), cut, rest }));
+    const joined = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ said(ann, "Hello."), cut, rest }));
 
     try testing.expectEqual(3, joined.len);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Good morning", "You are early." }), joined[1].texts);
+    try expectTexts(&.{ "Good morning", "You are early." }, joined[1]);
 
     // A reply cut twice goes on twice.
-    const twice = try messages(arena.allocator(), true, asked(bo, &.{ cut, again, said(bo, " Sit.") }));
+    const twice = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ cut, again, said(bo, " Sit.") }));
 
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor, Ann. Sit."}), twice[0].texts);
+    try expectTexts(&.{"Good mor, Ann. Sit."}, twice[0]);
 
     // A reply that came to its end is not continued, and neither is one
     // that another author follows or of which the call carries nothing.
-    const whole = try messages(arena.allocator(), true, asked(bo, &.{ said(bo, "Good morning."), said(bo, "Sit.") }));
+    const whole = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ said(bo, "Good morning."), said(bo, "Sit.") }));
 
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Good morning.", "Sit." }), whole[0].texts);
+    try expectTexts(&.{ "Good morning.", "Sit." }, whole[0]);
 
     var silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
 
     silent.incomplete = true;
 
-    const apart = try messages(arena.allocator(), true, asked(bo, &.{ cut, said(ann, "Yes?"), said(bo, "Hm."), silent, said(bo, "Sit.") }));
+    const apart = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ cut, said(ann, "Yes?"), said(bo, "Hm."), silent, said(bo, "Sit.") }));
 
     try testing.expectEqual(4, apart.len);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor"}), apart[0].texts);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{"Yes?"}), apart[1].texts);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hm.", "Sit." }), apart[2].texts);
+    try expectTexts(&.{"Good mor"}, apart[0]);
+    try expectTexts(&.{"Yes?"}, apart[1]);
+    try expectTexts(&.{ "Hm.", "Sit." }, apart[2]);
 }
 
 test "an estimate rounds up, and a text too long to count takes more than any window" {

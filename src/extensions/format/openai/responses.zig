@@ -48,7 +48,7 @@ const Body = struct {
 /// only by its type.
 const Entry = struct {
     type: enum { message } = .message,
-    role: @FieldType(chat.Message, "role"),
+    role: chat.Message.Role,
     content: []const u8,
 };
 
@@ -94,18 +94,18 @@ const State = struct {
         const data = event.data;
 
         switch (try sse.kind(Kind, arena, event) orelse return null) {
-            .@"response.output_text.delta" => try state.add(arena, items, false, data),
+            .@"response.output_text.delta" => try state.add(arena, items, .reply, data),
             .@"response.reasoning_summary_text.delta", .@"response.reasoning_text.delta" => |kind| {
                 // A server may tell every thought in both kinds of event,
                 // so an answer is read in the kind it uses first.
                 if (state.thought == null) state.thought = kind;
 
-                if (state.thought == kind) try state.add(arena, items, true, data);
+                if (state.thought == kind) try state.add(arena, items, .thought, data);
             },
             .@"response.refusal.delta" => {
                 state.refused = true;
 
-                try state.add(arena, items, false, data);
+                try state.add(arena, items, .reply, data);
             },
             .@"response.completed", .@"response.incomplete" => |kind| {
                 const told = try sse.json(struct { response: Response = .{} }, arena, data, sse.lenient);
@@ -140,10 +140,10 @@ const State = struct {
     }
 
     /// Adds the text that a delta carries to the part of its kind.
-    fn add(state: *State, arena: Allocator, items: *std.ArrayList(Item), hidden: bool, data: []const u8) DecodeError!void {
+    fn add(state: *State, arena: Allocator, items: *std.ArrayList(Item), kind: answer_zig.Parts.Kind, data: []const u8) DecodeError!void {
         const told = try sse.json(struct { delta: []const u8 }, arena, data, sse.lenient);
 
-        try state.parts.add(arena, items, hidden, told.delta);
+        try state.parts.add(arena, items, kind, told.delta);
     }
 };
 

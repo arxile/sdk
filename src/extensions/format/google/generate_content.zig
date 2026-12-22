@@ -46,7 +46,7 @@ const Body = struct {
 };
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
-    const turns = try transcript.messages(arena, target.quirks.prefill, request);
+    const turns = try transcript.messages(arena, target.quirks, request);
     const contents = try arena.alloc(Body.Content, turns.len);
 
     for (turns, contents) |turn, *content| {
@@ -134,7 +134,7 @@ const State = struct {
 
         if (candidate.content) |content| {
             for (content.parts) |part| {
-                try state.parts.add(arena, items, part.thought, part.text orelse continue);
+                try state.parts.add(arena, items, if (part.thought) .thought else .reply, part.text orelse continue);
             }
         }
 

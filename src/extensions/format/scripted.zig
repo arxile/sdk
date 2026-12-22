@@ -28,7 +28,7 @@ pub const format: effects.format.Format = .{
 
 /// The bytes of text a token stands for. The format has no tokenizer, so
 /// its count is an estimate.
-const token_len = 4;
+const token_len: usize = 4;
 
 /// A call carries every part of a turn, whoever speaks.
 fn measure(speaker: effects.ParticipantId, turn: effects.Request.Turn) effects.format.Cost {

@@ -43,11 +43,11 @@ const usage =
 ;
 
 /// The bytes of memory the changes of a session may take.
-const storage_len = 1 << 30;
+const storage_len: usize = 1 << 30;
 
 /// The bytes of a script. The file is the user's own; the bound only keeps
 /// a wrong path from filling the memory.
-const script_len = 64 << 20;
+const script_len: usize = 64 << 20;
 
 const Flag = enum {
     @"--script",
@@ -153,7 +153,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 /// What carries the calls: a provider at the endpoint, or else the script.
-fn transport(init: std.process.Init, arguments: Arguments) !native.transport.Transport {
+fn transport(init: std.process.Init, arguments: Arguments) std.mem.Allocator.Error!native.transport.Transport {
     const arena = init.arena.allocator();
 
     if (arguments.endpoint) |address| {

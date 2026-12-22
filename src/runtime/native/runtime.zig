@@ -66,7 +66,7 @@ pub const Error = Memory.Error;
 
 /// What the step arena keeps between steps, so that one large command does
 /// not hold its memory for good.
-const retained_len = 1 << 20;
+const retained_len: usize = 1 << 20;
 
 const Sink = struct {
     writer: *Writer,

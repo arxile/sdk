@@ -233,7 +233,7 @@ pub const Step = struct {
     /// something was hidden from it.
     pub fn emit(step: *Step, tree: *const Tree, body: Body) Allocator.Error!void {
         const changes = durable(body);
-        const seq = tree.seq + step.emitted + @intFromBool(changes);
+        const seq: u64 = tree.seq + step.emitted + @intFromBool(changes);
 
         if (changes) {
             try step.records.append(step.arena, .{ .tree = tree.id, .seq = seq, .body = body });
@@ -255,7 +255,7 @@ pub const Step = struct {
     /// that may see its part. It changes nothing, so it takes no number
     /// and goes under that of the last change.
     pub fn emitDelta(step: *Step, tree: *const Tree, delta: Delta) Allocator.Error!void {
-        const seq = tree.seq + step.emitted;
+        const seq: u64 = tree.seq + step.emitted;
 
         const visibility: protocol.model.Visibility = if (delta.open == null)
             .{ .only = try step.arena.dupe(protocol.id.ParticipantId, &.{delta.speaker}) }

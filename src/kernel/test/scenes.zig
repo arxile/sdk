@@ -762,6 +762,43 @@ test "a tree that holds as much as it may refuses more" {
     try testing.expectEqual(.full, no_room.code);
 }
 
+test "a name, a text, and a read are each held to a limit of their own" {
+    // The limits differ, so that one taken for another shows.
+    var bench: Bench = .initWith(.{ .name_len = 4, .read = 2, .text_len = 8 });
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+
+    _ = try scene.annSays(&bench, "Hello.");
+
+    const said = try scene.annSays(&bench, "Hi, Bo.!");
+    const too_long = try bench.refusal(ann_side, scene.say(said, scene.ann, "Hi, Bo.!!"));
+
+    try testing.expectEqual(.invalid_params, too_long.code);
+
+    // The path holds three nodes, its root among them.
+    const read = try bench.reply(operator, .{ .@"chat.read" = .{ .chat = scene.chat, .limit = 100 } });
+
+    try testing.expectEqual(2, read.@"chat.read".nodes.len);
+
+    const names = [_]struct { []const u8, []const u8, bool }{
+        .{ "main", "Anna", true },
+        .{ "mains", "Anna", false },
+        .{ "main", "Annie", false },
+    };
+
+    for (names) |case| {
+        const chat, const participant, const taken = case;
+
+        const output = try bench.send(operator, .{ .@"tree.create" = .{
+            .participants = &.{.{ .kind = .human, .name = participant }},
+            .chat = chat,
+        } });
+
+        try testing.expectEqual(taken, output.answer.? == .reply);
+    }
+}
+
 test "a repeated time and entropy do not replace what exists" {
     var bench: Bench = .init();
     defer bench.deinit();

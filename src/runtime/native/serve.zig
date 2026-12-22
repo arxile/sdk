@@ -17,7 +17,7 @@ const Runtime = runtime_zig.Runtime;
 pub const Error = runtime_zig.Error || Io.ConcurrentError || Io.Cancelable || error{ ReadFailed, WriteFailed };
 
 /// The bytes that end a line at most: a carriage return and a line feed.
-pub const line_end_len = 2;
+pub const line_end_len: usize = 2;
 
 /// Serves one client until `reader` ends and the calls that report by
 /// themselves have ended, and fails with `WriteFailed` when the client
@@ -69,9 +69,10 @@ fn converse(runtime: *Runtime, connection: ConnectionId) Error!void {
 
         switch (arrival) {
             .ended => |end| {
-                if (end.failed) return error.ReadFailed;
-
-                ended = true;
+                switch (end.how) {
+                    .complete => ended = true,
+                    .failed => return error.ReadFailed,
+                }
             },
             .line, .unread, .call => try runtime.deliver(arrival),
         }
@@ -96,9 +97,9 @@ const Feed = struct {
 
         while (true) {
             const taken = reader.takeDelimiter('\n') catch |err| switch (err) {
-                error.ReadFailed => return feed.end(true),
+                error.ReadFailed => return feed.end(.failed),
                 error.StreamTooLong => {
-                    skipLine(reader) catch return feed.end(true);
+                    skipLine(reader) catch return feed.end(.failed);
 
                     try feed.post(.{ .unread = .{ .connection = feed.connection, .why = .too_long } });
 
@@ -106,7 +107,7 @@ const Feed = struct {
                 },
             };
 
-            const whole = taken orelse return feed.end(false);
+            const whole = taken orelse return feed.end(.complete);
 
             // A line ends with a line feed, and one carriage return may precede it.
             const line = std.mem.cutSuffix(u8, whole, "\r") orelse whole;
@@ -125,8 +126,8 @@ const Feed = struct {
         }
     }
 
-    fn end(feed: *Feed, failed: bool) Io.Cancelable!void {
-        return feed.post(.{ .ended = .{ .connection = feed.connection, .failed = failed } });
+    fn end(feed: *Feed, how: inbox_zig.Arrival.Ended.How) Io.Cancelable!void {
+        return feed.post(.{ .ended = .{ .connection = feed.connection, .how = how } });
     }
 
     fn post(feed: *Feed, arrival: inbox_zig.Arrival) Io.Cancelable!void {
