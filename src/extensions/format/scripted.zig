@@ -97,10 +97,7 @@ fn decode(arena: Allocator, state: []const u8, frames: []const u8) DecodeError!D
         try items.append(arena, item);
 
         // What follows the end of an answer is not read.
-        switch (item) {
-            .delta, .input => {},
-            .finished, .truncated, .failed => break,
-        }
+        if (item.ends()) break;
 
         rest = rest[len + 1 ..];
     }

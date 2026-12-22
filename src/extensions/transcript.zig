@@ -109,29 +109,6 @@ fn blank(text: []const u8) bool {
     return true;
 }
 
-/// The bytes of text that a call by `speaker` carries of a turn.
-fn textLen(speaker: effects.ParticipantId, turn: Turn) usize {
-    var len: usize = 0;
-
-    for (turn.parts) |part| {
-        if (carried(speaker, turn, part)) |text| len += text.len;
-    }
-
-    return len;
-}
-
-/// Whether a call by `speaker` carries a text of a turn that is not blank,
-/// so that the turn forms a message or joins one.
-fn speaks(speaker: effects.ParticipantId, turn: Turn) bool {
-    for (turn.parts) |part| {
-        const text = carried(speaker, turn, part) orelse continue;
-
-        if (!blank(text)) return true;
-    }
-
-    return false;
-}
-
 /// The bytes of text that a number of tokens stands for. The providers
 /// count with tokenizers of their own, so a count is an estimate, and a
 /// format sets its rate below what plain English takes at its provider: a
@@ -170,9 +147,19 @@ pub fn Measured(comptime rate: Rate) type {
         /// message, and neither does one of blank texts alone, whose bytes
         /// still count, since they may go on in a reply cut short.
         fn cost(speaker: effects.ParticipantId, turn: Turn) effects.format.Cost {
-            const beside: u32 = if (speaks(speaker, turn)) message_cost else 0;
+            var len: usize = 0;
+            var speaks = false;
 
-            return .{ .tokens = estimate(textLen(speaker, turn)) +| beside, .exact = false };
+            for (turn.parts) |part| {
+                const text = carried(speaker, turn, part) orelse continue;
+
+                len += text.len;
+                speaks = speaks or !blank(text);
+            }
+
+            const beside: u32 = if (speaks) message_cost else 0;
+
+            return .{ .tokens = estimate(len) +| beside, .exact = false };
         }
 
         /// The tokens of `len` bytes of text, rounded up, and more than
@@ -334,8 +321,8 @@ test "a call carries no thought of its speaker, and what was hidden for the spea
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Good morning."}), made[0].texts);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Not a word to Cy."}), made[1].texts);
 
-    try testing.expectEqual(@as(usize, 13), textLen(bo, thoughtful));
-    try testing.expectEqual(@as(usize, 17), textLen(bo, whispered));
+    try testing.expectEqual(@as(u32, 5 + message_cost), Common.cost(bo, thoughtful).tokens);
+    try testing.expectEqual(@as(u32, 6 + message_cost), Common.cost(bo, whispered).tokens);
 }
 
 test "what the speaker hid for some is no thought, and a call carries it" {
@@ -353,7 +340,7 @@ test "what the speaker hid for some is no thought, and a call carries it" {
 
     try testing.expectEqual(@as(usize, 2), made.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Meet me at noon.", "Nobody sees this." }), made[0].texts);
-    try testing.expectEqual(@as(usize, 33), textLen(bo, aside));
+    try testing.expectEqual(@as(u32, 11 + message_cost), Common.cost(bo, aside).tokens);
 }
 
 test "a turn costs its text and what a message takes, and nothing when a call carries none of it" {
@@ -416,7 +403,7 @@ test "a turn of which a call carries nothing forms no message" {
 
     try testing.expectEqual(@as(usize, 1), made.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hello.", "Bo?" }), made[0].texts);
-    try testing.expectEqual(@as(usize, 0), textLen(bo, silent));
+    try testing.expectEqual(@as(u32, 0), Common.cost(bo, silent).tokens);
 }
 
 test "a request that would hold no message is opened with one" {

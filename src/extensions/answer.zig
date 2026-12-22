@@ -6,6 +6,8 @@
 const std = @import("std");
 const effects = @import("effects");
 
+const Allocator = std.mem.Allocator;
+
 /// The parts an answer has opened so far. A provider tells a thought from
 /// a reply and knows nothing of parts, so text of the other kind opens the
 /// next part, and consecutive pieces of one kind are one part.
@@ -14,17 +16,23 @@ pub const Parts = struct {
     /// Whether the last part is hidden; it says nothing while there is none.
     hidden: bool = false,
 
-    /// The delta that adds `text` to the part of its kind, or null for a
-    /// text of nothing, which a delta never carries.
-    pub fn add(parts: *Parts, hidden: bool, text: []const u8) error{Malformed}!?effects.Item {
-        if (text.len == 0) return null;
+    /// Adds `text` to the part of its kind. A text of nothing adds no
+    /// item, since a delta never carries one.
+    pub fn add(
+        parts: *Parts,
+        arena: Allocator,
+        items: *std.ArrayList(effects.Item),
+        hidden: bool,
+        text: []const u8,
+    ) effects.format.DecodeError!void {
+        if (text.len == 0) return;
 
         if (parts.count == 0 or parts.hidden != hidden) {
             parts.count = std.math.add(u32, parts.count, 1) catch return error.Malformed;
             parts.hidden = hidden;
         }
 
-        return .{ .delta = .{ .part = parts.count - 1, .hidden = hidden, .text = text } };
+        try items.append(arena, .{ .delta = .{ .part = parts.count - 1, .hidden = hidden, .text = text } });
     }
 };
 
@@ -77,17 +85,29 @@ test "a count is a whole number above zero, and anything else is none" {
 }
 
 test "text of one kind is one part, and text of the other kind opens the next" {
-    var parts: Parts = .{};
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
 
-    try testing.expectEqual(null, try parts.add(true, ""));
-    try testing.expectEqualDeep(effects.Item{ .delta = .{ .part = 0, .hidden = true, .text = "a" } }, (try parts.add(true, "a")).?);
-    try testing.expectEqualDeep(effects.Item{ .delta = .{ .part = 0, .hidden = true, .text = "b" } }, (try parts.add(true, "b")).?);
-    try testing.expectEqualDeep(effects.Item{ .delta = .{ .part = 1, .hidden = false, .text = "c" } }, (try parts.add(false, "c")).?);
-    try testing.expectEqual(null, try parts.add(true, ""));
-    try testing.expectEqualDeep(effects.Item{ .delta = .{ .part = 1, .hidden = false, .text = "d" } }, (try parts.add(false, "d")).?);
-    try testing.expectEqualDeep(effects.Item{ .delta = .{ .part = 2, .hidden = true, .text = "e" } }, (try parts.add(true, "e")).?);
+    var parts: Parts = .{};
+    var items: std.ArrayList(effects.Item) = .empty;
+
+    for ([_]struct { bool, []const u8 }{
+        .{ true, "" }, .{ true, "a" }, .{ true, "b" }, .{ false, "c" }, .{ true, "" }, .{ false, "d" }, .{ true, "e" },
+    }) |piece| {
+        const hidden, const text = piece;
+
+        try parts.add(arena.allocator(), &items, hidden, text);
+    }
+
+    try testing.expectEqualDeep(@as([]const effects.Item, &.{
+        .{ .delta = .{ .part = 0, .hidden = true, .text = "a" } },
+        .{ .delta = .{ .part = 0, .hidden = true, .text = "b" } },
+        .{ .delta = .{ .part = 1, .hidden = false, .text = "c" } },
+        .{ .delta = .{ .part = 1, .hidden = false, .text = "d" } },
+        .{ .delta = .{ .part = 2, .hidden = true, .text = "e" } },
+    }), items.items);
 
     var full: Parts = .{ .count = std.math.maxInt(u32), .hidden = true };
 
-    try testing.expectError(error.Malformed, full.add(false, "f"));
+    try testing.expectError(error.Malformed, full.add(arena.allocator(), &items, false, "f"));
 }

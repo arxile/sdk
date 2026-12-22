@@ -109,19 +109,14 @@ const State = struct {
 
                 try state.add(arena, items, false, data);
             },
-            .@"response.completed" => {
+            .@"response.completed", .@"response.incomplete" => |kind| {
                 const told = try sse.json(struct { response: Response = .{} }, arena, data, sse.lenient);
 
-                try count(arena, items, told.response);
+                if (answer_zig.count(told.response.usage, "input_tokens")) |input| try items.append(arena, .{ .input = input });
 
-                return if (state.refused) .{ .failed = .refused } else .finished;
-            },
-            .@"response.incomplete" => {
-                const told = try sse.json(struct { response: Response = .{} }, arena, data, sse.lenient);
+                if (state.refused) return .{ .failed = .refused };
 
-                try count(arena, items, told.response);
-
-                return if (state.refused) .{ .failed = .refused } else told.response.incomplete();
+                return if (kind == .@"response.completed") .finished else told.response.incomplete();
             },
             .@"response.failed" => {
                 const told = try sse.json(struct { response: Response = .{} }, arena, data, sse.lenient);
@@ -150,7 +145,7 @@ const State = struct {
     fn add(state: *State, arena: Allocator, items: *std.ArrayList(Item), hidden: bool, data: []const u8) DecodeError!void {
         const told = try sse.json(struct { delta: []const u8 }, arena, data, sse.lenient);
 
-        if (try state.parts.add(hidden, told.delta)) |delta| try items.append(arena, delta);
+        try state.parts.add(arena, items, hidden, told.delta);
     }
 };
 
@@ -185,11 +180,6 @@ const Response = struct {
         return if (filtered) .{ .failed = .refused } else .truncated;
     }
 };
-
-/// Reports what the request took, which the end of an answer tells.
-fn count(arena: Allocator, items: *std.ArrayList(Item), response: Response) Allocator.Error!void {
-    if (answer_zig.count(response.usage, "input_tokens")) |input| try items.append(arena, .{ .input = input });
-}
 
 fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
     return fault_zig.refused(chat.Fault, arena, status, body);

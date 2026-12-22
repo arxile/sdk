@@ -188,20 +188,13 @@ pub fn refusal(err: Malformed) Failure {
 }
 
 pub fn encodeReply(writer: *std.Io.Writer, request_id: RequestId, reply: Reply) std.Io.Writer.Error!void {
-    var jw: std.json.Stringify = .{ .writer = writer };
-
-    try jw.beginObject();
-    try jw.objectField("jsonrpc");
-    try jw.write(jsonrpc);
-    try jw.objectField("id");
-    try jw.write(request_id);
-    try jw.objectField("result");
-
     switch (reply) {
-        inline else => |payload| try jw.write(payload),
+        inline else => |payload| try std.json.Stringify.value(.{
+            .jsonrpc = jsonrpc,
+            .id = request_id,
+            .result = payload,
+        }, .{}, writer),
     }
-
-    try jw.endObject();
 }
 
 /// `request_id` is null when the request was too malformed to have one.
@@ -246,27 +239,13 @@ fn numericCode(code: failure.Code) i32 {
 }
 
 pub fn encodeEvent(writer: *std.Io.Writer, occurred: Event) std.Io.Writer.Error!void {
-    var jw: std.json.Stringify = .{ .writer = writer };
-
-    try jw.beginObject();
-    try jw.objectField("jsonrpc");
-    try jw.write(jsonrpc);
-    try jw.objectField("method");
-    try jw.write(@tagName(occurred.body));
-    try jw.objectField("params");
-    try jw.beginObject();
-    try jw.objectField("tree");
-    try jw.write(occurred.tree);
-    try jw.objectField("seq");
-    try jw.write(occurred.seq);
-    try jw.objectField("data");
-
     switch (occurred.body) {
-        inline else => |payload| try jw.write(payload),
+        inline else => |payload, tag| try std.json.Stringify.value(.{
+            .jsonrpc = jsonrpc,
+            .method = @tagName(tag),
+            .params = .{ .tree = occurred.tree, .seq = occurred.seq, .data = payload },
+        }, .{}, writer),
     }
-
-    try jw.endObject();
-    try jw.endObject();
 }
 
 const testing = std.testing;

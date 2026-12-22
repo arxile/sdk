@@ -199,14 +199,11 @@ pub const Stream = struct {
         const decoded = try format.decode(arena, stream.state.items, frames);
 
         for (decoded.items, 1..) |item, count| {
-            switch (item) {
-                .delta, .input => {},
-                .finished, .truncated, .failed => {
-                    stream.closed = true;
+            if (!item.ends()) continue;
 
-                    return .{ .items = decoded.items[0..count] };
-                },
-            }
+            stream.closed = true;
+
+            return .{ .items = decoded.items[0..count] };
         }
 
         if (decoded.state.len + rest.len > limit) return stream.fail(decoded.items, .overlong);
@@ -224,11 +221,8 @@ pub const Stream = struct {
 
         const last = try format.end(arena, stream.state.items);
 
-        switch (last) {
-            // The format broke its word, and the answer is left to end.
-            .delta, .input => return error.Malformed,
-            .finished, .truncated, .failed => {},
-        }
+        // The format broke its word, and the answer is left to end.
+        if (!last.ends()) return error.Malformed;
 
         stream.closed = true;
 

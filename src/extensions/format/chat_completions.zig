@@ -121,14 +121,12 @@ const State = struct {
 
         for ([_]std.json.Value{ choice.delta.reasoning_content, choice.delta.reasoning }) |thought| {
             switch (thought) {
-                .string => |text| if (try state.parts.add(true, text)) |delta| try items.append(arena, delta),
+                .string => |text| try state.parts.add(arena, items, true, text),
                 else => {},
             }
         }
 
-        if (choice.delta.content) |text| {
-            if (try state.parts.add(false, text)) |delta| try items.append(arena, delta);
-        }
+        if (choice.delta.content) |text| try state.parts.add(arena, items, false, text);
 
         if (choice.finish_reason) |reason| state.stop = std.meta.stringToEnum(Stop, reason) orelse .unknown;
 
@@ -206,15 +204,10 @@ pub const Fault = struct {
         server_is_overloaded,
         invalid_prompt,
         model_not_found,
-    };
 
-    /// Null for a fault that says nothing the format knows. A name comes
-    /// before a status, since it says more.
-    pub fn category(fault: Fault) ?Category {
-        for ([_]?[]const u8{ fault_zig.named(fault.code), fault.type }) |candidate| {
-            const name = std.meta.stringToEnum(Name, candidate orelse continue) orelse continue;
-
-            return switch (name) {
+        /// Null for no name, and for one the format does not know.
+        fn category(text: ?[]const u8) ?Category {
+            return switch (std.meta.stringToEnum(Name, text orelse return null) orelse return null) {
                 .context_length_exceeded, .exceed_context_size_error => .context_overflow,
                 // A balance that ran out withholds the account, where a
                 // rate that was passed only asks to wait.
@@ -224,8 +217,14 @@ pub const Fault = struct {
                 .invalid_prompt, .model_not_found => .invalid_request,
             };
         }
+    };
 
-        return fault_zig.coded(fault.code);
+    /// Null for a fault that says nothing the format knows. A name comes
+    /// before a status, since it says more.
+    pub fn category(fault: Fault) ?Category {
+        return Name.category(fault_zig.named(fault.code)) orelse
+            Name.category(fault.type) orelse
+            fault_zig.coded(fault.code);
     }
 };
 

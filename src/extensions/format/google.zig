@@ -142,7 +142,7 @@ const State = struct {
 
         if (candidate.content) |content| {
             for (content.parts) |part| {
-                if (try state.parts.add(part.thought, part.text orelse continue)) |delta| try items.append(arena, delta);
+                try state.parts.add(arena, items, part.thought, part.text orelse continue);
             }
         }
 
@@ -261,8 +261,9 @@ const Fault = struct {
         not_found,
         model_not_found,
 
-        fn category(name: Name) Category {
-            return switch (name) {
+        /// Null for no name, and for one the format does not know.
+        fn category(text: ?[]const u8) ?Category {
+            return switch (std.meta.stringToEnum(Name, text orelse return null) orelse return null) {
                 .API_KEY_INVALID,
                 .UNAUTHENTICATED,
                 .PERMISSION_DENIED,
@@ -295,18 +296,12 @@ const Fault = struct {
     /// wrong, which share a name and a status.
     pub fn category(fault: Fault) ?Category {
         for (fault.details) |detail| {
-            const name = std.meta.stringToEnum(Name, detail.reason orelse continue) orelse continue;
-
-            return name.category();
+            if (Name.category(detail.reason)) |told| return told;
         }
 
-        for ([_]?[]const u8{ fault.status, fault_zig.named(fault.code) }) |candidate| {
-            const name = std.meta.stringToEnum(Name, candidate orelse continue) orelse continue;
-
-            return name.category();
-        }
-
-        return fault_zig.coded(fault.code);
+        return Name.category(fault.status) orelse
+            Name.category(fault_zig.named(fault.code)) orelse
+            fault_zig.coded(fault.code);
     }
 };
 

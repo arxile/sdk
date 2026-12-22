@@ -62,6 +62,14 @@ pub const Item = union(enum) {
     truncated,
     failed: Fault,
 
+    /// Whether the item ends its answer, so that nothing follows it.
+    pub fn ends(item: Item) bool {
+        return switch (item) {
+            .delta, .input => false,
+            .finished, .truncated, .failed => true,
+        };
+    }
+
     /// Why an answer failed, and what the provider said of it.
     pub const Fault = struct {
         category: Category,

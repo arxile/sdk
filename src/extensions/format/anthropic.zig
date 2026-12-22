@@ -146,11 +146,19 @@ const State = struct {
         return null;
     }
 
-    /// Reports what the request took, once.
+    /// Reports what the request held, once: what the provider read anew,
+    /// wrote to its cache, and read from it. A count that is not one adds
+    /// nothing.
     fn count(state: *State, arena: Allocator, items: *std.ArrayList(Item), usage: std.json.Value) Allocator.Error!void {
-        const input = taken(usage);
+        if (state.counted) return;
 
-        if (state.counted or input == 0) return;
+        var input: u64 = 0;
+
+        for ([_][]const u8{ "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens" }) |name| {
+            input +|= answer_zig.count(usage, name) orelse 0;
+        }
+
+        if (input == 0) return;
 
         state.counted = true;
 
@@ -164,8 +172,7 @@ const State = struct {
             .thinking, .thinking_delta => .{ true, piece.thinking orelse return },
         };
 
-        // A block starts with a text of nothing, which adds none.
-        if (try state.parts.add(hidden, text)) |delta| try items.append(arena, delta);
+        try state.parts.add(arena, items, hidden, text);
     }
 };
 
@@ -215,18 +222,6 @@ const Piece = struct {
 
     const Type = enum { text, text_delta, thinking, thinking_delta };
 };
-
-/// The input a request held: what the provider read anew, wrote to its
-/// cache, and read from it. A count that is not one adds nothing.
-fn taken(usage: std.json.Value) u64 {
-    var input: u64 = 0;
-
-    for ([_][]const u8{ "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens" }) |name| {
-        input +|= answer_zig.count(usage, name) orelse 0;
-    }
-
-    return input;
-}
 
 const Fault = struct {
     type: []const u8 = "",
@@ -479,9 +474,7 @@ test "an answer says its input once it counts any, and nothing after its end" {
         \\
     });
 
-    try testing.expectEqual(@as(usize, 2), late.len);
-    try testing.expectEqual(@as(u64, 47), late[0].input);
-    try testing.expectEqual(.finished, std.meta.activeTag(late[1]));
+    try testing.expectEqualDeep(@as([]const Item, &.{ .{ .input = 47 }, .finished }), late);
 
     const ended = try effects.format.check.read(arena.allocator(), format, &.{
         comptime stopping("\"end_turn\"") ++ stopping("\"max_tokens\""),
