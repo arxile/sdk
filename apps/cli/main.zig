@@ -64,10 +64,8 @@ const Arguments = struct {
     seed: ?u64 = null,
     endpoint: ?[]const u8 = null,
     format: native.Dialect = .scripted,
-    model: []const u8 = "",
+    target: @FieldType(native.Provider, "target") = .{},
     key_env: ?[]const u8 = null,
-    prefill: bool = false,
-    max_tokens: bool = false,
 
     fn parse(args: []const [:0]const u8) error{Invalid}!Arguments {
         var arguments: Arguments = .{};
@@ -86,11 +84,11 @@ const Arguments = struct {
                 .@"--seed" => arguments.seed = std.fmt.parseInt(u64, value, 10) catch return error.Invalid,
                 .@"--endpoint" => arguments.endpoint = value,
                 .@"--format" => arguments.format = std.meta.stringToEnum(native.Dialect, value) orelse return error.Invalid,
-                .@"--model" => arguments.model = value,
+                .@"--model" => arguments.target.model = value,
                 .@"--key-env" => arguments.key_env = value,
                 .@"--quirk" => switch (std.meta.stringToEnum(Quirk, value) orelse return error.Invalid) {
-                    .prefill => arguments.prefill = true,
-                    .max_tokens => arguments.max_tokens = true,
+                    .prefill => arguments.target.prefill = true,
+                    .max_tokens => arguments.target.max_tokens = true,
                 },
             }
         }
@@ -102,7 +100,7 @@ const Arguments = struct {
         if (arguments.endpoint != null and arguments.script != null) return error.Invalid;
 
         // A provider answers no call that names no model.
-        if (arguments.format != .scripted and arguments.model.len == 0) return error.Invalid;
+        if (arguments.format != .scripted and arguments.target.model.len == 0) return error.Invalid;
 
         return arguments;
     }
@@ -125,11 +123,7 @@ pub fn main(init: std.process.Init) !void {
         .transport = try transport(init, arguments),
     }, .{
         .format = arguments.format.format(),
-        .target = .{
-            .model = arguments.model,
-            .prefill = arguments.prefill,
-            .max_tokens = arguments.max_tokens,
-        },
+        .target = arguments.target,
     });
     defer runtime.deinit();
 
@@ -203,11 +197,11 @@ test "a provider is an endpoint, a format, and a model, with a key and quirks wh
     });
 
     try testing.expectEqualStrings("https://api.example.com", arguments.endpoint.?);
-    try testing.expectEqual(native.Dialect.anthropic, arguments.format);
-    try testing.expectEqualStrings("a-model", arguments.model);
+    try testing.expectEqual(.anthropic, arguments.format);
+    try testing.expectEqualStrings("a-model", arguments.target.model);
     try testing.expectEqualStrings("EXAMPLE_KEY", arguments.key_env.?);
-    try testing.expect(arguments.prefill);
-    try testing.expect(!arguments.max_tokens);
+    try testing.expect(arguments.target.prefill);
+    try testing.expect(!arguments.target.max_tokens);
 
     const local = try Arguments.parse(&.{
         "--endpoint", "http://127.0.0.1:8080/v1",
@@ -217,9 +211,9 @@ test "a provider is an endpoint, a format, and a model, with a key and quirks wh
         "--quirk",    "prefill",
     });
 
-    try testing.expectEqual(native.Dialect.chat_completions, local.format);
+    try testing.expectEqual(.chat_completions, local.format);
     try testing.expectEqual(null, local.key_env);
-    try testing.expect(local.prefill and local.max_tokens);
+    try testing.expect(local.target.prefill and local.target.max_tokens);
 
     // A real format reads a script as well, which answers it as a
     // provider would.
