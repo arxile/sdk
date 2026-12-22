@@ -9,11 +9,11 @@
 const std = @import("std");
 const effects = @import("effects");
 
-const answer_zig = @import("../answer.zig");
+const answer_zig = @import("../../answer.zig");
 const chat = @import("chat_completions.zig");
-const fault_zig = @import("../fault.zig");
-const sse = @import("../sse.zig");
-const transcript = @import("../transcript.zig");
+const fault_zig = @import("../../fault.zig");
+const sse = @import("../../sse.zig");
+const transcript = @import("../../transcript.zig");
 
 const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;

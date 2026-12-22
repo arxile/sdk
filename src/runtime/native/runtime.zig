@@ -72,7 +72,7 @@ pub const Dialect = enum {
             .anthropic => extensions.anthropic.format,
             .chat_completions => extensions.chat_completions.format,
             .responses => extensions.responses.format,
-            .google => extensions.google.format,
+            .google => extensions.generate_content.format,
         };
     }
 };
