@@ -26,7 +26,8 @@ const usage =
     \\                         https, or http to this machine alone
     \\  --format <name>        write the calls in this wire format: scripted,
     \\                         which is the default, anthropic,
-    \\                         chat_completions, responses, or google
+    \\                         chat_completions, responses, or
+    \\                         generate_content
     \\  --model <name>         ask for this model
     \\  --key-env <variable>   send the key held in this variable of the
     \\                         environment; a key is never an argument
