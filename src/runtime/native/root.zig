@@ -25,8 +25,8 @@ pub const serve = @import("serve.zig").serve;
 
 pub const Clock = @import("port/clock.zig").Clock;
 pub const Entropy = @import("port/entropy.zig").Entropy;
-pub const Memory = @import("port/storage.zig").Memory;
 pub const inbox = @import("port/inbox.zig");
+pub const storage = @import("port/storage.zig");
 pub const transport = @import("port/transport.zig");
 
 test {

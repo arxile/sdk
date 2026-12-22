@@ -16,6 +16,8 @@ pub const Kernel = kernel.Kernel;
 pub const Limits = kernel.Limits;
 pub const Output = kernel.Output;
 
+pub const Restore = @import("state/restore.zig").Restore;
+pub const durable = @import("step.zig").durable;
 pub const entropy_len = @import("ids.zig").entropy_len;
 
 test {
@@ -26,4 +28,5 @@ test {
     _ = @import("state/tree.zig");
     _ = @import("test/scenes.zig");
     _ = @import("test/allocation.zig");
+    _ = @import("test/restoring.zig");
 }

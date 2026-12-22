@@ -11,6 +11,7 @@ const kernel_zig = @import("kernel");
 const protocol = @import("protocol");
 
 const Peer = @import("port/transport/peer.zig").Peer;
+const Storage = @import("port/storage.zig").Storage;
 const runtime_zig = @import("runtime.zig");
 const serve = @import("serve.zig").serve;
 const transport = @import("port/transport/scripted.zig");
@@ -54,12 +55,22 @@ const Bench = struct {
         script: []const transport.Answer,
         provider: runtime_zig.Provider,
     ) Bench {
+        return .initOver(gpa, options, .{ .memory = .init(gpa, storage_len) }, script, provider);
+    }
+
+    fn initOver(
+        gpa: Allocator,
+        options: runtime_zig.Options,
+        storage: Storage,
+        script: []const transport.Answer,
+        provider: runtime_zig.Provider,
+    ) Bench {
         return .{
             .arena = .init(testing.allocator),
             .runtime = .init(gpa, testing.io, options, .{
                 .clock = .{ .stepping = began },
                 .entropy = .{ .seeded = .init(seed) },
-                .storage = .init(gpa, storage_len),
+                .storage = storage,
                 .transport = .{ .scripted = .init(gpa, script) },
             }, provider),
         };
@@ -315,15 +326,20 @@ test "a streamed generation reaches each client as it may see it" {
     try testing.expect(std.mem.find(u8, body, scene.bo) != null);
 
     // The storage holds every change, numbered without a gap.
-    var stored = std.mem.tokenizeScalar(u8, bench.runtime.ports.storage.log.items, '\n');
+    var stored = std.mem.tokenizeScalar(u8, bench.runtime.ports.storage.memory.logs.values()[0].items, '\n');
     var seq: i64 = 0;
 
+    // The first line names the format.
+    _ = stored.next();
+
     while (stored.next()) |line| {
-        const record = try std.json.parseFromSliceLeaky(Value, arena, line, .{});
+        const records = try std.json.parseFromSliceLeaky(Value, arena, line, .{});
 
-        seq += 1;
+        for (records.array.items) |record| {
+            seq += 1;
 
-        try testing.expectEqual(seq, (try get(record, &.{"seq"})).integer);
+            try testing.expectEqual(seq, (try get(record, &.{"seq"})).integer);
+        }
     }
 
     // The tree, the chat, and twice a node and the move of the head to it.
@@ -534,16 +550,216 @@ test "the text before an answer that runs on without an item is kept" {
     try testing.expectEqual(0, bench.runtime.calls.count());
 }
 
-test "the storage takes a change before any client hears of it" {
+test "a change that the storage does not take is refused, and no client hears of it" {
     var bench: Bench = .initWith(testing.allocator, .{}, 16, &.{});
+    defer bench.deinit();
+
+    const memory = &bench.runtime.ports.storage.memory;
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const empty = bench.runtime.kernel.fingerprint();
+    const refused = try operator.call("tree.create", .{ .participants = .{.{ .kind = "human", .name = "Ann" }}, .chat = "main" });
+
+    try testing.expectEqual(1, refused.len);
+    try testing.expectEqualStrings("failed", try code(refused));
+    try testing.expectEqual(empty, bench.runtime.kernel.fingerprint());
+
+    memory.capacity = roomy_len;
+
+    const scene = try Scene.set(&operator);
+    const before = bench.runtime.kernel.fingerprint();
+    const append = .{ .chat = scene.chat, .expect = scene.root, .author = scene.ann, .parts = .{say("Hello.")} };
+
+    memory.capacity = memory.size;
+
+    const lost = try operator.call("node.append", append);
+
+    try testing.expectEqual(1, lost.len);
+    try testing.expectEqualStrings("failed", try code(lost));
+    try testing.expectEqual(before, bench.runtime.kernel.fingerprint());
+
+    // The same command goes through once there is room.
+    memory.capacity = roomy_len;
+
+    _ = try result(try operator.call("node.append", append));
+}
+
+test "a generation whose end the storage does not take is over, and leaves no node" {
+    const script = [_]transport.Answer{
+        &.{ delta(0, false, "Good morning."), .{ .chunk = "{\"finished\":{}}\n" } },
+        &.{ delta(0, false, "Good "), .hold },
+        &.{ delta(0, false, "Good evening."), .{ .chunk = "{\"finished\":{}}\n" } },
+    };
+
+    var bench: Bench = .init(testing.allocator, &script);
+    defer bench.deinit();
+
+    const arena = bench.arena.allocator();
+    const memory = &bench.runtime.ports.storage.memory;
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const scene = try Scene.set(&operator);
+    const before = bench.runtime.kernel.fingerprint();
+
+    memory.capacity = memory.size;
+
+    const finished, const followed = try scene.generate(&operator, scene.root);
+
+    // The one command failed by itself, the other by its own command.
+    const canceled, _ = try scene.generate(&operator, scene.root);
+    const refused = try operator.call("generation.cancel", .{ .generation = canceled });
+
+    try testing.expectEqualStrings("failed", try code(refused));
+
+    for ([_][]const u8{ finished, canceled }, [_][]const Value{ followed, refused }) |generation, lines| {
+        const failed = try events(arena, lines, .@"generation.failed");
+
+        try testing.expectEqual(1, failed.len);
+        try testing.expectEqualStrings(generation, (try get(failed[0], &.{"generation"})).string);
+        try testing.expectEqualStrings("internal", (try get(failed[0], &.{"category"})).string);
+        try testing.expectEqual(.null, try get(failed[0], &.{"node"}));
+        try testing.expectEqual(0, (try events(arena, lines, .@"node.added")).len);
+        try testing.expectEqual(0, (try events(arena, lines, .@"generation.finished")).len);
+        try testing.expectEqual(0, (try events(arena, lines, .@"generation.canceled")).len);
+    }
+
+    // Two changes were counted for the tree and none for its clients.
+    for (followed) |line| try testing.expectEqual(2, (try get(line, &.{ "params", "seq" })).integer);
+
+    try testing.expectEqual(before, bench.runtime.kernel.fingerprint());
+    try testing.expectEqual(0, bench.runtime.calls.count());
+
+    // The chat is free again.
+    memory.capacity = roomy_len;
+
+    _, const done = try scene.generate(&operator, scene.root);
+
+    try testing.expectEqual(1, (try events(arena, done, .@"node.added")).len);
+}
+
+test "a tree outlives the runtime layer that made it" {
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const script = [_]transport.Answer{&.{ delta(0, true, "She is early."), delta(1, false, "Good morning."), .{ .chunk = "{\"finished\":{}}\n" } }};
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    var tree: []const u8 = undefined;
+    var chat: []const u8 = undefined;
+    var nodes: []const u8 = undefined;
+
+    {
+        var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &script, .{});
+        defer bench.deinit();
+
+        var operator: Client = try .open(&bench, .operator);
+
+        const scene = try Scene.set(&operator);
+
+        _ = try scene.generate(&operator, scene.root);
+
+        const listed = try result(try operator.call("tree.list", Empty{}));
+        const read = try result(try operator.call("chat.read", .{ .chat = scene.chat, .limit = 10 }));
+
+        tree = try arena.allocator().dupe(u8, (try get((try get(listed, &.{"trees"})).array.items[0], &.{"tree"})).string);
+        chat = try arena.allocator().dupe(u8, scene.chat);
+        nodes = try std.json.Stringify.valueAlloc(arena.allocator(), read, .{});
+    }
+
+    var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &.{}, .{});
     defer bench.deinit();
 
     var operator: Client = try .open(&bench, .operator);
 
-    const create = operator.send("tree.create", .{ .participants = .{.{ .kind = "human", .name = "Ann" }}, .chat = "main" });
+    const read = .{ .chat = chat, .limit = 10 };
 
-    try testing.expectError(error.NoSpace, create);
-    try testing.expectEqual(0, (try operator.lines()).len);
+    // The tree is known and not open yet.
+    const listed = try result(try operator.call("tree.list", Empty{}));
+    const trees = (try get(listed, &.{"trees"})).array.items;
+
+    try testing.expectEqual(1, trees.len);
+    try testing.expectEqual(0, (try get(listed, &.{"unreadable"})).array.items.len);
+    try testing.expectEqualStrings(tree, (try get(trees[0], &.{"tree"})).string);
+    try testing.expectEqualStrings("Bo", (try get((try get(trees[0], &.{"participants"})).array.items[1], &.{"name"})).string);
+    try testing.expectEqualStrings(chat, (try get((try get(trees[0], &.{"chats"})).array.items[0], &.{"id"})).string);
+    try testing.expectEqualStrings("not_found", try code(try operator.call("chat.read", read)));
+
+    // Opening tells nobody of a change, and once more does nothing.
+    try testing.expectEqual(1, (try operator.call("tree.open", .{ .tree = tree })).len);
+
+    _ = try result(try operator.call("tree.open", .{ .tree = tree }));
+
+    const again = try result(try operator.call("chat.read", read));
+
+    try testing.expectEqualStrings(nodes, try std.json.Stringify.valueAlloc(arena.allocator(), again, .{}));
+}
+
+test "a tree that cannot be opened is refused by the reason" {
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &.{}, .{});
+    defer bench.deinit();
+
+    const trees = bench.runtime.ports.storage.files.trees;
+
+    var operator: Client = try .open(&bench, .operator);
+
+    try trees.writeFile(io, .{ .sub_path = "12121212-1212-1212-1212-121212121212.jsonl", .data = "nonsense\n" });
+    try trees.writeFile(io, .{ .sub_path = "13131313-1313-1313-1313-131313131313.jsonl", .data = "{\"format\":\"arxile.tree\",\"version\":2}\n" });
+
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "11111111-1111-1111-1111-111111111111", "not_found" },
+        .{ "12121212-1212-1212-1212-121212121212", "damaged" },
+        .{ "13131313-1313-1313-1313-131313131313", "newer" },
+    };
+
+    for (cases) |case| {
+        const tree, const expected = case;
+
+        try testing.expectEqualStrings(expected, try code(try operator.call("tree.open", .{ .tree = tree })));
+    }
+}
+
+test "a tree whose file takes no change and cannot be read again stays closed until it can" {
+    if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
+
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &.{}, .{});
+    defer bench.deinit();
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const scene = try Scene.set(&operator);
+    const listed = try result(try operator.call("tree.list", Empty{}));
+    const tree = (try get((try get(listed, &.{"trees"})).array.items[0], &.{"tree"})).string;
+    const append = .{ .chat = scene.chat, .expect = scene.root, .author = scene.ann, .parts = .{say("Hello.")} };
+
+    const trees = bench.runtime.ports.storage.files.trees;
+    const name = try std.mem.concat(bench.arena.allocator(), u8, &.{ tree, ".jsonl" });
+
+    try trees.setFilePermissions(io, name, .fromMode(0o000), .{});
+
+    try testing.expectEqualStrings("failed", try code(try operator.call("node.append", append)));
+    try testing.expectEqualStrings("not_found", try code(try operator.call("node.append", append)));
+    try testing.expectEqualStrings("failed", try code(try operator.call("tree.open", .{ .tree = tree })));
+
+    try trees.setFilePermissions(io, name, .fromMode(0o600), .{});
+
+    _ = try result(try operator.call("tree.open", .{ .tree = tree }));
+    _ = try result(try operator.call("node.append", append));
 }
 
 test "a client that takes no more is closed, and the others go on" {
@@ -690,7 +906,7 @@ fn sweepAnswer(run: usize) !Tally {
 
         faults.countdown = countdown;
 
-        // Only the storage that does not take a change stops the runtime layer.
+        // Only an end that cannot be told stops the runtime layer.
         bench.runtime.pump() catch |err| {
             try testing.expectEqual(error.OutOfMemory, err);
             try testing.expect(faults.failed);
@@ -1033,7 +1249,7 @@ test "a call beyond the bound of the host fails its generation as unavailable" {
     var runtime: Runtime = .init(testing.allocator, io, .{}, .{
         .clock = .{ .stepping = began },
         .entropy = .{ .seeded = .init(seed) },
-        .storage = .init(testing.allocator, roomy_len),
+        .storage = .{ .memory = .init(testing.allocator, roomy_len) },
         .transport = .{ .http = .init(testing.allocator, io, try .init("http://127.0.0.1:9", null, null), .{ .calls = 0 }) },
     }, messages);
     defer runtime.deinit();
@@ -1078,7 +1294,7 @@ test "a call that would leave its endpoint fails its generation as internal, and
     var runtime: Runtime = .init(testing.allocator, io, .{}, .{
         .clock = .{ .stepping = began },
         .entropy = .{ .seeded = .init(seed) },
-        .storage = .init(testing.allocator, roomy_len),
+        .storage = .{ .memory = .init(testing.allocator, roomy_len) },
         .transport = .{ .http = .init(testing.allocator, io, try .init("http://127.0.0.1:9", "secret", null), .{}) },
     }, provider);
     defer runtime.deinit();
@@ -1109,7 +1325,7 @@ test "a generation is carried to a provider over HTTP and back" {
     var runtime: Runtime = .init(testing.allocator, io, .{}, .{
         .clock = .{ .stepping = began },
         .entropy = .{ .seeded = .init(seed) },
-        .storage = .init(testing.allocator, roomy_len),
+        .storage = .{ .memory = .init(testing.allocator, roomy_len) },
         .transport = .{ .http = .init(testing.allocator, io, try .init(peer.address, "secret", null), .{
             .silence = .fromSeconds(5),
         }) },

@@ -228,7 +228,21 @@ fn scenario(sweep: Sweep) !usize {
     _ = try rig.command(operator, .{ .@"chat.move" = .{ .chat = chat, .expect = rig.head, .to = created.root } });
     _ = try rig.settle(.{ .closed = ann_side });
 
-    return rig.kernel.trees.values()[0].arena.queryCapacity();
+    const capacity = rig.kernel.trees.values()[0].arena.queryCapacity();
+
+    // The tree goes while a generation runs in it.
+    _ = try rig.command(operator, .{ .@"generation.start" = .{
+        .chat = chat,
+        .expect = created.root,
+        .as = bo,
+        .budget = roomy,
+    } });
+
+    _ = try rig.settle(.{ .dropped = created.tree });
+
+    try testing.expectEqual(0, rig.kernel.trees.count());
+
+    return capacity;
 }
 
 test "a failure among the allocations of a step leaves the state as it was" {

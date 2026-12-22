@@ -24,6 +24,10 @@ pub const Code = enum(i32) {
     busy = -32004,
     /// The tree holds as much as it may.
     full = -32005,
+    /// The storage holds the tree in a form that cannot be read.
+    damaged = -32006,
+    /// A newer core wrote the tree, in a form this one does not know.
+    newer = -32007,
     /// The core failed on its own account, and the state is as it was.
     failed = -32603,
 };

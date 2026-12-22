@@ -23,9 +23,9 @@ const Reply = protocol.command.Reply;
 const model = protocol.model;
 const testing = std.testing;
 
-const operator: ConnectionId = @fromBackingInt(1);
-const ann_side: ConnectionId = @fromBackingInt(2);
-const cy_side: ConnectionId = @fromBackingInt(3);
+pub const operator: ConnectionId = @fromBackingInt(1);
+pub const ann_side: ConnectionId = @fromBackingInt(2);
+pub const cy_side: ConnectionId = @fromBackingInt(3);
 
 /// A token to a byte of text, so that a test reads a cost off the length of
 /// what was said. The kernel may not import the extensions, so its tests
@@ -41,7 +41,7 @@ pub fn byByte(speaker: ParticipantId, turn: effects.Request.Turn) effects.format
 }
 
 /// A budget that no test here fills.
-const roomy: model.Budget = .{ .window = 1 << 20, .reserve = 1 << 10 };
+pub const roomy: model.Budget = .{ .window = 1 << 20, .reserve = 1 << 10 };
 
 /// A rest of a hundred tokens: fifty kept after a cut, and ninety the limit
 /// while the costs are estimates.
@@ -50,16 +50,21 @@ const tight: model.Budget = .{ .window = 110, .reserve = 10 };
 /// An answer of ten tokens, as `byByte` counts them.
 const ten: []const u8 = "0123456789";
 
-const Bench = struct {
+pub const Bench = struct {
     kernel: kernel_zig.Kernel,
     arena: std.heap.ArenaAllocator,
+    /// Holds the lists of `stored`. What the records point to lies in
+    /// their trees.
+    shelf: std.heap.ArenaAllocator,
+    /// The records of each step that had some, as a storage keeps them.
+    stored: std.ArrayList([]const protocol.event.Event) = .empty,
     now: i64 = 1_700_000_000_000,
     tick: u8 = 0,
     /// While set, the time and the entropy stand still, as they would if
     /// the runtime layer repeated them.
     frozen: bool = false,
 
-    fn init() Bench {
+    pub fn init() Bench {
         return .initWith(.{});
     }
 
@@ -67,16 +72,18 @@ const Bench = struct {
         return .{
             .kernel = .init(testing.allocator, limits, .{ .turn = byByte, .added = .nothing }),
             .arena = .init(testing.allocator),
+            .shelf = .init(testing.allocator),
         };
     }
 
-    fn deinit(bench: *Bench) void {
+    pub fn deinit(bench: *Bench) void {
         bench.kernel.deinit();
+        bench.shelf.deinit();
         bench.arena.deinit();
     }
 
     /// The output holds until the next call, which reuses the arena.
-    fn feed(bench: *Bench, what: Input.What) !Output {
+    pub fn feed(bench: *Bench, what: Input.What) !Output {
         _ = bench.arena.reset(.retain_capacity);
 
         if (!bench.frozen) {
@@ -84,45 +91,51 @@ const Bench = struct {
             bench.tick +%= 1;
         }
 
-        return bench.kernel.step(bench.arena.allocator(), .{
+        const output = try bench.kernel.step(bench.arena.allocator(), .{
             .now = bench.now,
             .entropy = @splat(bench.tick),
             .what = what,
         });
+
+        const shelf = bench.shelf.allocator();
+
+        if (output.records.len != 0) try bench.stored.append(shelf, try shelf.dupe(protocol.event.Event, output.records));
+
+        return output;
     }
 
-    fn send(bench: *Bench, connection: ConnectionId, command: Command) !Output {
+    pub fn send(bench: *Bench, connection: ConnectionId, command: Command) !Output {
         return bench.feed(.{ .command = .{ .connection = connection, .command = command } });
     }
 
-    fn reply(bench: *Bench, connection: ConnectionId, command: Command) !Reply {
+    pub fn reply(bench: *Bench, connection: ConnectionId, command: Command) !Reply {
         const output = try bench.send(connection, command);
 
         return switch (output.answer.?) {
             .reply => |accepted| accepted,
-            .refused => error.TestUnexpectedResult,
+            .refused, .lookup => error.TestUnexpectedResult,
         };
     }
 
-    fn refusal(bench: *Bench, connection: ConnectionId, command: Command) !Failure {
+    pub fn refusal(bench: *Bench, connection: ConnectionId, command: Command) !Failure {
         const output = try bench.send(connection, command);
 
         return switch (output.answer.?) {
-            .reply => error.TestUnexpectedResult,
+            .reply, .lookup => error.TestUnexpectedResult,
             .refused => |refused| refused,
         };
     }
 
-    fn connect(bench: *Bench, connection: ConnectionId, role: model.Role) !void {
+    pub fn connect(bench: *Bench, connection: ConnectionId, role: model.Role) !void {
         _ = try bench.feed(.{ .opened = .{ .connection = connection, .role = role } });
         _ = try bench.reply(connection, .{ .hello = .{ .versions = &.{protocol.version} } });
     }
 
-    fn report(bench: *Bench, generation: GenerationId, item: effects.Item) !Output {
+    pub fn report(bench: *Bench, generation: GenerationId, item: effects.Item) !Output {
         return bench.feed(.{ .effect = .{ .generation = generation, .item = item } });
     }
 
-    fn head(bench: *Bench, scene: Scene) !NodeId {
+    pub fn head(bench: *Bench, scene: Scene) !NodeId {
         const read = try bench.reply(operator, .{ .@"tree.read" = .{ .tree = scene.tree } });
 
         return read.@"tree.read".chats[0].head;
@@ -131,7 +144,7 @@ const Bench = struct {
 
 /// A tree with a human, Ann, and two characters, Bo and Cy; an operator;
 /// and a connection for Ann and for Cy.
-const Scene = struct {
+pub const Scene = struct {
     tree: protocol.id.TreeId,
     root: NodeId,
     chat: protocol.id.ChatId,
@@ -139,7 +152,7 @@ const Scene = struct {
     bo: ParticipantId,
     cy: ParticipantId,
 
-    fn set(bench: *Bench) !Scene {
+    pub fn set(bench: *Bench) !Scene {
         try bench.connect(operator, .operator);
 
         const created = (try bench.reply(operator, .{ .@"tree.create" = .{
@@ -178,7 +191,7 @@ const Scene = struct {
     }
 
     /// Ann says `text` at the head.
-    fn annSays(scene: Scene, bench: *Bench, comptime text: []const u8) !NodeId {
+    pub fn annSays(scene: Scene, bench: *Bench, comptime text: []const u8) !NodeId {
         const said = try bench.reply(ann_side, scene.say(try bench.head(scene), scene.ann, text));
 
         return said.@"node.append".node;
@@ -192,7 +205,7 @@ const Scene = struct {
         return .{ .@"generation.preview" = .{ .chat = scene.chat, .as = as, .budget = budget } };
     }
 
-    fn generate(scene: Scene, bench: *Bench, as: ParticipantId) !GenerationId {
+    pub fn generate(scene: Scene, bench: *Bench, as: ParticipantId) !GenerationId {
         const started = try bench.reply(operator, scene.start(try bench.head(scene), as, roomy));
 
         return started.@"generation.start".generation;
@@ -242,12 +255,12 @@ const Answered = struct {
     provenance: model.Provenance,
 };
 
-fn delta(part: u32, hidden: bool, text: []const u8) effects.Item {
+pub fn delta(part: u32, hidden: bool, text: []const u8) effects.Item {
     return .{ .delta = .{ .part = part, .hidden = hidden, .text = text } };
 }
 
 /// The events of one kind that `output` addresses to `connection`.
-fn received(output: Output, connection: ConnectionId, name: protocol.event.Name) usize {
+pub fn received(output: Output, connection: ConnectionId, name: protocol.event.Name) usize {
     var count: usize = 0;
 
     for (output.deliveries) |delivery| {

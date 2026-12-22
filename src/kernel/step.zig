@@ -119,7 +119,7 @@ pub const Step = struct {
     }
 
     pub fn run(step: *Step, connection: ConnectionId, command: Command) Allocator.Error!Answer {
-        const reply = step.dispatch(connection, command) catch |err| {
+        return step.dispatch(connection, command) catch |err| {
             const code: protocol.failure.Code = switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Forbidden => .forbidden,
@@ -132,11 +132,9 @@ pub const Step = struct {
 
             return .{ .refused = .{ .code = code, .head = step.conflict_head } };
         };
-
-        return .{ .reply = reply };
     }
 
-    fn dispatch(step: *Step, connection: ConnectionId, command: Command) HandleError!Reply {
+    fn dispatch(step: *Step, connection: ConnectionId, command: Command) HandleError!Answer {
         const state = step.kernel.connections.getPtr(connection) orelse return error.Forbidden;
         const role = state.role;
 
@@ -148,9 +146,14 @@ pub const Step = struct {
             .operator => if (role != .operator) return error.Forbidden,
         }
 
-        return switch (command) {
+        const reply: Reply = switch (command) {
             .hello => |params| .{ .hello = try session.hello(step, state, params) },
             .@"tree.create" => |params| .{ .@"tree.create" = try session.treeCreate(step, params) },
+            .@"tree.list" => return .{ .lookup = .list },
+            .@"tree.open" => |params| if (step.kernel.trees.contains(params.tree))
+                .{ .@"tree.open" = .{} }
+            else
+                return .{ .lookup = .{ .open = params.tree } },
             .@"tree.read" => |params| .{ .@"tree.read" = try session.treeRead(step, role, params) },
             .@"chat.read" => |params| .{ .@"chat.read" = try session.chatRead(step, role, params) },
             .@"chat.move" => |params| .{ .@"chat.move" = try session.chatMove(step, role, params) },
@@ -159,6 +162,8 @@ pub const Step = struct {
             .@"generation.cancel" => |params| .{ .@"generation.cancel" = try generation.cancel(step, params) },
             .@"generation.preview" => |params| .{ .@"generation.preview" = try generation.preview(step, role, params) },
         };
+
+        return .{ .reply = reply };
     }
 
     /// An id that `taken` does not hold yet. The runtime layer may repeat
@@ -238,6 +243,10 @@ pub const Step = struct {
         comptime name: Name,
         data: Data(name),
     ) Allocator.Error!void {
+        if (name == .@"generation.delta") {
+            @compileError("each receiver counts the parts of a delta anew, which `emitDelta` does");
+        }
+
         const changes = comptime durable(name);
         const seq: u64 = tree.seq + step.emitted + @intFromBool(changes);
 
@@ -335,11 +344,19 @@ fn Data(comptime name: Name) type {
 /// Whether an event changes its tree: it is numbered, stored, and sent.
 /// Any other tells the course of something whose result such events
 /// record, and is sent only, under the number of the last change.
-fn durable(comptime name: Name) bool {
+pub fn durable(name: Name) bool {
     return switch (name) {
-        .@"tree.created", .@"chat.created", .@"chat.moved", .@"node.added" => true,
-        .@"generation.started", .@"generation.finished", .@"generation.canceled", .@"generation.failed" => false,
-        .@"generation.delta" => @compileError("each receiver counts the parts of a delta anew, which `emitDelta` does"),
+        .@"tree.created",
+        .@"chat.created",
+        .@"chat.moved",
+        .@"node.added",
+        => true,
+        .@"generation.started",
+        .@"generation.delta",
+        .@"generation.finished",
+        .@"generation.canceled",
+        .@"generation.failed",
+        => false,
     };
 }
 
@@ -366,6 +383,9 @@ fn sender(name: protocol.command.Name) Sender {
         .@"node.append",
         => .anyone,
         .@"tree.create",
+        // Whom a tree admits is known once it is open.
+        .@"tree.list",
+        .@"tree.open",
         .@"chat.move",
         .@"generation.start",
         .@"generation.cancel",

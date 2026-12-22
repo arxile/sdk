@@ -8,13 +8,18 @@ const std = @import("std");
 const native = @import("runtime").native;
 
 const usage =
-    \\usage: arxile [--script <file>] [--time <milliseconds>] [--seed <number>]
-    \\       arxile --endpoint <address> --format <name> --model <name>
+    \\usage: arxile [--data <directory>] [--script <file>]
+    \\              [--time <milliseconds>] [--seed <number>]
+    \\       arxile [--data <directory>]
+    \\              --endpoint <address> --format <name> --model <name>
     \\              [--key-env <variable> [--key-header <name>]]
     \\              [--quirk <name>]
     \\
     \\Speaks the protocol as lines of JSON: commands on standard input,
     \\responses and events on standard output.
+    \\
+    \\  --data <directory>     keep the trees in files in <directory>, which are
+    \\                         not encrypted; without it they end with the run
     \\
     \\  --script <file>        answer each generation from the script in <file>
     \\  --time <milliseconds>  start the clock at this time since the Unix epoch
@@ -74,7 +79,8 @@ fn expectNames(comptime flag: Flag, comptime Named: type) void {
     }
 }
 
-/// The bytes of memory the changes of a session may take.
+/// The bytes of memory the changes of a session may take when no
+/// directory keeps them.
 const storage_len: usize = 1 << 30;
 
 /// The bytes of a script. The file is the user's own; the bound only keeps
@@ -82,6 +88,7 @@ const storage_len: usize = 1 << 30;
 const script_len: usize = 64 << 20;
 
 const Flag = enum {
+    @"--data",
     @"--script",
     @"--time",
     @"--seed",
@@ -94,6 +101,7 @@ const Flag = enum {
 };
 
 const Arguments = struct {
+    data: ?[]const u8 = null,
     script: ?[]const u8 = null,
     time: ?i64 = null,
     seed: ?u64 = null,
@@ -115,6 +123,7 @@ const Arguments = struct {
             const value = args[at + 1];
 
             switch (flag) {
+                .@"--data" => arguments.data = value,
                 .@"--script" => arguments.script = value,
                 .@"--time" => arguments.time = std.fmt.parseInt(i64, value, 10) catch return error.Invalid,
                 .@"--seed" => arguments.seed = std.fmt.parseInt(u64, value, 10) catch return error.Invalid,
@@ -166,7 +175,7 @@ pub fn main(init: std.process.Init) !void {
     var runtime: native.Runtime = .init(init.gpa, init.io, .{}, .{
         .clock = if (arguments.time) |start| .{ .stepping = start } else .{ .system = init.io },
         .entropy = if (arguments.seed) |seed| .{ .seeded = .init(seed) } else .{ .system = init.io },
-        .storage = .init(init.gpa, storage_len),
+        .storage = storage(init, arguments),
         .transport = try transport(init, arguments),
     }, .{
         .format = arguments.format.format(),
@@ -182,6 +191,19 @@ pub fn main(init: std.process.Init) !void {
 
     // The process is local to its user, who may see and do everything.
     try native.serve(&runtime, .operator, &stdin.interface, &stdout.interface);
+}
+
+/// Where the trees are kept: in the directory of the user, or else in
+/// memory.
+fn storage(init: std.process.Init, arguments: Arguments) native.storage.Storage {
+    const path = arguments.data orelse return .{ .memory = .init(init.gpa, storage_len) };
+
+    const files = native.storage.Files.init(init.gpa, init.io, .cwd(), path) catch |err| switch (err) {
+        error.InUse => std.process.fatal("another process keeps its trees in {s}", .{path}),
+        else => std.process.fatal("cannot keep the trees in {s}: {t}", .{ path, err }),
+    };
+
+    return .{ .files = files };
 }
 
 /// What carries the calls: a provider at the endpoint, or else the script.
@@ -229,8 +251,9 @@ fn transport(init: std.process.Init, arguments: Arguments) std.mem.Allocator.Err
 const testing = std.testing;
 
 test "the arguments are flags, each with its value" {
-    const arguments = try Arguments.parse(&.{ "--seed", "7", "--script", "answers.json", "--time", "1700000000000" });
+    const arguments = try Arguments.parse(&.{ "--seed", "7", "--script", "answers.json", "--time", "1700000000000", "--data", "trees" });
 
+    try testing.expectEqualStrings("trees", arguments.data.?);
     try testing.expectEqualStrings("answers.json", arguments.script.?);
     try testing.expectEqual(1_700_000_000_000, arguments.time.?);
     try testing.expectEqual(7, arguments.seed.?);

@@ -6,9 +6,10 @@
 //! the effects run last.
 //!
 //! It steps the kernel on one thread, the one of its host, and waits there
-//! only for a task that it ends. What the tasks beside that thread bring, the messages of a
-//! client and the answers of a provider, reaches it through the inbox, and
-//! the host hands each arrival over as it takes it.
+//! only for the storage and for a task that it ends. What the tasks beside
+//! that thread bring, the messages of a client and the answers of a
+//! provider, reaches it through the inbox, and the host hands each arrival
+//! over as it takes it.
 
 const std = @import("std");
 const effects = @import("effects");
@@ -18,8 +19,8 @@ const protocol = @import("protocol");
 
 const Clock = @import("port/clock.zig").Clock;
 const Entropy = @import("port/entropy.zig").Entropy;
-const Memory = @import("port/storage.zig").Memory;
 const inbox_zig = @import("port/inbox.zig");
+const storage_zig = @import("port/storage.zig");
 const transport_zig = @import("port/transport.zig");
 
 const Allocator = std.mem.Allocator;
@@ -29,6 +30,7 @@ const GenerationId = protocol.id.GenerationId;
 const Input = kernel_zig.Input;
 const Output = kernel_zig.Output;
 const Role = protocol.model.Role;
+const TreeId = protocol.id.TreeId;
 const Writer = std.Io.Writer;
 const wire = protocol.wire;
 
@@ -46,7 +48,7 @@ pub const Options = struct {
 pub const Ports = struct {
     clock: Clock,
     entropy: Entropy,
-    storage: Memory,
+    storage: storage_zig.Storage,
     transport: transport_zig.Transport,
 };
 
@@ -58,11 +60,11 @@ pub const Provider = struct {
     target: effects.format.Target = .{},
 };
 
-/// A failure that leaves a step half carried out: the storage did not take
-/// its changes, or memory ran out where not even the end of a generation
-/// could be told. The state of the kernel is whole, but the storage or the
-/// clients no longer agree with it, so the host stops the runtime layer.
-pub const Error = Memory.Error;
+/// A failure that leaves a step half carried out: memory ran out where not
+/// even the end of a generation could be told. The state of the kernel is
+/// whole, but the clients no longer agree with it, so the host stops the
+/// runtime layer.
+pub const Error = Allocator.Error;
 
 /// What the step arena keeps between steps, so that one large command does
 /// not hold its memory for good.
@@ -217,7 +219,13 @@ pub const Runtime = struct {
         const output = runtime.step(.{ .command = .{ .connection = connection, .command = request.command } }) catch
             return runtime.refuse(connection, request.id, .{ .code = .failed });
 
-        try runtime.settle(.{ .connection = connection, .id = request.id }, output);
+        const asked: Asked = .{ .connection = connection, .id = request.id };
+
+        switch (output.answer.?) {
+            .reply, .refused => try runtime.settle(asked, output),
+            .lookup => |lookup| runtime.lookUp(asked, lookup),
+        }
+
         try runtime.finish();
     }
 
@@ -260,9 +268,50 @@ pub const Runtime = struct {
     }
 
     fn refuse(runtime: *Runtime, connection: ConnectionId, id: ?wire.RequestId, refused: Failure) Error!void {
-        if (runtime.sinks.getPtr(connection)) |sink| sink.send(.{ .failure = .{ .id = id, .refused = refused } });
+        runtime.send(connection, .{ .failure = .{ .id = id, .refused = refused } });
 
         try runtime.finish();
+    }
+
+    /// Writes a line to a client. One that is gone is passed over.
+    fn send(runtime: *Runtime, connection: ConnectionId, message: Message) void {
+        if (runtime.sinks.getPtr(connection)) |sink| sink.send(message);
+    }
+
+    /// Answers a command from the storage.
+    fn lookUp(runtime: *Runtime, asked: Asked, lookup: kernel_zig.Answer.Lookup) void {
+        const reply = runtime.look(lookup) catch |err| return runtime.send(asked.connection, .{ .failure = .{
+            .id = asked.id,
+            .refused = .{ .code = storage_zig.code(err) },
+        } });
+
+        runtime.send(asked.connection, .{ .reply = .{ .id = asked.id, .accepted = reply } });
+    }
+
+    /// The reply holds until the next step.
+    fn look(runtime: *Runtime, lookup: kernel_zig.Answer.Lookup) storage_zig.ReadError!protocol.command.Reply {
+        switch (lookup) {
+            .list => {
+                _ = runtime.step_arena.reset(.{ .retain_with_limit = retained_len });
+
+                return .{ .@"tree.list" = try runtime.ports.storage.list(runtime.step_arena.allocator()) };
+            },
+            .open => |tree| {
+                try runtime.load(tree);
+
+                return .{ .@"tree.open" = .{} };
+            },
+        }
+    }
+
+    /// Brings a tree that is not in the state from the storage. When it
+    /// fails, the tree is still not there.
+    fn load(runtime: *Runtime, tree: TreeId) storage_zig.ReadError!void {
+        var restore: kernel_zig.Restore = .init(&runtime.kernel, tree);
+        defer restore.deinit();
+
+        try runtime.ports.storage.load(&restore);
+        try restore.commit();
     }
 
     fn freshConnection(runtime: *Runtime) ConnectionId {
@@ -294,23 +343,21 @@ pub const Runtime = struct {
     /// Carries out what a step yielded.
     fn settle(runtime: *Runtime, asked: ?Asked, output: Output) Error!void {
         // The storage takes the changes before anyone hears of them.
-        try runtime.ports.storage.append(runtime.step_arena.allocator(), output.records);
+        runtime.ports.storage.append(output.records) catch return runtime.undo(asked, output);
 
-        for (output.deliveries) |delivery| {
-            if (runtime.sinks.getPtr(delivery.connection)) |sink| sink.send(.{ .event = delivery.event });
-        }
+        for (output.deliveries) |delivery| runtime.send(delivery.connection, .{ .event = delivery.event });
 
         // The answer comes after the events of its command, so that a
         // client that has it has seen everything the command changed.
         if (output.answer) |answer| {
             const command = asked.?;
 
-            if (runtime.sinks.getPtr(command.connection)) |sink| {
-                sink.send(switch (answer) {
-                    .reply => |accepted| .{ .reply = .{ .id = command.id, .accepted = accepted } },
-                    .refused => |refused| .{ .failure = .{ .id = command.id, .refused = refused } },
-                });
-            }
+            runtime.send(command.connection, switch (answer) {
+                .reply => |accepted| .{ .reply = .{ .id = command.id, .accepted = accepted } },
+                .refused => |refused| .{ .failure = .{ .id = command.id, .refused = refused } },
+                // `receive` asks the storage, and no step follows.
+                .lookup => unreachable,
+            });
         }
 
         // A step starts one generation at most. One whose call cannot
@@ -337,6 +384,46 @@ pub const Runtime = struct {
             error.InvalidCall => try runtime.fail(generation, .internal),
             error.OutOfMemory, error.ConcurrencyUnavailable => try runtime.abandon(generation),
         }
+    }
+
+    /// Takes back a step whose changes the storage did not take. The tree
+    /// leaves the state and is read again, as it was before the step. When
+    /// it cannot be read either, it stays closed, and a client that needs
+    /// it opens it.
+    fn undo(runtime: *Runtime, asked: ?Asked, output: Output) Error!void {
+        const tree = output.records[0].tree;
+        const last = output.records[0].seq - 1;
+
+        // An answer that ended does not begin again, so its generation is
+        // over although the storage did not take what it left.
+        for (output.deliveries) |delivery| {
+            const ended = endsGeneration(delivery.event.body) orelse continue;
+
+            runtime.send(delivery.connection, .{ .event = .{ .tree = tree, .seq = last, .body = .{ .@"generation.failed" = .{
+                .generation = ended,
+                .category = .internal,
+                .node = null,
+                .message = null,
+            } } } });
+        }
+
+        if (asked) |command| {
+            runtime.send(command.connection, .{ .failure = .{ .id = command.id, .refused = .{ .code = .failed } } });
+        }
+
+        for (output.effects) |request| switch (request) {
+            // The generation ends with the tree, below.
+            .generate => {},
+            .cancel => |cancel| runtime.drop(cancel.generation),
+        };
+
+        const dropped = try runtime.step(.{ .dropped = tree });
+
+        try runtime.settle(null, dropped);
+
+        // Before its first step a tree was not there, and one that is
+        // stored under its id is another.
+        if (last != 0) runtime.load(tree) catch {};
     }
 
     fn begin(runtime: *Runtime, generate: effects.Request.Generate) transport_zig.Transport.StartError!void {
@@ -491,3 +578,17 @@ pub const Runtime = struct {
         }
     }
 };
+
+/// The generation that an event ends, or null when it ends none.
+fn endsGeneration(body: protocol.event.Body) ?GenerationId {
+    return switch (body) {
+        inline .@"generation.finished", .@"generation.canceled", .@"generation.failed" => |data| data.generation,
+        .@"tree.created",
+        .@"chat.created",
+        .@"chat.moved",
+        .@"node.added",
+        .@"generation.started",
+        .@"generation.delta",
+        => null,
+    };
+}

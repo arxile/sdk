@@ -11,6 +11,7 @@ const Step = @import("step.zig").Step;
 const Tree = @import("state/tree.zig").Tree;
 const generation = @import("handle/generation.zig");
 const ids = @import("ids.zig");
+const session = @import("handle/session.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -69,6 +70,9 @@ pub const Input = struct {
         closed: ConnectionId,
         command: Sent,
         effect: effects.Result,
+        /// The storage did not take the last change of the tree, so what
+        /// the state holds of it is not what is kept.
+        dropped: protocol.id.TreeId,
     };
 
     pub const Opened = struct {
@@ -86,6 +90,15 @@ pub const Input = struct {
 pub const Answer = union(enum) {
     reply: protocol.command.Reply,
     refused: protocol.failure.Failure,
+    /// The command is allowed, and only the storage can answer it.
+    lookup: Lookup,
+
+    pub const Lookup = union(enum) {
+        /// The trees the storage holds.
+        list,
+        /// A tree that is not in the state, for a `Restore` to bring in.
+        open: protocol.id.TreeId,
+    };
 };
 
 pub const Delivery = struct {
@@ -153,6 +166,7 @@ pub const Kernel = struct {
             },
             .command => |sent| work.answer = try work.run(sent.connection, sent.command),
             .effect => |result| try generation.report(&work, result),
+            .dropped => |tree| try session.drop(&work, tree),
         }
 
         return work.output();

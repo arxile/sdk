@@ -95,7 +95,7 @@ pub const Tree = struct {
     }
 };
 
-fn sees(viewer: ParticipantId, visibility: model.Visibility) bool {
+pub fn sees(viewer: ParticipantId, visibility: model.Visibility) bool {
     return switch (visibility) {
         .all => true,
         .only => |allowed| for (allowed) |id| {

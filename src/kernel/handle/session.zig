@@ -10,6 +10,7 @@ const kernel_zig = @import("../kernel.zig");
 const step_zig = @import("../step.zig");
 const tree_zig = @import("../state/tree.zig");
 
+const Allocator = std.mem.Allocator;
 const Command = protocol.command.Command;
 const HandleError = step_zig.HandleError;
 const Limits = kernel_zig.Limits;
@@ -93,6 +94,46 @@ pub fn treeCreate(step: *Step, params: Command.TreeCreate) HandleError!Reply.Tre
     step.commit(tree);
 
     return .{ .tree = tree.id, .root = tree.root, .chat = chat.id, .participants = created };
+}
+
+/// Takes a tree out of the state, with the generations that run in it. A
+/// tree that is not there is passed over.
+pub fn drop(step: *Step, id: protocol.id.TreeId) Allocator.Error!void {
+    const kernel = step.kernel;
+    const tree = kernel.trees.get(id) orelse return;
+
+    for (kernel.generations.values()) |running| {
+        if (running.tree != tree) continue;
+
+        try step.requests.append(step.arena, .{ .cancel = .{ .generation = running.id } });
+        try step.emit(tree, .@"generation.failed", .{
+            .generation = running.id,
+            .category = .internal,
+            .node = null,
+            .message = null,
+        });
+    }
+
+    // From the last to the first, so that a removal moves none that is
+    // still to be looked at.
+    var at = kernel.generations.count();
+
+    while (at != 0) {
+        at -= 1;
+
+        const running = kernel.generations.values()[at];
+
+        if (running.tree != tree) continue;
+
+        kernel.generations.orderedRemoveAt(at);
+        running.destroy(kernel.gpa);
+    }
+
+    for (tree.chats.items) |chat| _ = kernel.chats.orderedRemove(chat.chat.id);
+    for (tree.participants.items) |participant| _ = kernel.participants.orderedRemove(participant.id);
+
+    _ = kernel.trees.orderedRemove(id);
+    tree.destroy();
 }
 
 pub fn treeRead(step: *Step, role: Role, params: Command.TreeRead) HandleError!Reply.TreeRead {

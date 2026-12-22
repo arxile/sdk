@@ -3,12 +3,15 @@
 //! Commands and their replies. A command is the only way a client reads or
 //! changes the state of the core; a read is a command that does not mutate.
 
+const failure = @import("failure.zig");
 const id = @import("../id.zig");
 const model = @import("../model.zig");
 
 pub const Name = enum {
     hello,
     @"tree.create",
+    @"tree.list",
+    @"tree.open",
     @"tree.read",
     @"chat.read",
     @"chat.move",
@@ -21,6 +24,8 @@ pub const Name = enum {
 pub const Command = union(Name) {
     hello: Hello,
     @"tree.create": TreeCreate,
+    @"tree.list": TreeList,
+    @"tree.open": TreeOpen,
     @"tree.read": TreeRead,
     @"chat.read": ChatRead,
     @"chat.move": ChatMove,
@@ -45,6 +50,16 @@ pub const Command = union(Name) {
             kind: model.Participant.Kind,
             name: []const u8,
         };
+    };
+
+    /// Asks for the trees the storage holds, open or not.
+    pub const TreeList = struct {};
+
+    /// Brings a tree from the storage into memory. Every other command
+    /// finds only the trees that are open, as one is once it is created.
+    /// Opening changes nothing in the tree, and a tree may be opened again.
+    pub const TreeOpen = struct {
+        tree: id.TreeId,
     };
 
     pub const TreeRead = struct {
@@ -102,6 +117,8 @@ pub const Command = union(Name) {
 pub const Reply = union(Name) {
     hello: Hello,
     @"tree.create": TreeCreate,
+    @"tree.list": TreeList,
+    @"tree.open": Empty,
     @"tree.read": TreeRead,
     @"chat.read": ChatRead,
     @"chat.move": Empty,
@@ -123,6 +140,31 @@ pub const Reply = union(Name) {
         chat: id.ChatId,
         /// In the order the command listed them.
         participants: []const id.ParticipantId,
+    };
+
+    /// Both lists are in the order in which the trees were created.
+    pub const TreeList = struct {
+        trees: []const Listed,
+        unreadable: []const Unreadable,
+
+        /// What a client shows of a tree without opening it.
+        pub const Listed = struct {
+            tree: id.TreeId,
+            participants: []const model.Participant,
+            chats: []const Chat,
+
+            pub const Chat = struct {
+                id: id.ChatId,
+                name: []const u8,
+            };
+        };
+
+        /// A tree that `tree.open` would refuse, with the code of the
+        /// refusal.
+        pub const Unreadable = struct {
+            tree: id.TreeId,
+            code: failure.Code,
+        };
     };
 
     pub const TreeRead = struct {
