@@ -48,7 +48,7 @@ const Body = struct {
 };
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
-    const turns = try transcript.messages(arena, target.prefill, request);
+    const turns = try transcript.messages(arena, target.quirks.prefill, request);
     const contents = try arena.alloc(Body.Content, turns.len);
 
     for (turns, contents) |turn, *content| {

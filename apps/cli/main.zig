@@ -10,7 +10,8 @@ const native = @import("runtime").native;
 const usage =
     \\usage: arxile [--script <file>] [--time <milliseconds>] [--seed <number>]
     \\       arxile --endpoint <address> --format <name> --model <name>
-    \\              [--key-env <variable>] [--quirk <name>]
+    \\              [--key-env <variable> [--key-header <name>]]
+    \\              [--quirk <name>]
     \\
     \\Speaks the protocol as lines of JSON: commands on standard input,
     \\responses and events on standard output.
@@ -31,6 +32,9 @@ const usage =
     \\  --model <name>         ask for this model
     \\  --key-env <variable>   send the key held in this variable of the
     \\                         environment; a key is never an argument
+    \\  --key-header <name>    send the key in this header and not in the one
+    \\                         of the format; in authorization it is a
+    \\                         bearer token
     \\  --quirk <name>         say what the endpoint does, once for each:
     \\                         prefill, it continues a reply that ends its
     \\                         request; max_tokens, it knows the limit of a
@@ -53,11 +57,9 @@ const Flag = enum {
     @"--format",
     @"--model",
     @"--key-env",
+    @"--key-header",
     @"--quirk",
 };
-
-/// What a user may say of an endpoint.
-const Quirk = enum { prefill, max_tokens };
 
 const Arguments = struct {
     script: ?[]const u8 = null,
@@ -65,8 +67,9 @@ const Arguments = struct {
     seed: ?u64 = null,
     endpoint: ?[]const u8 = null,
     format: native.Dialect = .scripted,
-    target: @FieldType(native.Provider, "target") = .{},
+    target: native.Target = .{},
     key_env: ?[]const u8 = null,
+    key_header: ?[]const u8 = null,
 
     fn parse(args: []const [:0]const u8) error{Invalid}!Arguments {
         var arguments: Arguments = .{};
@@ -87,9 +90,9 @@ const Arguments = struct {
                 .@"--format" => arguments.format = std.meta.stringToEnum(native.Dialect, value) orelse return error.Invalid,
                 .@"--model" => arguments.target.model = value,
                 .@"--key-env" => arguments.key_env = value,
-                .@"--quirk" => switch (std.meta.stringToEnum(Quirk, value) orelse return error.Invalid) {
-                    .prefill => arguments.target.prefill = true,
-                    .max_tokens => arguments.target.max_tokens = true,
+                .@"--key-header" => arguments.key_header = value,
+                .@"--quirk" => switch (std.meta.stringToEnum(native.Quirk, value) orelse return error.Invalid) {
+                    inline else => |quirk| @field(arguments.target.quirks, @tagName(quirk)) = true,
                 },
             }
         }
@@ -97,6 +100,8 @@ const Arguments = struct {
         // A generation is answered from a script or by a provider, and a
         // key has nowhere to go without an endpoint.
         if (arguments.endpoint == null and arguments.key_env != null) return error.Invalid;
+
+        if (arguments.key_env == null and arguments.key_header != null) return error.Invalid;
 
         if (arguments.endpoint != null and arguments.script != null) return error.Invalid;
 
@@ -151,7 +156,10 @@ fn transport(init: std.process.Init, arguments: Arguments) !native.transport.Tra
             break :key held;
         } else null;
 
-        const endpoint = native.transport.http.Endpoint.init(address, key) catch |err| switch (err) {
+        const endpoint = native.transport.http.Endpoint.init(address, key, if (arguments.key_header) |header| .{
+            .header = header,
+            .prefix = if (std.ascii.eqlIgnoreCase(header, "authorization")) "Bearer " else "",
+        } else null) catch |err| switch (err) {
             // The address is not repeated: what is wrong with it may be a
             // password written into it.
             error.InvalidAddress => std.process.fatal("--endpoint takes an address such as https://host/path", .{}),
@@ -159,6 +167,7 @@ fn transport(init: std.process.Init, arguments: Arguments) !native.transport.Tra
             error.InvalidKey => std.process.fatal("the variable {s} holds what is no key, such as the end of a line", .{
                 arguments.key_env.?,
             }),
+            error.InvalidHeader => std.process.fatal("{s} is not the name of a header", .{arguments.key_header.?}),
         };
 
         return .{ .http = .init(init.gpa, init.io, endpoint, .{}) };
@@ -190,19 +199,20 @@ test "the arguments are flags, each with its value" {
 
 test "a provider is an endpoint, a format, and a model, with a key and quirks when it has them" {
     const arguments = try Arguments.parse(&.{
-        "--endpoint", "https://api.example.com",
-        "--format",   "anthropic",
-        "--model",    "a-model",
-        "--key-env",  "EXAMPLE_KEY",
-        "--quirk",    "prefill",
+        "--endpoint",   "https://api.example.com",
+        "--format",     "anthropic",
+        "--model",      "a-model",
+        "--key-env",    "EXAMPLE_KEY",
+        "--key-header", "authorization",
+        "--quirk",      "prefill",
     });
 
     try testing.expectEqualStrings("https://api.example.com", arguments.endpoint.?);
     try testing.expectEqual(.anthropic, arguments.format);
     try testing.expectEqualStrings("a-model", arguments.target.model);
     try testing.expectEqualStrings("EXAMPLE_KEY", arguments.key_env.?);
-    try testing.expect(arguments.target.prefill);
-    try testing.expect(!arguments.target.max_tokens);
+    try testing.expectEqualStrings("authorization", arguments.key_header.?);
+    try testing.expectEqual(native.Target{ .model = arguments.target.model, .quirks = .{ .prefill = true } }, arguments.target);
 
     const local = try Arguments.parse(&.{
         "--endpoint", "http://127.0.0.1:8080/v1",
@@ -214,7 +224,7 @@ test "a provider is an endpoint, a format, and a model, with a key and quirks wh
 
     try testing.expectEqual(.chat_completions, local.format);
     try testing.expectEqual(null, local.key_env);
-    try testing.expect(local.target.prefill and local.target.max_tokens);
+    try testing.expect(local.target.quirks.prefill and local.target.quirks.max_tokens);
 
     // A real format reads a script as well, which answers it as a
     // provider would.
@@ -241,6 +251,8 @@ test "flags that do not go together are refused" {
     const invalid = [_][]const [:0]const u8{
         // A key without an endpoint to send it to.
         &.{ "--key-env", "EXAMPLE_KEY" },
+        // A header for a key without the key.
+        &.{ "--endpoint", "https://api.example.com", "--key-header", "api-key" },
         // A script and a provider for the same generations.
         &.{ "--endpoint", "https://api.example.com", "--script", "answers.json" },
         // A format of a provider without a model.

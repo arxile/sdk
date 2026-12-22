@@ -8,6 +8,7 @@
 | `--format <name>` | Writes the calls in this wire format: `scripted`, which is the default, `anthropic`, `chat_completions`, `responses`, or `generate_content` |
 | `--model <name>` | Asks for this model; a format other than `scripted` needs it |
 | `--key-env <variable>` | Sends the key held in this variable of the environment |
+| `--key-header <name>` | Sends the key in this header, and not in the one of the format; in `authorization` it is a bearer token |
 | `--quirk <name>` | Says what the endpoint does, once for each quirk |
 | `--script <file>` | Answers each generation from the script in `<file>` |
 | `--time <milliseconds>` | Starts the clock at this time since the Unix epoch and moves it one millisecond at every step |
@@ -21,6 +22,8 @@ Without `--endpoint` the client calls nobody, and a generation is answered from 
 $ export PROVIDER_KEY=...
 $ arxile --endpoint https://api.anthropic.com --format anthropic --model <model> --key-env PROVIDER_KEY
 $ arxile --endpoint http://127.0.0.1:8080/v1 --format chat_completions --model <model>
+$ arxile --endpoint https://<resource>.openai.azure.com/openai/v1 --format chat_completions --model <model> \
+    --key-env PROVIDER_KEY --key-header api-key
 ```
 
 | Format | Speaks | Appends to the address | Sends the key as |

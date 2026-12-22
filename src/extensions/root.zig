@@ -4,6 +4,25 @@
 //! handles effects of one kind and performs no input or output.
 
 const std = @import("std");
+const effects = @import("effects");
+
+const extensions = @This();
+
+/// The wire formats that ship, by the names a host chooses among. Each is
+/// the name of its file below.
+pub const Dialect = enum {
+    scripted,
+    anthropic,
+    chat_completions,
+    responses,
+    generate_content,
+
+    pub fn format(dialect: Dialect) effects.format.Format {
+        return switch (dialect) {
+            inline else => |name| @field(extensions, @tagName(name)).format,
+        };
+    }
+};
 
 pub const anthropic = @import("format/anthropic.zig");
 pub const chat_completions = @import("format/openai/chat_completions.zig");

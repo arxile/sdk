@@ -1008,7 +1008,7 @@ test "a call beyond the bound of the host fails its generation as unavailable" {
         .clock = .{ .stepping = 1_700_000_000_000 },
         .entropy = .{ .seeded = .init(1) },
         .storage = .init(testing.allocator, 1 << 20),
-        .transport = .{ .http = .init(testing.allocator, io, try .init("http://127.0.0.1:9", null), .{ .calls = 0 }) },
+        .transport = .{ .http = .init(testing.allocator, io, try .init("http://127.0.0.1:9", null, null), .{ .calls = 0 }) },
     }, messages);
     defer runtime.deinit();
 
@@ -1039,7 +1039,7 @@ test "a generation is carried to a provider over HTTP and back" {
         .clock = .{ .stepping = 1_700_000_000_000 },
         .entropy = .{ .seeded = .init(1) },
         .storage = .init(testing.allocator, 1 << 20),
-        .transport = .{ .http = .init(testing.allocator, io, try .init(peer.address, "secret"), .{
+        .transport = .{ .http = .init(testing.allocator, io, try .init(peer.address, "secret", null), .{
             .silence = .fromSeconds(5),
         }) },
     }, messages);

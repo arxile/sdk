@@ -45,12 +45,13 @@ pub const Peer = struct {
         target: []const u8 = "",
         body: []const u8 = "",
         key: ?[]const u8 = null,
+        authorization: ?[]const u8 = null,
         agent: ?[]const u8 = null,
         content_type: ?[]const u8 = null,
         accept_encoding: ?[]const u8 = null,
     };
 
-    const Named = enum { @"x-api-key", @"user-agent", @"content-type", @"accept-encoding" };
+    const Named = enum { @"x-api-key", authorization, @"user-agent", @"content-type", @"accept-encoding" };
 
     /// The task of the peer points to it, so it is set up where it stays.
     /// `behaviors` outlives the peer.
@@ -117,6 +118,7 @@ pub const Peer = struct {
 
             switch (std.meta.stringToEnum(Named, header.name) orelse continue) {
                 .@"x-api-key" => peer.seen.key = value,
+                .authorization => peer.seen.authorization = value,
                 .@"user-agent" => peer.seen.agent = value,
                 .@"content-type" => peer.seen.content_type = value,
                 .@"accept-encoding" => peer.seen.accept_encoding = value,

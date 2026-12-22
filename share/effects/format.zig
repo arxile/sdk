@@ -58,6 +58,12 @@ pub const Measure = struct {
 pub const Target = struct {
     /// The model, as the endpoint names it.
     model: []const u8 = "",
+    quirks: Quirks = .{},
+};
+
+/// What an endpoint does otherwise than its API has it. A quirk names a
+/// behavior and never a server.
+pub const Quirks = struct {
     /// The endpoint continues a reply that ends its request, so a request
     /// ends with a reply that was cut short. Without it a request never
     /// ends with a turn of the speaker.
@@ -66,6 +72,8 @@ pub const Target = struct {
     /// name that Chat Completions gave it first.
     max_tokens: bool = false,
 };
+
+pub const Quirk = std.meta.FieldEnum(Quirks);
 
 pub const Header = struct {
     name: []const u8,

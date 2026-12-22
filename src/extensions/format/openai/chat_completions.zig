@@ -61,7 +61,7 @@ pub fn written(
     target: effects.format.Target,
     request: effects.Request.Generate,
 ) Allocator.Error![]const Message {
-    const turns = try transcript.messages(arena, target.prefill, request);
+    const turns = try transcript.messages(arena, target.quirks.prefill, request);
     const messages = try arena.alloc(Message, turns.len);
 
     for (turns, messages) |turn, *message| {
@@ -80,8 +80,8 @@ pub fn written(
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
     const body = try std.json.Stringify.valueAlloc(arena, Body{
         .model = target.model,
-        .max_completion_tokens = if (target.max_tokens) null else request.reply,
-        .max_tokens = if (target.max_tokens) request.reply else null,
+        .max_completion_tokens = if (target.quirks.max_tokens) null else request.reply,
+        .max_tokens = if (target.quirks.max_tokens) request.reply else null,
         .messages = try written(arena, target, request),
     }, .{ .emit_null_optional_fields = false });
 
@@ -267,7 +267,7 @@ test "a request becomes the body of a call that names how its key travels" {
     );
 
     // An endpoint that knows the limit only by its older name is given that.
-    const older = try format.encode(arena.allocator(), .{ .model = "a-model", .max_tokens = true }, asked(bo, &turns));
+    const older = try format.encode(arena.allocator(), .{ .model = "a-model", .quirks = .{ .max_tokens = true } }, asked(bo, &turns));
 
     try testing.expectStringStartsWith(older.body, "{\"model\":\"a-model\",\"max_tokens\":512,\"stream\":true,");
 }
@@ -283,7 +283,7 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     cut[1].incomplete = true;
 
     const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(bo, &turns));
-    const open = try format.encode(arena.allocator(), .{ .model = "m", .prefill = true }, asked(bo, &cut));
+    const open = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .prefill = true } }, asked(bo, &cut));
 
     try testing.expectStringEndsWith(closed.body, "{\"role\":\"user\",\"content\":\"" ++ transcript.closing ++ "\"}]}");
     try testing.expectStringEndsWith(open.body, "{\"role\":\"assistant\",\"content\":\"Good mor\"}]}");

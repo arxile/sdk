@@ -58,25 +58,6 @@ pub const Provider = struct {
     target: effects.format.Target = .{},
 };
 
-/// The wire formats that ship, by the names a host chooses among.
-pub const Dialect = enum {
-    scripted,
-    anthropic,
-    chat_completions,
-    responses,
-    generate_content,
-
-    pub fn format(dialect: Dialect) effects.format.Format {
-        return switch (dialect) {
-            .scripted => extensions.scripted.format,
-            .anthropic => extensions.anthropic.format,
-            .chat_completions => extensions.chat_completions.format,
-            .responses => extensions.responses.format,
-            .generate_content => extensions.generate_content.format,
-        };
-    }
-};
-
 /// A failure that leaves a step half carried out: the storage did not take
 /// its changes, or memory ran out where not even the end of a generation
 /// could be told. The state of the kernel is whole, but the storage or the

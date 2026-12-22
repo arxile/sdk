@@ -56,7 +56,7 @@ const Body = struct {
 };
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
-    const turns = try transcript.messages(arena, target.prefill, request);
+    const turns = try transcript.messages(arena, target.quirks.prefill, request);
     const messages = try arena.alloc(Body.Message, turns.len);
 
     for (turns, messages) |turn, *message| {
@@ -307,7 +307,7 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     cut[1].incomplete = true;
 
     const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(bo, &turns));
-    const open = try format.encode(arena.allocator(), .{ .model = "m", .prefill = true }, asked(bo, &cut));
+    const open = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .prefill = true } }, asked(bo, &cut));
 
     try testing.expectStringEndsWith(closed.body, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" ++
         transcript.closing ++ "\"}]}]}");

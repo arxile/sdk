@@ -4,15 +4,19 @@
 //! outside through.
 
 const std = @import("std");
+const effects = @import("effects");
+const extensions = @import("extensions");
 
 const runtime = @import("runtime.zig");
 
-pub const Dialect = runtime.Dialect;
+pub const Dialect = extensions.Dialect;
 pub const Error = runtime.Error;
 pub const Options = runtime.Options;
 pub const Ports = runtime.Ports;
 pub const Provider = runtime.Provider;
+pub const Quirk = effects.format.Quirk;
 pub const Runtime = runtime.Runtime;
+pub const Target = effects.format.Target;
 
 pub const serve = @import("serve.zig").serve;
 pub const ServeError = @import("serve.zig").Error;

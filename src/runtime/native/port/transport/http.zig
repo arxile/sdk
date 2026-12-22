@@ -36,6 +36,9 @@ pub const Endpoint = struct {
     address: []const u8,
     /// The key of the connection; null for an endpoint that asks for none.
     key: ?[]const u8,
+    /// How the key travels where the endpoint takes it otherwise than the
+    /// API of the format has it; null where it does not.
+    travels: ?effects.format.Call.Key,
 
     pub const Error = error{
         /// The text is no address of an endpoint.
@@ -46,10 +49,16 @@ pub const Endpoint = struct {
         /// The key holds a byte that no header carries, such as the end
         /// of a line that a variable of the environment was set with.
         InvalidKey,
+        /// The key would travel in what is no header.
+        InvalidHeader,
     };
 
-    /// `address` and `key` outlive the endpoint.
-    pub fn init(address: []const u8, key: ?[]const u8) Error!Endpoint {
+    /// `address`, `key`, and the texts of `travels` outlive the endpoint.
+    pub fn init(address: []const u8, key: ?[]const u8, travels: ?effects.format.Call.Key) Error!Endpoint {
+        if (travels) |how| {
+            if (!named(how.header) or !valued(how.prefix)) return error.InvalidHeader;
+        }
+
         // A key travels as the value of a header, where the end of a line
         // would begin a header of its own.
         for (key orelse "") |byte| {
@@ -76,7 +85,7 @@ pub const Endpoint = struct {
             .http => if (!local(host.bytes)) return error.PlainAddress,
         }
 
-        return .{ .address = trimmed, .key = key };
+        return .{ .address = trimmed, .key = key, .travels = travels };
     }
 
     /// Whether a host is this machine. The name of a host holds no address
@@ -274,7 +283,7 @@ const Task = struct {
         errdefer arena.deinit();
 
         const allocator = arena.allocator();
-        const key: ?effects.format.Call.Key = if (http.endpoint.key == null) null else call.key;
+        const key: ?effects.format.Call.Key = if (http.endpoint.key == null) null else http.endpoint.travels orelse call.key;
         const headers = try allocator.alloc(std.http.Header, call.headers.len + @intFromBool(key != null));
 
         for (call.headers, headers[0..call.headers.len]) |header, *copy| {
@@ -517,7 +526,7 @@ test "an address is checked before any call goes to it" {
         "http://LOCALHOST",
     };
 
-    for (valid) |address| _ = try Endpoint.init(address, null);
+    for (valid) |address| _ = try Endpoint.init(address, null, null);
 
     const invalid = [_][]const u8{
         "",
@@ -529,7 +538,7 @@ test "an address is checked before any call goes to it" {
         "https://user:word@example.com",
     };
 
-    for (invalid) |address| try testing.expectError(error.InvalidAddress, Endpoint.init(address, null));
+    for (invalid) |address| try testing.expectError(error.InvalidAddress, Endpoint.init(address, null, null));
 
     const plain = [_][]const u8{
         "http://api.example.com",
@@ -538,15 +547,15 @@ test "an address is checked before any call goes to it" {
         "http://localhost.example.com",
     };
 
-    for (plain) |address| try testing.expectError(error.PlainAddress, Endpoint.init(address, null));
+    for (plain) |address| try testing.expectError(error.PlainAddress, Endpoint.init(address, null, null));
 
     const keys = [_][]const u8{ "sk-1\r\n", "sk-1\n", "sk 1", "sk-\x00", "sk-\xff", "sk-1\r\nx-other: 1" };
 
-    for (keys) |key| try testing.expectError(error.InvalidKey, Endpoint.init("https://api.example.com", key));
+    for (keys) |key| try testing.expectError(error.InvalidKey, Endpoint.init("https://api.example.com", key, null));
 
-    _ = try Endpoint.init("https://api.example.com", "sk-A_b.9+/=~");
+    _ = try Endpoint.init("https://api.example.com", "sk-A_b.9+/=~", null);
 
-    try testing.expectEqualStrings("https://api.example.com/v1", (try Endpoint.init("https://api.example.com/v1//", null)).address);
+    try testing.expectEqualStrings("https://api.example.com/v1", (try Endpoint.init("https://api.example.com/v1//", null, null)).address);
 }
 
 const Peer = @import("peer.zig").Peer;
@@ -583,7 +592,7 @@ const Bench = struct {
         errdefer bench.peer.deinit();
 
         bench.inbox = .{ .gpa = testing.allocator, .io = testing.io };
-        bench.http = .init(testing.allocator, io, try .init(bench.peer.address, key), limits);
+        bench.http = .init(testing.allocator, io, try .init(bench.peer.address, key, null), limits);
         bench.arena = .init(testing.allocator);
     }
 
@@ -685,6 +694,28 @@ test "a call that would leave its endpoint, or that is no HTTP, does not begin" 
     try testing.expectEqual(0, bench.http.live.load(.acquire));
     try testing.expect(sound(Bench.asked));
     try testing.expect(sound(.{ .body = "" }));
+}
+
+test "an endpoint that says how its key travels is sent it so, and not as the format has it" {
+    var bench: Bench = undefined;
+
+    try bench.start(&.{.stream}, "secret", Bench.patient);
+    defer bench.deinit();
+
+    bench.http.endpoint = try .init(bench.peer.address, "secret", .{ .header = "authorization", .prefix = "Bearer " });
+
+    try bench.call();
+
+    _ = try bench.outcome();
+
+    bench.peer.stop();
+
+    try testing.expectEqualStrings("Bearer secret", bench.peer.seen.authorization.?);
+    try testing.expectEqual(null, bench.peer.seen.key);
+
+    for ([_]effects.format.Call.Key{ .{ .header = "" }, .{ .header = "x one" }, .{ .header = "x", .prefix = "\r\n" } }) |travels| {
+        try testing.expectError(error.InvalidHeader, Endpoint.init("https://api.example.com", "secret", travels));
+    }
 }
 
 test "an endpoint without a key is sent none" {
