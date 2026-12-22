@@ -109,7 +109,7 @@ const Feed = struct {
             const whole = taken orelse return feed.end(false);
 
             // A line ends with a line feed, and one carriage return may precede it.
-            const line = if (std.mem.endsWith(u8, whole, "\r")) whole[0 .. whole.len - 1] else whole;
+            const line = std.mem.cutSuffix(u8, whole, "\r") orelse whole;
 
             // A line of nothing is no message.
             if (std.mem.trim(u8, line, " \t").len == 0) continue;

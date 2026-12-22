@@ -8,9 +8,6 @@ const std = @import("std");
 
 const Malformed = error{Malformed};
 
-/// The id of the import section (WebAssembly 1.0, section 5.5.2).
-const import_section = 2;
-
 /// The module file is produced by the build, not taken from outside; the
 /// limit only bounds a mistake.
 const max_module_len = 256 << 20;
@@ -33,9 +30,9 @@ pub fn main(init: std.process.Init) !void {
 
 /// The number of imports the module declares.
 fn importCount(module: []const u8) Malformed!u32 {
-    const header = "\x00asm\x01\x00\x00\x00";
+    const header = std.wasm.magic ++ std.wasm.version;
 
-    if (!std.mem.startsWith(u8, module, header)) return error.Malformed;
+    if (!std.mem.startsWith(u8, module, &header)) return error.Malformed;
 
     var rest = module[header.len..];
 
@@ -50,7 +47,7 @@ fn importCount(module: []const u8) Malformed!u32 {
 
         var section = rest[0..len];
 
-        if (id == import_section) return takeU32(&section);
+        if (id == @backingInt(std.wasm.Section.import)) return takeU32(&section);
 
         rest = rest[len..];
     }

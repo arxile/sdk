@@ -283,7 +283,7 @@ test "a thought is read in the kind of event that tells it first" {
         \\
     });
 
-    try testing.expectEqual(@as(usize, 3), told.len);
+    try testing.expectEqual(3, told.len);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = "She is " } }, told[0]);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = "early." } }, told[1]);
 }
@@ -321,7 +321,7 @@ test "an answer ends as its last event says" {
         const text, const expected = case;
         const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(@as(usize, 2), decoded.items.len);
+        try testing.expectEqual(2, decoded.items.len);
         try testing.expectEqualStrings("Good mor", decoded.items[0].delta.text);
         try testing.expectEqualDeep(expected, decoded.items[1]);
     }
@@ -341,10 +341,10 @@ test "a reply that the model declined keeps its words and fails as refused" {
         \\
     );
 
-    try testing.expectEqual(@as(usize, 4), decoded.items.len);
+    try testing.expectEqual(4, decoded.items.len);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = false, .text = "I will " } }, decoded.items[0]);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = false, .text = "not." } }, decoded.items[1]);
-    try testing.expectEqual(@as(u64, 9), decoded.items[2].input);
+    try testing.expectEqual(9, decoded.items[2].input);
     try testing.expectEqual(Category.refused, decoded.items[3].failed.category);
 
     // A refusal that was cut at the limit is a refusal still.
@@ -378,7 +378,7 @@ test "an event that the format does not read tells nothing, and nothing follows 
         \\
     );
 
-    try testing.expectEqual(@as(usize, 0), silent.items.len);
+    try testing.expectEqual(0, silent.items.len);
 
     const done = "{\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":0}}}";
     const ended = try effects.format.check.read(arena.allocator(), format, &.{
@@ -386,15 +386,15 @@ test "an event that the format does not read tells nothing, and nothing follows 
         comptime ending(done),
     });
 
-    try testing.expectEqual(@as(usize, 2), ended.len);
-    try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
+    try testing.expectEqual(2, ended.len);
+    try testing.expectEqual(.finished, ended[1]);
 
     // An answer whose stream stops before the event that ends it was cut.
     const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{
         "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Good mor\"}\n\n",
     });
 
-    try testing.expectEqual(@as(usize, 2), stopped.len);
+    try testing.expectEqual(2, stopped.len);
     try testing.expectEqual(Category.invalid_response, stopped[1].failed.category);
 }
 
@@ -441,8 +441,8 @@ test "an event that is not what its type says is malformed" {
             try std.mem.concat(arena.allocator(), u8, &.{ "data: {\"type\":\"response.completed\",\"response\":{\"usage\":", usage, "}}\n\n" }),
         });
 
-        try testing.expectEqual(@as(usize, 1), ended.len);
-        try testing.expectEqual(.finished, std.meta.activeTag(ended[0]));
+        try testing.expectEqual(1, ended.len);
+        try testing.expectEqual(.finished, ended[0]);
     }
 }
 

@@ -201,7 +201,7 @@ fn scenario(sweep: Sweep) !usize {
         .budget = .{ .window = long.len, .reserve = 16 },
     } } } });
 
-    try testing.expectEqual(@as(usize, 2), cut.effects[0].generate.transcript.len);
+    try testing.expectEqual(2, cut.effects[0].generate.transcript.len);
 
     _ = try rig.command(operator, .{ .@"generation.cancel" = .{
         .generation = cut.answer.?.reply.@"generation.start".generation,
@@ -213,7 +213,7 @@ fn scenario(sweep: Sweep) !usize {
         .budget = .{ .window = long.len, .reserve = 16 },
     } })).@"generation.preview";
 
-    try testing.expectEqual(@as(u64, 2), previewed.entered);
+    try testing.expectEqual(2, previewed.entered);
 
     // A window that does not hold the node at the head.
     const overflowed = try rig.settle(.{ .command = .{ .connection = operator, .command = .{ .@"generation.start" = .{
@@ -223,7 +223,7 @@ fn scenario(sweep: Sweep) !usize {
         .budget = .{ .window = 2, .reserve = 1 },
     } } } });
 
-    try testing.expectEqual(@as(usize, 0), overflowed.effects.len);
+    try testing.expectEqual(0, overflowed.effects.len);
 
     _ = try rig.command(operator, .{ .@"chat.move" = .{ .chat = chat, .expect = rig.head, .to = created.root } });
     _ = try rig.settle(.{ .closed = ann_side });

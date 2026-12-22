@@ -53,7 +53,7 @@ pub const Endpoint = struct {
         // A key travels as the value of a header, where the end of a line
         // would begin a header of its own.
         for (key orelse "") |byte| {
-            if (!std.ascii.isPrint(byte) or byte == ' ') return error.InvalidKey;
+            if (!std.ascii.isGraphical(byte)) return error.InvalidKey;
         }
 
         const trimmed = std.mem.trimEnd(u8, address, "/");
@@ -572,7 +572,7 @@ const Bench = struct {
             const arrival = try bench.inbox.take();
             defer bench.inbox.free(arrival);
 
-            try testing.expect(arrival.call.generation.eql(generation));
+            try testing.expectEqual(generation, arrival.call.generation);
 
             switch (arrival.call.what) {
                 .chunk => |bytes| try text.appendSlice(arena, bytes),
@@ -596,7 +596,7 @@ test "an answer arrives as it is sent, and the call carries its key and names it
 
     const what, const text = try bench.outcome();
 
-    try testing.expectEqual(.ended, std.meta.activeTag(what));
+    try testing.expectEqual(.ended, what);
     try testing.expectEqualStrings("data: one\n\ndata: two\n\n", text);
 
     bench.peer.stop();
@@ -636,7 +636,7 @@ test "an answer that is no success is handed over with its status and its body" 
 
     const what, const text = try bench.outcome();
 
-    try testing.expectEqual(@as(u16, 429), what.refused.status);
+    try testing.expectEqual(429, what.refused.status);
     try testing.expectEqualStrings("Slow down.\n", what.refused.body);
     try testing.expectEqualStrings("", text);
 }
@@ -651,7 +651,7 @@ test "a redirect is handed over and not followed" {
 
     const what, _ = try bench.outcome();
 
-    try testing.expectEqual(@as(u16, 302), what.refused.status);
+    try testing.expectEqual(302, what.refused.status);
 }
 
 test "a call that waits in a read is canceled at once, and leaves nothing" {
@@ -674,7 +674,7 @@ test "a call that waits in a read is canceled at once, and leaves nothing" {
     bench.http.cancel(Bench.generation);
 
     try testing.expect(before.untilNow(testing.io, clock).toMilliseconds() < 1000);
-    try testing.expectEqual(@as(usize, 0), bench.http.tasks.count());
+    try testing.expectEqual(0, bench.http.tasks.count());
 
     try bench.settled();
 }
@@ -758,10 +758,10 @@ test "a call that still looks its host up is ended at once, and freed when the l
     bench.http.cancel(Bench.generation);
 
     try testing.expect(before.untilNow(io, clock).toMilliseconds() < 1000);
-    try testing.expectEqual(@as(usize, 0), bench.http.tasks.count());
+    try testing.expectEqual(0, bench.http.tasks.count());
 
     // The call lives while its lookup does, and the bound counts it.
-    try testing.expectEqual(@as(u32, 1), bench.http.live.load(.acquire));
+    try testing.expectEqual(1, bench.http.live.load(.acquire));
     try testing.expectError(error.TooManyCalls, bench.call());
 
     Stuck.released.set(io);
@@ -771,7 +771,7 @@ test "a call that still looks its host up is ended at once, and freed when the l
 
     const what, _ = try bench.outcome();
 
-    try testing.expectEqual(.ended, std.meta.activeTag(what));
+    try testing.expectEqual(.ended, what);
 }
 
 test "the transport waits at its end for a call that still looks its host up" {
@@ -844,7 +844,7 @@ test "an answer that is cut, and a provider that is not there, fail the call" {
     try testing.expectEqual(Category.unavailable, absent.failed);
 
     // The bench closes the listener again, so it gets one to close.
-    const loopback: Io.net.IpAddress = try .parseIp4("127.0.0.1", 0);
+    const loopback: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
 
     bench.peer.listener = try loopback.listen(testing.io, .{});
 }
@@ -879,7 +879,7 @@ test "a call that failed leaves the next one a connection of its own" {
 
     const what, const text = try bench.outcome();
 
-    try testing.expectEqual(.ended, std.meta.activeTag(what));
+    try testing.expectEqual(.ended, what);
     try testing.expectEqualStrings("data: one\n\ndata: two\n\n", text);
 }
 

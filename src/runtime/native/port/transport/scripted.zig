@@ -74,13 +74,7 @@ pub fn parse(arena: Allocator, text: []const u8) ParseError![]const Answer {
 }
 
 fn line(arena: Allocator, value: std.json.Value) Allocator.Error![]const u8 {
-    var written: std.Io.Writer.Allocating = .init(arena);
-
-    // The writer fails only when its allocator does.
-    std.json.Stringify.value(value, .{}, &written.writer) catch return error.OutOfMemory;
-    written.writer.writeByte('\n') catch return error.OutOfMemory;
-
-    return written.writer.buffered();
+    return arena.print("{f}\n", .{std.json.fmt(value, .{})});
 }
 
 pub const Scripted = struct {
@@ -195,12 +189,12 @@ test "a script is read into the answers it describes" {
         \\]
     );
 
-    try testing.expectEqual(@as(usize, 3), script.len);
+    try testing.expectEqual(3, script.len);
     try testing.expectEqualStrings("data: {}\n\n", script[2][0].chunk);
-    try testing.expectEqual(@as(u16, 429), script[2][1].refuse.status);
+    try testing.expectEqual(429, script[2][1].refuse.status);
     try testing.expectEqualStrings("Slow down.", script[2][1].refuse.body);
     try testing.expectEqualStrings("{\"delta\":{\"part\":0,\"hidden\":false,\"text\":\"Hi.\"}}\n", script[0][0].chunk);
-    try testing.expectEqual(.hold, std.meta.activeTag(script[0][1]));
+    try testing.expectEqual(.hold, script[0][1]);
     try testing.expectEqualStrings("{\"finished\":{}}\n", script[0][2].chunk);
     try testing.expectEqual(.rate_limited, script[1][0].fail);
 }
@@ -234,7 +228,7 @@ test "an answer runs to its hold, and past it once released" {
     transport.release();
 
     try testing.expectEqualStrings("b", transport.next().?.what.chunk);
-    try testing.expectEqual(.ended, std.meta.activeTag(transport.next().?.what));
+    try testing.expectEqual(.ended, transport.next().?.what);
     try testing.expectEqual(null, transport.next());
     try testing.expectEqualStrings("body", transport.bodies.items[0]);
 }
@@ -266,7 +260,7 @@ test "a call is refused where the script says" {
 
     const refused = transport.next().?.what.refused;
 
-    try testing.expectEqual(@as(u16, 401), refused.status);
+    try testing.expectEqual(401, refused.status);
     try testing.expectEqualStrings("No.", refused.body);
     try testing.expectEqual(null, transport.next());
 }
@@ -281,11 +275,11 @@ test "a call fails where the script says, and when the script has no answer left
     const scripted = transport.next().?;
     const unanswered = transport.next().?;
 
-    try testing.expect(scripted.generation.eql(first));
+    try testing.expectEqual(first, scripted.generation);
     try testing.expectEqual(.rate_limited, scripted.what.failed);
-    try testing.expect(unanswered.generation.eql(second));
+    try testing.expectEqual(second, unanswered.generation);
     try testing.expectEqual(.unavailable, unanswered.what.failed);
-    try testing.expectEqual(@as(usize, 1), transport.bodies.items.len);
+    try testing.expectEqual(1, transport.bodies.items.len);
 }
 
 test "a canceled call tells nothing more" {

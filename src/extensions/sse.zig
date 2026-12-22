@@ -325,7 +325,7 @@ test "a stream is read into its events" {
 
     const events = try parse(arena.allocator(), stream);
 
-    try testing.expectEqual(@as(usize, 4), events.len);
+    try testing.expectEqual(4, events.len);
     try testing.expectEqualStrings("message_start", events[0].name);
     try testing.expectEqualStrings("first\nsecond", events[1].data);
     try testing.expectEqualStrings("ping", events[2].name);
@@ -350,7 +350,7 @@ test "an event without data is dropped, and its name with it" {
 
     const events = try parse(arena.allocator(), "event: lost\n\n\n: only a comment\n\ndata: kept\n\n");
 
-    try testing.expectEqual(@as(usize, 1), events.len);
+    try testing.expectEqual(1, events.len);
     try testing.expectEqualStrings("", events[0].name);
     try testing.expectEqualStrings("kept", events[0].data);
 }
@@ -358,7 +358,7 @@ test "an event without data is dropped, and its name with it" {
 test "an event waits for the empty line that ends it, and for no byte after that" {
     const unfinished = [_][]const u8{ "", "data: a", "data: a\n", "data: a\r", "data: a\r\n", "data: a\ndata: b\n" };
 
-    for (unfinished) |text| try testing.expectEqual(@as(usize, 0), (try frame(.start, text)).done);
+    for (unfinished) |text| try testing.expectEqual(0, (try frame(.start, text)).done);
 
     // A carriage return ends the empty line, whether a line feed follows
     // it or the stream ends there.
@@ -366,8 +366,8 @@ test "an event waits for the empty line that ends it, and for no byte after that
 
     for (finished) |text| try testing.expectEqual(text.len, (try frame(.start, text)).done);
 
-    try testing.expectEqual(@as(usize, 9), (try frame(.start, "data: a\n\ndata: b\n")).done);
-    try testing.expectEqual(@as(usize, 10), (try frame(.start, "data: a\r\n\r\ndata: b")).done);
+    try testing.expectEqual(9, (try frame(.start, "data: a\n\ndata: b\n")).done);
+    try testing.expectEqual(10, (try frame(.start, "data: a\r\n\r\ndata: b")).done);
 }
 
 test "a scan goes on where the chunk before it stopped" {
@@ -404,7 +404,7 @@ test "the mark that may begin a stream is passed over, and a part of it is text"
     for (0..marked.len + 1) |cut| {
         const items = try check.read(arena.allocator(), echo, &.{ marked[0..cut], marked[cut..] });
 
-        try testing.expectEqual(@as(usize, 2), items.len);
+        try testing.expectEqual(2, items.len);
         try testing.expectEqualStrings("a", items[0].delta.text);
         try testing.expectEqualStrings("b", items[1].delta.text);
     }
@@ -413,7 +413,7 @@ test "the mark that may begin a stream is passed over, and a part of it is text"
     // but at the start is text too.
     const partial = try check.read(arena.allocator(), echo, &.{"\xef\xbbdata: a\n\ndata: \xef\xbb\xbfb\n\n"});
 
-    try testing.expectEqual(@as(usize, 1), partial.len);
+    try testing.expectEqual(1, partial.len);
     try testing.expectEqualStrings("\xef\xbb\xbfb", partial[0].delta.text);
 }
 
@@ -423,7 +423,7 @@ test "a stream that ends its lines with a carriage return alone loses no event" 
 
     const items = try check.read(arena.allocator(), echo, &.{ "data: a\r\rdata: ", "b\r", "\r" });
 
-    try testing.expectEqual(@as(usize, 2), items.len);
+    try testing.expectEqual(2, items.len);
     try testing.expectEqualStrings("a", items[0].delta.text);
     try testing.expectEqualStrings("b", items[1].delta.text);
 }
@@ -434,9 +434,9 @@ test "nothing is read after the event that ends an answer" {
 
     const items = try check.read(arena.allocator(), echo, &.{ "data: a\n\nevent: end\ndata: x\n\ndata: b\n\n", "data: c\n\n" });
 
-    try testing.expectEqual(@as(usize, 2), items.len);
+    try testing.expectEqual(2, items.len);
     try testing.expectEqualStrings("a", items[0].delta.text);
-    try testing.expectEqual(.finished, std.meta.activeTag(items[1]));
+    try testing.expectEqual(.finished, items[1]);
 }
 
 test "the end of a stream ends an answer by what the format remembers, and drops an event it cut short" {
@@ -445,14 +445,14 @@ test "the end of a stream ends an answer by what the format remembers, and drops
 
     const none = try check.readAll(arena.allocator(), echo, &.{"data: a\n"});
 
-    try testing.expectEqual(@as(usize, 1), none.len);
+    try testing.expectEqual(1, none.len);
     try testing.expectEqual(effects.Category.invalid_response, none[0].failed.category);
 
     const some = try check.readAll(arena.allocator(), echo, &.{ "data: a\n\ndata: ", "b\n" });
 
-    try testing.expectEqual(@as(usize, 2), some.len);
+    try testing.expectEqual(2, some.len);
     try testing.expectEqualStrings("a", some[0].delta.text);
-    try testing.expectEqual(.truncated, std.meta.activeTag(some[1]));
+    try testing.expectEqual(.truncated, some[1]);
 
     try testing.expectError(error.Malformed, echo.end(arena.allocator(), "not a state"));
 }

@@ -403,11 +403,11 @@ test "a stream joins a frame once it is whole, and hands out nothing after the e
 
     const items = try check.read(arena.allocator(), Lines.format, &.{ "on", "e\ntwo\nth", "", "ree\nend\nfour\n", "five\n" });
 
-    try testing.expectEqual(@as(usize, 4), items.len);
+    try testing.expectEqual(4, items.len);
     try testing.expectEqualStrings("one", items[0].delta.text);
     try testing.expectEqualStrings("two", items[1].delta.text);
     try testing.expectEqualStrings("three", items[2].delta.text);
-    try testing.expectEqual(.finished, std.meta.activeTag(items[3]));
+    try testing.expectEqual(.finished, items[3]);
 }
 
 test "the end of a stream ends an answer that no item ended, and loses the frame it cut short" {
@@ -416,19 +416,19 @@ test "the end of a stream ends an answer that no item ended, and loses the frame
 
     const cut = try check.readAll(arena.allocator(), Lines.format, &.{"one\ntw"});
 
-    try testing.expectEqual(@as(usize, 2), cut.len);
+    try testing.expectEqual(2, cut.len);
     try testing.expectEqualStrings("one", cut[0].delta.text);
-    try testing.expectEqual(.truncated, std.meta.activeTag(cut[1]));
+    try testing.expectEqual(.truncated, cut[1]);
 
     const ended = try check.readAll(arena.allocator(), Lines.format, &.{"one\nend\n"});
 
-    try testing.expectEqual(@as(usize, 2), ended.len);
-    try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
+    try testing.expectEqual(2, ended.len);
+    try testing.expectEqual(.finished, ended[1]);
 
     const none = try check.readAll(arena.allocator(), Lines.format, &.{});
 
-    try testing.expectEqual(@as(usize, 1), none.len);
-    try testing.expectEqual(.truncated, std.meta.activeTag(none[0]));
+    try testing.expectEqual(1, none.len);
+    try testing.expectEqual(.truncated, none[0]);
 }
 
 test "a frame that does not end costs the work of its bytes once, and stops at the limit" {
@@ -446,7 +446,7 @@ test "a frame that does not end costs the work of its bytes once, and stops at t
     for (0..limit) |_| {
         const next = try stream.next(testing.allocator, arena.allocator(), Lines.format, "x", limit);
 
-        try testing.expectEqual(@as(usize, 0), next.items.len);
+        try testing.expectEqual(0, next.items.len);
         try testing.expectEqual(null, next.fault);
     }
 
@@ -454,13 +454,13 @@ test "a frame that does not end costs the work of its bytes once, and stops at t
     const over = try stream.next(testing.allocator, arena.allocator(), Lines.format, "x", limit);
 
     try testing.expectEqual(Stream.Fault.overlong, over.fault.?);
-    try testing.expectEqual(@as(usize, limit), stream.held.items.len);
-    try testing.expectEqual(@as(usize, limit + 1), Lines.scanned);
-    try testing.expectEqual(@as(usize, 0), Lines.decoded);
+    try testing.expectEqual(limit, stream.held.items.len);
+    try testing.expectEqual(limit + 1, Lines.scanned);
+    try testing.expectEqual(0, Lines.decoded);
 
     const after = try stream.next(testing.allocator, arena.allocator(), Lines.format, "\n", limit);
 
-    try testing.expectEqual(@as(usize, 0), after.items.len);
+    try testing.expectEqual(0, after.items.len);
 }
 
 test "the items before what is too long to keep stand" {
@@ -472,7 +472,7 @@ test "the items before what is too long to keep stand" {
 
     const next = try stream.next(testing.allocator, arena.allocator(), Lines.format, "one\ntoo long", 4);
 
-    try testing.expectEqual(@as(usize, 1), next.items.len);
+    try testing.expectEqual(1, next.items.len);
     try testing.expectEqualStrings("one", next.items[0].delta.text);
     try testing.expectEqual(Stream.Fault.overlong, next.fault.?);
 }
@@ -497,7 +497,7 @@ test "a stream that cannot keep what a chunk leaves hands out its items, and cha
 
         if (first.fault) |fault| {
             try testing.expectEqual(Stream.Fault.out_of_memory, fault);
-            try testing.expectEqual(@as(usize, 0), stream.held.items.len);
+            try testing.expectEqual(0, stream.held.items.len);
 
             failed += 1;
 
@@ -506,7 +506,7 @@ test "a stream that cannot keep what a chunk leaves hands out its items, and cha
 
         const second = try stream.next(failing.allocator(), arena.allocator(), Lines.format, "e\n" ++ rest, 1024);
 
-        try testing.expectEqual(@as(usize, 1), second.items.len);
+        try testing.expectEqual(1, second.items.len);
         try testing.expectEqualStrings("one", second.items[0].delta.text);
 
         if (second.fault) |fault| {
@@ -523,5 +523,5 @@ test "a stream that cannot keep what a chunk leaves hands out its items, and cha
         break;
     }
 
-    try testing.expectEqual(@as(usize, 2), failed);
+    try testing.expectEqual(2, failed);
 }

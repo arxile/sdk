@@ -288,13 +288,13 @@ test "a request decodes into its command" {
     const append = request.command.@"node.append";
     const author: id.ParticipantId = try .fromText(author_text);
 
-    try testing.expectEqual(@as(i64, 7), request.id.integer);
-    try testing.expect(append.chat.eql(try .fromText(chat_text)));
-    try testing.expect(append.expect.eql(try .fromText(node_text)));
-    try testing.expectEqual(@as(usize, 2), append.parts.len);
-    try testing.expect(append.parts[0].visibility.only[0].eql(author));
+    try testing.expectEqual(7, request.id.integer);
+    try testing.expectEqual(try id.ChatId.fromText(chat_text), append.chat);
+    try testing.expectEqual(try id.NodeId.fromText(node_text), append.expect);
+    try testing.expectEqual(2, append.parts.len);
+    try testing.expectEqual(author, append.parts[0].visibility.only[0]);
     try testing.expectEqualStrings("a thought", append.parts[0].content.text);
-    try testing.expectEqual(.all, std.meta.activeTag(append.parts[1].visibility));
+    try testing.expectEqual(.all, append.parts[1].visibility);
 }
 
 test "a request may omit parameters only where none is required" {
@@ -321,7 +321,7 @@ test "a malformed request is refused by its kind" {
         \\{"jsonrpc":"2.0","id":3,"method":"tree.destroy","params":{}}
     );
 
-    try testing.expectEqual(@as(i64, 3), unknown.id.?.integer);
+    try testing.expectEqual(3, unknown.id.?.integer);
 }
 
 test "parameters with an unknown member or a malformed id are refused" {

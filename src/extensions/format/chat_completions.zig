@@ -255,7 +255,7 @@ test "a request becomes the body of a call that names how its key travels" {
     try testing.expectEqualStrings("/chat/completions", call.path);
     try testing.expectEqualStrings("authorization", call.key.?.header);
     try testing.expectEqualStrings("Bearer ", call.key.?.prefix);
-    try testing.expectEqual(@as(usize, 1), call.headers.len);
+    try testing.expectEqual(1, call.headers.len);
 
     try testing.expectEqualStrings(
         "{\"model\":\"a-model\",\"max_completion_tokens\":512,\"stream\":true," ++
@@ -269,7 +269,7 @@ test "a request becomes the body of a call that names how its key travels" {
     // An endpoint that knows the limit only by its older name is given that.
     const older = try format.encode(arena.allocator(), .{ .model = "a-model", .max_tokens = true }, asked(bo, &turns));
 
-    try testing.expect(std.mem.startsWith(u8, older.body, "{\"model\":\"a-model\",\"max_tokens\":512,\"stream\":true,"));
+    try testing.expectStringStartsWith(older.body, "{\"model\":\"a-model\",\"max_tokens\":512,\"stream\":true,");
 }
 
 test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply cut short" {
@@ -285,8 +285,8 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(bo, &turns));
     const open = try format.encode(arena.allocator(), .{ .model = "m", .prefill = true }, asked(bo, &cut));
 
-    try testing.expect(std.mem.endsWith(u8, closed.body, "{\"role\":\"user\",\"content\":\"" ++ transcript.closing ++ "\"}]}"));
-    try testing.expect(std.mem.endsWith(u8, open.body, "{\"role\":\"assistant\",\"content\":\"Good mor\"}]}"));
+    try testing.expectStringEndsWith(closed.body, "{\"role\":\"user\",\"content\":\"" ++ transcript.closing ++ "\"}]}");
+    try testing.expectStringEndsWith(open.body, "{\"role\":\"assistant\",\"content\":\"Good mor\"}]}");
 }
 
 /// An answer as a server writes one: a thought, the reply in two chunks,
@@ -348,7 +348,7 @@ test "an answer ends as the reason of its stop says" {
         const text, const expected = case;
         const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(@as(usize, 2), decoded.items.len);
+        try testing.expectEqual(2, decoded.items.len);
         try testing.expectEqualStrings("Good mor", decoded.items[0].delta.text);
         try testing.expectEqualDeep(expected, decoded.items[1]);
     }
@@ -376,7 +376,7 @@ test "a stream that ends without its marker ends the answer by the reason it nam
 
         const items = try effects.format.check.readAll(arena.allocator(), format, &.{text});
 
-        try testing.expectEqual(@as(usize, 2), items.len);
+        try testing.expectEqual(2, items.len);
         try testing.expectEqualStrings("Good mor", items[0].delta.text);
         try testing.expectEqualDeep(expected, items[1]);
     }
@@ -403,7 +403,7 @@ test "a thought is read under either of its names, and only as text" {
         \\
     );
 
-    try testing.expectEqual(@as(usize, 3), decoded.items.len);
+    try testing.expectEqual(3, decoded.items.len);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = "One" } }, decoded.items[0]);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = true, .text = " two." } }, decoded.items[1]);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 1, .hidden = false, .text = "Three." } }, decoded.items[2]);
@@ -427,15 +427,15 @@ test "an answer says its input once it counts any, and nothing after its end" {
         \\
     );
 
-    try testing.expectEqual(@as(usize, 0), silent.items.len);
+    try testing.expectEqual(0, silent.items.len);
 
     const ended = try effects.format.check.read(arena.allocator(), format, &.{
         comptime stopping("\"stop\"") ++ stopping("\"length\""),
         comptime stopping("\"length\""),
     });
 
-    try testing.expectEqual(@as(usize, 2), ended.len);
-    try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
+    try testing.expectEqual(2, ended.len);
+    try testing.expectEqual(.finished, ended[1]);
 }
 
 test "a fault is told by its name where it has one that says more than its status" {
@@ -500,7 +500,7 @@ test "a fault in the middle of an answer ends it" {
         const text = try std.mem.concat(arena.allocator(), u8, &.{ "data: ", data, "\n\ndata: [DONE]\n\n" });
         const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(@as(usize, 1), decoded.items.len);
+        try testing.expectEqual(1, decoded.items.len);
         try testing.expectEqual(expected, decoded.items[0].failed.category);
     }
 }

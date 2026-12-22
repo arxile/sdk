@@ -49,10 +49,7 @@ export fn roots() void {
 
 fn declNames(comptime Namespace: type) ?[]const [:0]const u8 {
     return switch (@typeInfo(Namespace)) {
-        .@"struct" => |info| info.decl_names,
-        .@"enum" => |info| info.decl_names,
-        .@"union" => |info| info.decl_names,
-        .@"opaque" => |info| info.decl_names,
+        .@"struct", .@"enum", .@"union", .@"opaque" => std.meta.declarations(Namespace),
         else => null,
     };
 }

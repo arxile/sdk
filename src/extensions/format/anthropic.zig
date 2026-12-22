@@ -283,7 +283,7 @@ test "a request becomes the body of a call that names how its key travels" {
     try testing.expectEqualStrings("/v1/messages", call.path);
     try testing.expectEqualStrings("x-api-key", call.key.?.header);
     try testing.expectEqualStrings("", call.key.?.prefix);
-    try testing.expectEqual(@as(usize, 2), call.headers.len);
+    try testing.expectEqual(2, call.headers.len);
     try testing.expectEqualStrings("anthropic-version", call.headers[0].name);
     try testing.expectEqualStrings("2026-10-21", call.headers[0].value);
 
@@ -309,10 +309,10 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(bo, &turns));
     const open = try format.encode(arena.allocator(), .{ .model = "m", .prefill = true }, asked(bo, &cut));
 
-    try testing.expect(std.mem.endsWith(u8, closed.body, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" ++
-        transcript.closing ++ "\"}]}]}"));
+    try testing.expectStringEndsWith(closed.body, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" ++
+        transcript.closing ++ "\"}]}]}");
 
-    try testing.expect(std.mem.endsWith(u8, open.body, "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Good mor\"}]}]}"));
+    try testing.expectStringEndsWith(open.body, "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Good mor\"}]}]}");
 }
 
 /// An answer as the documentation of the provider writes one: a thought
@@ -396,7 +396,7 @@ test "an answer ends as the reason of its stop says" {
         const text, const expected = case;
         const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(@as(usize, 2), decoded.items.len);
+        try testing.expectEqual(2, decoded.items.len);
         try testing.expectEqualStrings("Good mor", decoded.items[0].delta.text);
         try testing.expectEqualDeep(expected, decoded.items[1]);
     }
@@ -424,7 +424,7 @@ test "blocks of one kind are one part, and a block of another kind opens the nex
         \\
     );
 
-    try testing.expectEqual(@as(usize, 4), decoded.items.len);
+    try testing.expectEqual(4, decoded.items.len);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = false, .text = "One" } }, decoded.items[0]);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 0, .hidden = false, .text = " two." } }, decoded.items[1]);
     try testing.expectEqualDeep(Item{ .delta = .{ .part = 1, .hidden = true, .text = "Three?" } }, decoded.items[2]);
@@ -456,7 +456,7 @@ test "an answer says its input once it counts any, and nothing after its end" {
         \\
     );
 
-    try testing.expectEqual(@as(usize, 0), silent.items.len);
+    try testing.expectEqual(0, silent.items.len);
 
     // An answer that counts nothing at its start may count as it ends,
     // and one that counted at its start says so no second time.
@@ -481,8 +481,8 @@ test "an answer says its input once it counts any, and nothing after its end" {
         comptime stopping("\"max_tokens\""),
     });
 
-    try testing.expectEqual(@as(usize, 2), ended.len);
-    try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
+    try testing.expectEqual(2, ended.len);
+    try testing.expectEqual(.finished, ended[1]);
 }
 
 test "an answer whose stream stops before the event that ends it was cut" {
@@ -492,7 +492,7 @@ test "an answer whose stream stops before the event that ends it was cut" {
     const whole = comptime stopping("\"end_turn\"");
     const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{whole[0 .. whole.len - 2]});
 
-    try testing.expectEqual(@as(usize, 2), stopped.len);
+    try testing.expectEqual(2, stopped.len);
     try testing.expectEqualStrings("Good mor", stopped[0].delta.text);
     try testing.expectEqual(Category.invalid_response, stopped[1].failed.category);
 }
@@ -520,8 +520,7 @@ test "a fault ends an answer by its type, in the stream and in place of it" {
     for (cases) |case| {
         const status, const fault, const expected = case;
 
-        const body = try std.fmt.allocPrint(
-            arena.allocator(),
+        const body = try arena.allocator().print(
             "{{\"type\":\"error\",\"error\":{{\"type\":\"{s}\",\"message\":\"No.\"}},\"request_id\":\"req_1\"}}",
             .{fault},
         );
@@ -530,7 +529,7 @@ test "a fault ends an answer by its type, in the stream and in place of it" {
         const decoded = try format.decode(arena.allocator(), "", event);
 
         try testing.expectEqual(expected, format.refuse(arena.allocator(), status, body).category);
-        try testing.expectEqual(@as(usize, 1), decoded.items.len);
+        try testing.expectEqual(1, decoded.items.len);
         try testing.expectEqual(expected, decoded.items[0].failed.category);
     }
 }

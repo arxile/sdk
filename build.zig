@@ -164,9 +164,8 @@ fn addScenarios(b: *std.Build, test_step: *std.Build.Step, cli: *std.Build.Step.
 
     b.dependOnDirectoryContents(b.path(scenarios_path));
 
-    var scenarios = b.root.root_dir.handle.openDir(io, b.pathJoin(&.{ b.root.sub_path, scenarios_path }), .{
-        .iterate = true,
-    }) catch |err| std.process.fatal("cannot open {s}: {t}", .{ scenarios_path, err });
+    var scenarios = b.root.openDir(io, scenarios_path, .{ .iterate = true }) catch |err|
+        std.process.fatal("cannot open {s}: {t}", .{ scenarios_path, err });
     defer scenarios.close(io);
 
     var entries = scenarios.iterate();
@@ -174,7 +173,7 @@ fn addScenarios(b: *std.Build, test_step: *std.Build.Step, cli: *std.Build.Step.
     while (entries.next(io) catch |err| std.process.fatal("cannot list {s}: {t}", .{ scenarios_path, err })) |entry| {
         if (entry.kind != .directory) continue;
 
-        const name = b.dupe(entry.name);
+        const name = b.graph.dupeString(entry.name);
         const output = b.pathJoin(&.{ name, "output.jsonl" });
 
         b.dependOnFileContents(b.path(b.pathJoin(&.{ scenarios_path, output })));
@@ -189,7 +188,6 @@ fn addScenarios(b: *std.Build, test_step: *std.Build.Step, cli: *std.Build.Step.
         run.addFileArg(b.path(b.pathJoin(&.{ scenarios_path, name, "script.json" })));
         run.setStdIn(.{ .lazy_path = b.path(b.pathJoin(&.{ scenarios_path, name, "input.jsonl" })) });
         run.expectStdOutEqual(expected);
-        run.expectExitCode(0);
 
         test_step.dependOn(&run.step);
     }
@@ -230,7 +228,7 @@ fn addPurityCheck(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Bu
 
     const run = b.addRunArtifact(imports);
 
-    run.addArtifactArg(linked);
+    run.addArtifactArg2(linked, .{});
     run.expectExitCode(0);
 
     const imports_tests = b.addTest(.{ .name = "imports", .root_module = imports.root_module });

@@ -34,8 +34,7 @@ pub const Memory = struct {
 
         for (records) |record| {
             // The writer fails only when its allocator does.
-            std.json.Stringify.value(record, .{}, &written.writer) catch return error.OutOfMemory;
-            written.writer.writeByte('\n') catch return error.OutOfMemory;
+            written.writer.print("{f}\n", .{std.json.fmt(record, .{})}) catch return error.OutOfMemory;
         }
 
         const lines = written.writer.buffered();
@@ -70,7 +69,7 @@ test "the records of a step are stored in their order, a line each" {
     try storage.append(arena.allocator(), &.{ moved(1), moved(2) });
 
     try testing.expectStringStartsWith(storage.log.items, line_of_first);
-    try testing.expectEqual(@as(usize, 2), std.mem.countScalar(u8, storage.log.items, '\n'));
+    try testing.expectEqual(2, std.mem.countScalar(u8, storage.log.items, '\n'));
 }
 
 test "a step that does not fit is stored in no part" {
@@ -81,7 +80,7 @@ test "a step that does not fit is stored in no part" {
     defer storage.deinit();
 
     try testing.expectError(error.NoSpace, storage.append(arena.allocator(), &.{ moved(1), moved(2) }));
-    try testing.expectEqual(@as(usize, 0), storage.log.items.len);
+    try testing.expectEqual(0, storage.log.items.len);
 
     try storage.append(arena.allocator(), &.{moved(1)});
 

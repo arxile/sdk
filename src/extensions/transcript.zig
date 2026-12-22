@@ -167,9 +167,8 @@ pub fn Measured(comptime rate: Rate) type {
         fn estimate(len: usize) u32 {
             const most = std.math.maxInt(u32);
             const scaled = std.math.mul(usize, len, rate.tokens) catch return most;
-            const tokens = scaled / rate.bytes + @intFromBool(scaled % rate.bytes != 0);
 
-            return std.math.cast(u32, tokens) orelse most;
+            return std.math.lossyCast(u32, @divCeil(scaled, rate.bytes));
         }
     };
 }
@@ -302,7 +301,7 @@ test "consecutive turns of one role form one message" {
         said(ann, "You are early."),
     }));
 
-    try testing.expectEqual(@as(usize, 3), made.len);
+    try testing.expectEqual(3, made.len);
     try testing.expectEqual(Role.other, made[0].role);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hello.", "Hi, Ann." }), made[0].texts);
     try testing.expectEqual(Role.speaker, made[1].role);
@@ -317,12 +316,12 @@ test "a call carries no thought of its speaker, and what was hidden for the spea
 
     const made = try messages(arena.allocator(), false, asked(bo, &.{ thoughtful, whispered }));
 
-    try testing.expectEqual(@as(usize, 2), made.len);
+    try testing.expectEqual(2, made.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Good morning."}), made[0].texts);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Not a word to Cy."}), made[1].texts);
 
-    try testing.expectEqual(@as(u32, 5 + message_cost), Common.cost(bo, thoughtful).tokens);
-    try testing.expectEqual(@as(u32, 6 + message_cost), Common.cost(bo, whispered).tokens);
+    try testing.expectEqual(5 + message_cost, Common.cost(bo, thoughtful).tokens);
+    try testing.expectEqual(6 + message_cost, Common.cost(bo, whispered).tokens);
 }
 
 test "what the speaker hid for some is no thought, and a call carries it" {
@@ -338,9 +337,9 @@ test "what the speaker hid for some is no thought, and a call carries it" {
 
     const made = try messages(arena.allocator(), true, asked(bo, &.{aside}));
 
-    try testing.expectEqual(@as(usize, 2), made.len);
+    try testing.expectEqual(2, made.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Meet me at noon.", "Nobody sees this." }), made[0].texts);
-    try testing.expectEqual(@as(u32, 11 + message_cost), Common.cost(bo, aside).tokens);
+    try testing.expectEqual(11 + message_cost, Common.cost(bo, aside).tokens);
 }
 
 test "a turn costs its text and what a message takes, and nothing when a call carries none of it" {
@@ -385,7 +384,7 @@ test "what the measure adds to a request is the longest turn that the format add
     }
 
     try testing.expectEqual(effects.format.Cost{ .tokens = most, .exact = false }, measure.added);
-    try testing.expectEqual(@as(u32, 17 + message_cost), measure.added.tokens);
+    try testing.expectEqual(17 + message_cost, measure.added.tokens);
 }
 
 test "a turn of which a call carries nothing forms no message" {
@@ -401,9 +400,9 @@ test "a turn of which a call carries nothing forms no message" {
         said(ann, "Bo?"),
     }));
 
-    try testing.expectEqual(@as(usize, 1), made.len);
+    try testing.expectEqual(1, made.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hello.", "Bo?" }), made[0].texts);
-    try testing.expectEqual(@as(u32, 0), Common.cost(bo, silent).tokens);
+    try testing.expectEqual(0, Common.cost(bo, silent).tokens);
 }
 
 test "a request that would hold no message is opened with one" {
@@ -416,7 +415,7 @@ test "a request that would hold no message is opened with one" {
         for ([_]bool{ false, true }) |prefill| {
             const made = try messages(arena.allocator(), prefill, asked(bo, turns));
 
-            try testing.expectEqual(@as(usize, 1), made.len);
+            try testing.expectEqual(1, made.len);
             try testing.expectEqual(Role.other, made[0].role);
             try testing.expectEqualDeep(@as([]const []const u8, &.{opening}), made[0].texts);
         }
@@ -437,7 +436,7 @@ test "a blank text forms no message, and goes on in a reply cut short" {
     // form one message without it.
     const made = try messages(arena.allocator(), true, asked(bo, &.{ said(ann, "Hello."), said(bo, "\n\n"), spaced }));
 
-    try testing.expectEqual(@as(usize, 1), made.len);
+    try testing.expectEqual(1, made.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hello.", "Bo?" }), made[0].texts);
 
     // A blank text counts its bytes, and a turn of blank texts alone
@@ -482,7 +481,7 @@ test "a blank text forms no message, and goes on in a reply cut short" {
     // A blank text that nothing goes on in is gone with the next text.
     const apart = try messages(arena.allocator(), true, asked(bo, &.{ trailed, said(ann, "Well?"), said(bo, "Found it.") }));
 
-    try testing.expectEqual(@as(usize, 4), apart.len);
+    try testing.expectEqual(4, apart.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Let me look."}), apart[0].texts);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Found it."}), apart[2].texts);
 }
@@ -498,7 +497,7 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     for ([_]bool{ false, true }) |prefill| {
         const closed = try messages(arena.allocator(), prefill, asked(bo, &turns));
 
-        try testing.expectEqual(@as(usize, 3), closed.len);
+        try testing.expectEqual(3, closed.len);
         try testing.expectEqual(Role.other, closed[2].role);
         try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor \n"}), closed[1].texts);
         try testing.expectEqualDeep(@as([]const []const u8, &.{closing}), closed[2].texts);
@@ -518,7 +517,7 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     // of its request, without the whitespace at the end of the reply.
     const open = try messages(arena.allocator(), true, asked(bo, &cut));
 
-    try testing.expectEqual(@as(usize, 2), open.len);
+    try testing.expectEqual(2, open.len);
     try testing.expectEqual(Role.speaker, open[1].role);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor"}), open[1].texts);
     try testing.expectEqualStrings("Good\u{a0}mor", trimmed("Good\u{a0}mor\u{3000}\t"));
@@ -532,7 +531,7 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     try testing.expectEqualDeep(@as([]const []const u8, &.{continuing}), trailed[2].texts);
 
     // To another speaker the same reply is a turn of someone else.
-    try testing.expectEqual(@as(usize, 1), (try messages(arena.allocator(), false, asked(cy, &turns))).len);
+    try testing.expectEqual(1, (try messages(arena.allocator(), false, asked(cy, &turns))).len);
 }
 
 test "a turn that continues a reply cut short goes on in its text" {
@@ -556,7 +555,7 @@ test "a turn that continues a reply cut short goes on in its text" {
 
     const joined = try messages(arena.allocator(), true, asked(bo, &.{ said(ann, "Hello."), cut, rest }));
 
-    try testing.expectEqual(@as(usize, 3), joined.len);
+    try testing.expectEqual(3, joined.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Good morning", "You are early." }), joined[1].texts);
 
     // A reply cut twice goes on twice.
@@ -576,29 +575,29 @@ test "a turn that continues a reply cut short goes on in its text" {
 
     const apart = try messages(arena.allocator(), true, asked(bo, &.{ cut, said(ann, "Yes?"), said(bo, "Hm."), silent, said(bo, "Sit.") }));
 
-    try testing.expectEqual(@as(usize, 4), apart.len);
+    try testing.expectEqual(4, apart.len);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Good mor"}), apart[0].texts);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"Yes?"}), apart[1].texts);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "Hm.", "Sit." }), apart[2].texts);
 }
 
 test "an estimate rounds up, and a text too long to count takes more than any window" {
-    try testing.expectEqual(@as(u32, 0), Common.estimate(0));
-    try testing.expectEqual(@as(u32, 1), Common.estimate(1));
-    try testing.expectEqual(@as(u32, 1), Common.estimate(common.bytes));
-    try testing.expectEqual(@as(u32, 2), Common.estimate(common.bytes + 1));
+    try testing.expectEqual(0, Common.estimate(0));
+    try testing.expectEqual(1, Common.estimate(1));
+    try testing.expectEqual(1, Common.estimate(common.bytes));
+    try testing.expectEqual(2, Common.estimate(common.bytes + 1));
 
     // A rate of five bytes to two tokens counts a part of a pair as a
     // token of its own.
     const dense = Measured(.{ .bytes = 5, .tokens = 2 });
 
-    try testing.expectEqual(@as(u32, 1), dense.estimate(1));
-    try testing.expectEqual(@as(u32, 2), dense.estimate(5));
-    try testing.expectEqual(@as(u32, 3), dense.estimate(6));
-    try testing.expectEqual(@as(u32, 400), dense.estimate(1000));
+    try testing.expectEqual(1, dense.estimate(1));
+    try testing.expectEqual(2, dense.estimate(5));
+    try testing.expectEqual(3, dense.estimate(6));
+    try testing.expectEqual(400, dense.estimate(1000));
     try testing.expectEqual(effects.format.Cost{ .tokens = 3 + message_cost, .exact = false }, dense.measure.turn(bo, said(ann, "Hello.")));
-    try testing.expectEqual(@as(u32, 20 + message_cost), dense.measure.added.tokens);
+    try testing.expectEqual(20 + message_cost, dense.measure.added.tokens);
 
     // Only a length wider than the count can pass it.
-    if (@bitSizeOf(usize) > 32) try testing.expectEqual(@as(u32, std.math.maxInt(u32)), Common.estimate(std.math.maxInt(usize)));
+    if (@bitSizeOf(usize) > 32) try testing.expectEqual(std.math.maxInt(u32), Common.estimate(std.math.maxInt(usize)));
 }

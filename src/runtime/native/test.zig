@@ -267,21 +267,21 @@ test "a streamed generation reaches each client as it may see it" {
     const added = try events(arena, seen, "node.added");
     const finished = try events(arena, seen, "generation.finished");
 
-    try testing.expectEqual(@as(usize, 2), deltas.len);
-    try testing.expectEqual(@as(i64, 0), (try get(deltas[0], &.{"part"})).integer);
+    try testing.expectEqual(2, deltas.len);
+    try testing.expectEqual(0, (try get(deltas[0], &.{"part"})).integer);
     try testing.expectEqualStrings("She is early.", (try get(deltas[0], &.{"text"})).string);
-    try testing.expectEqual(@as(i64, 1), (try get(deltas[1], &.{"part"})).integer);
+    try testing.expectEqual(1, (try get(deltas[1], &.{"part"})).integer);
     try testing.expectEqualStrings("Good morning.", (try get(deltas[1], &.{"text"})).string);
-    try testing.expectEqual(@as(usize, 1), added.len);
-    try testing.expectEqual(@as(usize, 2), (try get(added[0], &.{ "node", "parts" })).array.items.len);
+    try testing.expectEqual(1, added.len);
+    try testing.expectEqual(2, (try get(added[0], &.{ "node", "parts" })).array.items.len);
     try testing.expect(!(try get(added[0], &.{ "node", "incomplete" })).bool);
 
     // The call outlived the report of its input, and the first report
     // counts. "Hello." is two tokens to the scripted format.
-    try testing.expectEqual(@as(i64, 2), (try get(added[0], &.{ "node", "provenance", "input", "estimate" })).integer);
-    try testing.expectEqual(@as(i64, 17), (try get(added[0], &.{ "node", "provenance", "input", "reported" })).integer);
-    try testing.expectEqual(@as(usize, 1), (try events(arena, seen, "chat.moved")).len);
-    try testing.expectEqual(@as(usize, 1), finished.len);
+    try testing.expectEqual(2, (try get(added[0], &.{ "node", "provenance", "input", "estimate" })).integer);
+    try testing.expectEqual(17, (try get(added[0], &.{ "node", "provenance", "input", "reported" })).integer);
+    try testing.expectEqual(1, (try events(arena, seen, "chat.moved")).len);
+    try testing.expectEqual(1, finished.len);
 
     try testing.expectEqualStrings(
         (try get(added[0], &.{ "node", "id" })).string,
@@ -292,12 +292,12 @@ test "a streamed generation reaches each client as it may see it" {
     const open_deltas = try events(arena, projected, "generation.delta");
     const open_added = try events(arena, projected, "node.added");
 
-    try testing.expectEqual(@as(usize, 1), open_deltas.len);
-    try testing.expectEqual(@as(i64, 0), (try get(open_deltas[0], &.{"part"})).integer);
+    try testing.expectEqual(1, open_deltas.len);
+    try testing.expectEqual(0, (try get(open_deltas[0], &.{"part"})).integer);
     try testing.expectEqualStrings("Good morning.", (try get(open_deltas[0], &.{"text"})).string);
-    try testing.expectEqual(@as(usize, 1), open_added.len);
-    try testing.expectEqual(@as(usize, 1), (try get(open_added[0], &.{ "node", "parts" })).array.items.len);
-    try testing.expectEqual(@as(usize, 1), (try events(arena, projected, "generation.finished")).len);
+    try testing.expectEqual(1, open_added.len);
+    try testing.expectEqual(1, (try get(open_added[0], &.{ "node", "parts" })).array.items.len);
+    try testing.expectEqual(1, (try events(arena, projected, "generation.finished")).len);
 
     // The call carried the path as Bo sees it.
     const body = bench.runtime.ports.transport.scripted.bodies.items[0];
@@ -318,7 +318,7 @@ test "a streamed generation reaches each client as it may see it" {
     }
 
     // The tree, the chat, and twice a node and the move of the head to it.
-    try testing.expectEqual(@as(i64, 6), seq);
+    try testing.expectEqual(6, seq);
 }
 
 test "a canceled generation keeps the text it received and none when none arrived" {
@@ -337,7 +337,7 @@ test "a canceled generation keeps the text it received and none when none arrive
     const scene = try Scene.set(&operator);
     const interrupted, const begun = try scene.generate(&operator, scene.root);
 
-    try testing.expectEqual(@as(usize, 1), (try events(arena, begun, "generation.delta")).len);
+    try testing.expectEqual(1, (try events(arena, begun, "generation.delta")).len);
 
     const stopped = try operator.call("generation.cancel", .{ .generation = interrupted });
     const kept = try events(arena, stopped, "node.added");
@@ -345,9 +345,9 @@ test "a canceled generation keeps the text it received and none when none arrive
 
     _ = try result(stopped);
 
-    try testing.expectEqual(@as(usize, 1), kept.len);
+    try testing.expectEqual(1, kept.len);
     try testing.expect((try get(kept[0], &.{ "node", "incomplete" })).bool);
-    try testing.expectEqual(@as(usize, 1), canceled.len);
+    try testing.expectEqual(1, canceled.len);
 
     const head = (try get(kept[0], &.{ "node", "id" })).string;
 
@@ -356,20 +356,20 @@ test "a canceled generation keeps the text it received and none when none arrive
     // The rest of the answer never arrives.
     try bench.runtime.pump();
 
-    try testing.expectEqual(@as(usize, 0), (try operator.lines()).len);
+    try testing.expectEqual(0, (try operator.lines()).len);
 
     const silent, const nothing = try scene.generate(&operator, head);
 
-    try testing.expectEqual(@as(usize, 0), (try events(arena, nothing, "generation.delta")).len);
+    try testing.expectEqual(0, (try events(arena, nothing, "generation.delta")).len);
 
     const dropped = try operator.call("generation.cancel", .{ .generation = silent });
     const ended = try events(arena, dropped, "generation.canceled");
 
-    try testing.expectEqual(@as(usize, 0), (try events(arena, dropped, "node.added")).len);
-    try testing.expectEqual(@as(usize, 1), ended.len);
-    try testing.expectEqual(.null, std.meta.activeTag(try get(ended[0], &.{"node"})));
-    try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
-    try testing.expectEqual(@as(usize, 0), bench.runtime.ports.transport.scripted.running.count());
+    try testing.expectEqual(0, (try events(arena, dropped, "node.added")).len);
+    try testing.expectEqual(1, ended.len);
+    try testing.expectEqual(.null, try get(ended[0], &.{"node"}));
+    try testing.expectEqual(0, bench.runtime.calls.count());
+    try testing.expectEqual(0, bench.runtime.ports.transport.scripted.running.count());
 }
 
 test "a generation that cannot go on fails by the kind of its fault" {
@@ -403,13 +403,13 @@ test "a generation that cannot go on fails by the kind of its fault" {
         const failed = try events(arena, followed, "generation.failed");
         const kept = try events(arena, followed, "node.added");
 
-        try testing.expectEqual(@as(usize, 1), failed.len);
+        try testing.expectEqual(1, failed.len);
         try testing.expectEqualStrings(fault.category, (try get(failed[0], &.{"category"})).string);
         try testing.expectEqual(@intFromBool(fault.keeps), kept.len);
 
         if (fault.keeps) head = (try get(kept[0], &.{ "node", "id" })).string;
 
-        try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
+        try testing.expectEqual(0, bench.runtime.calls.count());
     }
 }
 
@@ -435,7 +435,7 @@ test "what is not a message is refused and changes nothing" {
 
         const answered = try operator.lines();
 
-        try testing.expectEqual(@as(usize, 1), answered.len);
+        try testing.expectEqual(1, answered.len);
         try testing.expectEqualStrings(case.code, try code(answered));
     }
 
@@ -477,8 +477,8 @@ test "a stream is served a line to a message, and a line too long is passed over
     try testing.expectEqual(null, lines.next());
 
     // The connection closed with the stream.
-    try testing.expectEqual(@as(usize, 0), bench.runtime.sinks.count());
-    try testing.expectEqual(@as(usize, 0), bench.runtime.kernel.connections.count());
+    try testing.expectEqual(0, bench.runtime.sinks.count());
+    try testing.expectEqual(0, bench.runtime.kernel.connections.count());
 }
 
 test "a stream whose client takes no more is served no longer" {
@@ -494,8 +494,8 @@ test "a stream whose client takes no more is served no longer" {
     var deaf: std.Io.Writer = .failing;
 
     try testing.expectError(error.WriteFailed, serve(&bench.runtime, .operator, &reader, &deaf));
-    try testing.expectEqual(@as(usize, 0), bench.runtime.sinks.count());
-    try testing.expectEqual(@as(usize, 0), bench.runtime.kernel.connections.count());
+    try testing.expectEqual(0, bench.runtime.sinks.count());
+    try testing.expectEqual(0, bench.runtime.kernel.connections.count());
 }
 
 test "the text before an answer that runs on without an item is kept" {
@@ -518,11 +518,11 @@ test "the text before an answer that runs on without an item is kept" {
     const failed = try events(arena, followed, "generation.failed");
     const kept = try events(arena, followed, "node.added");
 
-    try testing.expectEqual(@as(usize, 1), failed.len);
+    try testing.expectEqual(1, failed.len);
     try testing.expectEqualStrings("invalid_response", (try get(failed[0], &.{"category"})).string);
-    try testing.expectEqual(@as(usize, 1), kept.len);
+    try testing.expectEqual(1, kept.len);
     try testing.expect((try get(kept[0], &.{ "node", "incomplete" })).bool);
-    try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
+    try testing.expectEqual(0, bench.runtime.calls.count());
 }
 
 test "the storage takes a change before any client hears of it" {
@@ -534,7 +534,7 @@ test "the storage takes a change before any client hears of it" {
     const create = operator.send("tree.create", .{ .participants = .{.{ .kind = "human", .name = "Ann" }}, .chat = "main" });
 
     try testing.expectError(error.NoSpace, create);
-    try testing.expectEqual(@as(usize, 0), (try operator.lines()).len);
+    try testing.expectEqual(0, (try operator.lines()).len);
 }
 
 test "a client that takes no more is closed, and the others go on" {
@@ -551,7 +551,7 @@ test "a client that takes no more is closed, and the others go on" {
     try bench.runtime.receive(gone, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{\"versions\":[0]}}");
 
     try testing.expect(!bench.runtime.connected(gone));
-    try testing.expectEqual(@as(usize, 1), bench.runtime.kernel.connections.count());
+    try testing.expectEqual(1, bench.runtime.kernel.connections.count());
 
     _ = try Scene.set(&operator);
 }
@@ -693,14 +693,14 @@ fn sweepAnswer(run: usize) !Tally {
         const added = try events(arena, followed, "node.added");
         const failed = try events(arena, followed, "generation.failed");
 
-        try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
-        try testing.expectEqual(@as(usize, 0), bench.runtime.kernel.generations.count());
+        try testing.expectEqual(0, bench.runtime.calls.count());
+        try testing.expectEqual(0, bench.runtime.kernel.generations.count());
 
         if (failed.len == 1) {
             // The generation was given up, and what it had received stays.
             try testing.expect(faults.failed);
             try testing.expectEqualStrings("internal", (try get(failed[0], &.{"category"})).string);
-            try testing.expectEqual(@as(usize, 0), (try events(arena, followed, "generation.finished")).len);
+            try testing.expectEqual(0, (try events(arena, followed, "generation.finished")).len);
 
             if (added.len == 1) {
                 try testing.expect((try get(added[0], &.{ "node", "incomplete" })).bool);
@@ -713,9 +713,9 @@ fn sweepAnswer(run: usize) !Tally {
         }
 
         // No delta was lost and none was taken twice.
-        try testing.expectEqual(@as(usize, 1), added.len);
+        try testing.expectEqual(1, added.len);
         try testing.expectEqualStrings(whole, try firstText(added[0]));
-        try testing.expectEqual(@as(usize, 1), (try events(arena, followed, "generation.finished")).len);
+        try testing.expectEqual(1, (try events(arena, followed, "generation.finished")).len);
 
         if (!faults.failed) return tally;
 
@@ -765,7 +765,7 @@ test "a generation whose call cannot begin ends as an internal failure" {
         // The failure fell before or in the step: the command is refused.
         if ((try response(followed)).object.get("error") != null) {
             try testing.expectEqualStrings("failed", try code(followed));
-            try testing.expectEqual(@as(usize, 0), bench.runtime.kernel.generations.count());
+            try testing.expectEqual(0, bench.runtime.kernel.generations.count());
 
             continue;
         }
@@ -775,8 +775,8 @@ test "a generation whose call cannot begin ends as an internal failure" {
         if (failed.len == 1) {
             // The generation began in the kernel, and its call did not.
             try testing.expectEqualStrings("internal", (try get(failed[0], &.{"category"})).string);
-            try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
-            try testing.expectEqual(@as(usize, 0), bench.runtime.kernel.generations.count());
+            try testing.expectEqual(0, bench.runtime.calls.count());
+            try testing.expectEqual(0, bench.runtime.kernel.generations.count());
 
             // The chat is free again.
             _ = try result(try operator.call("chat.move", .{ .chat = scene.chat, .expect = scene.root, .to = scene.root }));
@@ -786,7 +786,7 @@ test "a generation whose call cannot begin ends as an internal failure" {
             continue;
         }
 
-        try testing.expectEqual(@as(usize, 1), bench.runtime.calls.count());
+        try testing.expectEqual(1, bench.runtime.calls.count());
 
         if (!faults.failed) break;
     }
@@ -846,15 +846,15 @@ test "a generation in the format of a provider is read from its stream" {
     const added = try events(arena, seen, "node.added");
     const parts = (try get(added[0], &.{ "node", "parts" })).array.items;
 
-    try testing.expectEqual(@as(usize, 2), deltas.len);
+    try testing.expectEqual(2, deltas.len);
     try testing.expectEqualStrings("She is early.", (try get(deltas[0], &.{"text"})).string);
     try testing.expectEqualStrings("Good morning.", (try get(deltas[1], &.{"text"})).string);
-    try testing.expectEqual(@as(usize, 2), parts.len);
+    try testing.expectEqual(2, parts.len);
     try testing.expect((try get(parts[0], &.{"visibility"})).object.get("only") != null);
     try testing.expect((try get(parts[1], &.{"visibility"})).object.get("all") != null);
     try testing.expect(!(try get(added[0], &.{ "node", "incomplete" })).bool);
-    try testing.expectEqual(@as(i64, 42), (try get(added[0], &.{ "node", "provenance", "input", "reported" })).integer);
-    try testing.expectEqual(@as(usize, 1), (try events(arena, seen, "generation.finished")).len);
+    try testing.expectEqual(42, (try get(added[0], &.{ "node", "provenance", "input", "reported" })).integer);
+    try testing.expectEqual(1, (try events(arena, seen, "generation.finished")).len);
 
     // The call names its model, takes the reserve of the budget as the
     // limit of the reply, and carries the turn of Ann as one of a user.
@@ -869,8 +869,8 @@ test "a generation in the format of a provider is read from its stream" {
     _, const cut = try scene.generate(&operator, reply);
     const kept = try events(arena, cut, "node.added");
 
-    try testing.expectEqual(@as(usize, 1), (try events(arena, cut, "generation.finished")).len);
-    try testing.expectEqual(@as(usize, 0), (try events(arena, cut, "generation.failed")).len);
+    try testing.expectEqual(1, (try events(arena, cut, "generation.finished")).len);
+    try testing.expectEqual(0, (try events(arena, cut, "generation.failed")).len);
     try testing.expect((try get(kept[0], &.{ "node", "incomplete" })).bool);
 
     // Its request carried the reply before it as the speaker's, without
@@ -887,10 +887,10 @@ test "a generation in the format of a provider is read from its stream" {
         _, const refused = try scene.generate(&operator, head);
         const failed = try events(arena, refused, "generation.failed");
 
-        try testing.expectEqual(@as(usize, 1), failed.len);
+        try testing.expectEqual(1, failed.len);
         try testing.expectEqualStrings(category, (try get(failed[0], &.{"category"})).string);
-        try testing.expectEqual(@as(usize, 0), (try events(arena, refused, "node.added")).len);
-        try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
+        try testing.expectEqual(0, (try events(arena, refused, "node.added")).len);
+        try testing.expectEqual(0, bench.runtime.calls.count());
     }
 }
 
@@ -919,18 +919,18 @@ test "a stream that ends ends its generation as the format of the provider says"
     _, const whole = try scene.generate(&operator, scene.root);
     const added = try events(arena, whole, "node.added");
 
-    try testing.expectEqual(@as(usize, 1), (try events(arena, whole, "generation.finished")).len);
+    try testing.expectEqual(1, (try events(arena, whole, "generation.finished")).len);
     try testing.expect(!(try get(added[0], &.{ "node", "incomplete" })).bool);
 
     _, const cut = try scene.generate(&operator, (try get(added[0], &.{ "node", "id" })).string);
     const failed = try events(arena, cut, "generation.failed");
     const kept = try events(arena, cut, "node.added");
 
-    try testing.expectEqual(@as(usize, 1), failed.len);
+    try testing.expectEqual(1, failed.len);
     try testing.expectEqualStrings("invalid_response", (try get(failed[0], &.{"category"})).string);
-    try testing.expectEqual(@as(usize, 1), kept.len);
+    try testing.expectEqual(1, kept.len);
     try testing.expect((try get(kept[0], &.{ "node", "incomplete" })).bool);
-    try testing.expectEqual(@as(usize, 0), bench.runtime.calls.count());
+    try testing.expectEqual(0, bench.runtime.calls.count());
 }
 
 /// What a client sends to a runtime layer whose clock and entropy are
@@ -968,7 +968,7 @@ test "a call beyond the bound of the host fails its generation as unavailable" {
     try testing.expect(std.mem.find(u8, lines, "\"id\":4,\"result\":{\"generation\":") != null);
     try testing.expect(std.mem.find(u8, lines, "\"method\":\"generation.failed\"") != null);
     try testing.expect(std.mem.find(u8, lines, "\"category\":\"unavailable\"") != null);
-    try testing.expectEqual(@as(usize, 0), runtime.calls.count());
+    try testing.expectEqual(0, runtime.calls.count());
 }
 
 test "a generation is carried to a provider over HTTP and back" {

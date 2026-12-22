@@ -209,9 +209,9 @@ test "the parts of a node are copied into one allocation, which an arena takes b
 
     const first = try copyParts(arena.allocator(), &parts);
 
-    try testing.expectEqual(@as(usize, 15), first.size);
+    try testing.expectEqual(15, first.size);
     try testing.expectEqualStrings("a thought", first.parts[0].content.text);
-    try testing.expect(first.parts[0].visibility.only[0].eql(author));
+    try testing.expectEqual(author, first.parts[0].visibility.only[0]);
     try testing.expectEqualStrings("Hello.", first.parts[1].content.text);
 
     // The copy shares nothing with its source.
@@ -249,9 +249,9 @@ test "a participant sees the open parts and the parts that name it" {
     const for_author = try project(arena.allocator(), node, .{ .participant = author });
     const for_other = try project(arena.allocator(), node, .{ .participant = other });
 
-    try testing.expectEqual(@as(usize, 2), for_operator.parts.len);
-    try testing.expectEqual(@as(usize, 2), for_author.parts.len);
-    try testing.expectEqual(@as(usize, 1), for_other.parts.len);
+    try testing.expectEqual(2, for_operator.parts.len);
+    try testing.expectEqual(2, for_author.parts.len);
+    try testing.expectEqual(1, for_other.parts.len);
     try testing.expectEqualStrings("Hello.", for_other.parts[0].content.text);
 }
 

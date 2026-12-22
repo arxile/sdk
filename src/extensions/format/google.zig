@@ -88,20 +88,14 @@ fn path(arena: Allocator, model: []const u8) Allocator.Error![]const u8 {
 
     // The writer fails only when its allocator does.
     writer.writeAll("/models/") catch return error.OutOfMemory;
-
-    for (model) |byte| {
-        const plain = std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '.' or byte == '_';
-
-        if (plain) {
-            writer.writeByte(byte) catch return error.OutOfMemory;
-        } else {
-            writer.print("%{X:0>2}", .{byte}) catch return error.OutOfMemory;
-        }
-    }
-
+    std.Uri.Component.percentEncode(writer, model, plain) catch return error.OutOfMemory;
     writer.writeAll(":streamGenerateContent?alt=sse") catch return error.OutOfMemory;
 
     return writer.buffered();
+}
+
+fn plain(byte: u8) bool {
+    return std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '.' or byte == '_';
 }
 
 /// What the format remembers of an answer from event to event.
@@ -403,7 +397,7 @@ test "an answer ends as the reason of its stop says" {
         const text, const expected = case;
         const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(@as(usize, 2), decoded.items.len);
+        try testing.expectEqual(2, decoded.items.len);
         try testing.expectEqualStrings("Good mor", decoded.items[0].delta.text);
         try testing.expectEqualDeep(expected, decoded.items[1]);
     }
@@ -411,7 +405,7 @@ test "an answer ends as the reason of its stop says" {
     // A reason that names none does not end the answer.
     const going = try format.decode(arena.allocator(), "", comptime stopping("FINISH_REASON_UNSPECIFIED"));
 
-    try testing.expectEqual(@as(usize, 1), going.items.len);
+    try testing.expectEqual(1, going.items.len);
 }
 
 test "a request that the provider refused whole, and a fault in the middle of an answer, end it" {
@@ -432,7 +426,7 @@ test "a request that the provider refused whole, and a fault in the middle of an
         const text = try std.mem.concat(arena.allocator(), u8, &.{ "data: ", data, "\n\n", comptime stopping("STOP") });
         const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(@as(usize, 1), decoded.items.len);
+        try testing.expectEqual(1, decoded.items.len);
         try testing.expectEqual(expected, decoded.items[0].failed.category);
     }
 }
@@ -457,20 +451,20 @@ test "an answer says its input once, and nothing after its end" {
         \\
     );
 
-    try testing.expectEqual(@as(usize, 0), silent.items.len);
+    try testing.expectEqual(0, silent.items.len);
 
     const ended = try effects.format.check.read(arena.allocator(), format, &.{
         comptime stopping("STOP") ++ stopping("MAX_TOKENS"),
         comptime stopping("MAX_TOKENS"),
     });
 
-    try testing.expectEqual(@as(usize, 2), ended.len);
-    try testing.expectEqual(.finished, std.meta.activeTag(ended[1]));
+    try testing.expectEqual(2, ended.len);
+    try testing.expectEqual(.finished, ended[1]);
 
     // An answer whose stream stops before it named a reason was cut.
     const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{comptime stopping("FINISH_REASON_UNSPECIFIED")});
 
-    try testing.expectEqual(@as(usize, 2), stopped.len);
+    try testing.expectEqual(2, stopped.len);
     try testing.expectEqual(Category.invalid_response, stopped[1].failed.category);
 }
 

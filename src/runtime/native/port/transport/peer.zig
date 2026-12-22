@@ -55,7 +55,7 @@ pub const Peer = struct {
     /// The task of the peer points to it, so it is set up where it stays.
     /// `behaviors` outlives the peer.
     pub fn start(peer: *Peer, io: Io, behaviors: []const Behavior) !void {
-        const loopback: Io.net.IpAddress = try .parseIp4("127.0.0.1", 0);
+        const loopback: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
 
         peer.* = .{
             .io = io,
@@ -67,9 +67,7 @@ pub const Peer = struct {
         errdefer peer.listener.deinit(io);
         errdefer peer.arena.deinit();
 
-        peer.address = try std.fmt.allocPrint(peer.arena.allocator(), "http://127.0.0.1:{d}", .{
-            peer.listener.socket.address.getPort(),
-        });
+        peer.address = try peer.arena.allocator().print("http://{f}", .{peer.listener.socket.address});
 
         peer.serving = try io.concurrent(run, .{peer});
     }

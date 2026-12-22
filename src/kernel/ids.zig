@@ -33,7 +33,7 @@ pub const Source = struct {
 
         source.block += 1;
 
-        const millis: u48 = @intCast(std.math.clamp(source.now, 0, std.math.maxInt(u48)));
+        const millis = std.math.lossyCast(u48, source.now);
 
         std.mem.writeInt(u48, bytes[0..6], millis, .big);
 
@@ -64,8 +64,8 @@ test "the same time and entropy give the same ids, and each id is new" {
     const a = first.next(NodeId);
     const b = first.next(NodeId);
 
-    try testing.expect(a.eql(second.next(NodeId)));
-    try testing.expect(b.eql(second.next(NodeId)));
+    try testing.expectEqual(second.next(NodeId), a);
+    try testing.expectEqual(second.next(NodeId), b);
     try testing.expect(!a.eql(b));
 }
 

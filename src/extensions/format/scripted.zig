@@ -42,10 +42,8 @@ fn measure(speaker: effects.ParticipantId, turn: effects.Request.Turn) effects.f
         }
     }
 
-    const tokens = len / token_len + @intFromBool(len % token_len != 0);
-
     // A text too long for the count takes more than any window holds.
-    return .{ .tokens = std.math.cast(u32, tokens) orelse std.math.maxInt(u32), .exact = false };
+    return .{ .tokens = std.math.lossyCast(u32, @divCeil(len, token_len)), .exact = false };
 }
 
 /// The generation is left out: it names the call to the runtime layer, and
@@ -88,8 +86,10 @@ fn decode(arena: Allocator, state: []const u8, frames: []const u8) DecodeError!D
     var items: std.ArrayList(effects.Item) = .empty;
     var rest = frames;
 
-    while (std.mem.findScalar(u8, rest, '\n')) |len| {
-        const item = std.json.parseFromSliceLeaky(effects.Item, arena, rest[0..len], .{}) catch |err| switch (err) {
+    while (std.mem.cutScalar(u8, rest, '\n')) |cut| {
+        const line, rest = cut;
+
+        const item = std.json.parseFromSliceLeaky(effects.Item, arena, line, .{}) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.Malformed,
         };
@@ -98,8 +98,6 @@ fn decode(arena: Allocator, state: []const u8, frames: []const u8) DecodeError!D
 
         // What follows the end of an answer is not read.
         if (item.ends()) break;
-
-        rest = rest[len + 1 ..];
     }
 
     return .{ .items = items.items, .state = state };
@@ -180,13 +178,13 @@ test "an answer may say that its reply was cut or how it failed, and nothing aft
 
     const cut = try format.decode(arena.allocator(), "", "{\"input\":12}\n{\"truncated\":{}}\nnot JSON\n");
 
-    try testing.expectEqual(@as(usize, 2), cut.items.len);
-    try testing.expectEqual(@as(u64, 12), cut.items[0].input);
-    try testing.expectEqual(.truncated, std.meta.activeTag(cut.items[1]));
+    try testing.expectEqual(2, cut.items.len);
+    try testing.expectEqual(12, cut.items[0].input);
+    try testing.expectEqual(.truncated, cut.items[1]);
 
     const failed = try effects.format.check.read(arena.allocator(), format, &.{ "{\"failed\":{\"category\":\"rate_limited\"}}\n", "{\"finished\":{}}\n" });
 
-    try testing.expectEqual(@as(usize, 1), failed.len);
+    try testing.expectEqual(1, failed.len);
     try testing.expectEqualDeep(effects.Item{ .failed = .rate_limited }, failed[0]);
 
     const worded = try format.decode(arena.allocator(), "", "{\"failed\":{\"category\":\"refused\",\"message\":\"No.\"}}\n");
@@ -220,12 +218,12 @@ test "a line without its end waits for the rest, and an answer that only stops w
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    try testing.expectEqual(@as(usize, 0), (try format.frame(.start, "not JSON")).done);
-    try testing.expectEqual(@as(usize, 6), (try format.frame(.start, "{}\n{}\nnot JSON")).done);
+    try testing.expectEqual(0, (try format.frame(.start, "not JSON")).done);
+    try testing.expectEqual(6, (try format.frame(.start, "{}\n{}\nnot JSON")).done);
 
     const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{"{\"input\":12}\n{\"finished\":{}}"});
 
-    try testing.expectEqual(@as(usize, 2), stopped.len);
+    try testing.expectEqual(2, stopped.len);
     try testing.expectEqual(effects.Category.invalid_response, stopped[1].failed.category);
 }
 

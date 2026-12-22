@@ -70,10 +70,10 @@ test "a count is a whole number above zero, and anything else is none" {
         \\ "text":"125","absent":null,"nested":{"whole":1}}
     , .{});
 
-    try testing.expectEqual(@as(?u64, 125), count(usage, "whole"));
-    try testing.expectEqual(@as(?u64, 125), count(usage, "pointed"));
-    try testing.expectEqual(@as(?u64, 100), count(usage, "powered"));
-    try testing.expectEqual(@as(?u64, std.math.maxInt(u64)), count(usage, "large"));
+    try testing.expectEqual(125, count(usage, "whole"));
+    try testing.expectEqual(125, count(usage, "pointed"));
+    try testing.expectEqual(100, count(usage, "powered"));
+    try testing.expectEqual(std.math.maxInt(u64), count(usage, "large"));
 
     for ([_][]const u8{ "none", "nought", "below", "under", "broken", "wide", "over", "text", "absent", "nested", "missing" }) |name| {
         try testing.expectEqual(null, count(usage, name));

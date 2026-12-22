@@ -29,52 +29,30 @@ pub fn Id(comptime id_kind: Kind) type {
         }
 
         pub fn toText(id: Self) [text_len]u8 {
-            const digits = "0123456789abcdef";
+            const digits = std.fmt.bytesToHex(id.bytes, .lower);
 
-            var text: [text_len]u8 = undefined;
-            var at: usize = 0;
-
-            for (id.bytes) |byte| {
-                if (std.mem.findScalar(usize, &hyphens, at) != null) {
-                    text[at] = '-';
-                    at += 1;
-                }
-
-                text[at] = digits[byte >> 4];
-                text[at + 1] = digits[byte & 0x0f];
-                at += 2;
-            }
-
-            return text;
+            return digits[0..8].* ++ "-".* ++ digits[8..12].* ++ "-".* ++ digits[12..16].* ++ "-".* ++
+                digits[16..20].* ++ "-".* ++ digits[20..32].*;
         }
 
         pub fn fromText(text: []const u8) ParseError!Self {
             if (text.len != text_len) return error.InvalidId;
 
-            var id: Self = undefined;
-            var at: usize = 0;
-
-            for (&id.bytes) |*byte| {
-                if (std.mem.findScalar(usize, &hyphens, at) != null) {
-                    if (text[at] != '-') return error.InvalidId;
-
-                    at += 1;
-                }
-
-                const high = std.fmt.charToDigit(text[at], 16) catch return error.InvalidId;
-                const low = std.fmt.charToDigit(text[at + 1], 16) catch return error.InvalidId;
-
-                byte.* = high << 4 | low;
-                at += 2;
+            for (hyphens) |at| {
+                if (text[at] != '-') return error.InvalidId;
             }
+
+            const digits = text[0..8].* ++ text[9..13].* ++ text[14..18].* ++ text[19..23].* ++ text[24..36].*;
+
+            var id: Self = undefined;
+
+            _ = std.fmt.hexToBytes(&id.bytes, &digits) catch return error.InvalidId;
 
             return id;
         }
 
         pub fn jsonStringify(id: Self, jw: *std.json.Stringify) std.json.Stringify.Error!void {
-            const text = id.toText();
-
-            try jw.write(@as([]const u8, &text));
+            try jw.write(&id.toText());
         }
 
         /// Without this, a parse from text would take the id as a struct
@@ -123,7 +101,7 @@ test "an id survives its text form" {
     const text = id.toText();
 
     try std.testing.expectEqualStrings("0193a5c0-7e11-7a2b-8f00-deadbeef1234", &text);
-    try std.testing.expect(id.eql(try NodeId.fromText(&text)));
+    try std.testing.expectEqual(try NodeId.fromText(&text), id);
 }
 
 test "malformed text is not an id" {

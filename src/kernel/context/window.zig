@@ -165,7 +165,7 @@ test "a last node above the limit overflows" {
     const window = assemble(&estimates(&.{ 10, 91 }), null, hundred, tenth, .nothing);
 
     try testing.expect(window.overflows);
-    try testing.expectEqual(@as(usize, 1), window.start);
+    try testing.expectEqual(1, window.start);
 
     // Alone on its path it overflows as well.
     try testing.expect(assemble(&estimates(&.{91}), null, hundred, tenth, .nothing).overflows);
@@ -202,7 +202,7 @@ test "a reported input stands for the costs before its node" {
 
     const huge = assemble(&costs, .{ .at = 2, .reported = std.math.maxInt(u64) }, hundred, tenth, .nothing);
 
-    try testing.expectEqual(@as(usize, 2), huge.start);
+    try testing.expectEqual(2, huge.start);
 }
 
 test "a reported input is exact and takes no margin" {
@@ -261,7 +261,7 @@ test "what a format adds is counted beside a reported input" {
 
     const huge = assemble(&costs, .{ .at = 2, .reported = std.math.maxInt(u64) }, hundred, tenth, ten);
 
-    try testing.expectEqual(@as(usize, 2), huge.start);
+    try testing.expectEqual(2, huge.start);
 }
 
 test "a last node fits only with what the format adds to its request" {

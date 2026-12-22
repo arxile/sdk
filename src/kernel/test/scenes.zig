@@ -282,8 +282,8 @@ test "the same inputs give the same state and the same ids" {
         _ = try bench.report(generation, .finished);
     }
 
-    try testing.expect(scene_one.tree.eql(scene_two.tree));
-    try testing.expect((try one.head(scene_one)).eql(try two.head(scene_two)));
+    try testing.expectEqual(scene_two.tree, scene_one.tree);
+    try testing.expectEqual(try two.head(scene_two), try one.head(scene_one));
     try testing.expectEqual(one.kernel.fingerprint(), two.kernel.fingerprint());
 }
 
@@ -311,13 +311,13 @@ test "a participant writes as itself and reads its projection" {
     const read: Command = .{ .@"chat.read" = .{ .chat = scene.chat, .limit = 10 } };
     const for_operator = (try bench.reply(operator, read)).@"chat.read".nodes;
 
-    try testing.expectEqual(@as(usize, 3), for_operator.len);
-    try testing.expectEqual(@as(usize, 2), for_operator[0].parts.len);
-    try testing.expect(for_operator[2].id.eql(scene.root));
+    try testing.expectEqual(3, for_operator.len);
+    try testing.expectEqual(2, for_operator[0].parts.len);
+    try testing.expectEqual(scene.root, for_operator[2].id);
 
     const for_ann = (try bench.reply(ann_side, read)).@"chat.read".nodes;
 
-    try testing.expectEqual(@as(usize, 1), for_ann[0].parts.len);
+    try testing.expectEqual(1, for_ann[0].parts.len);
     try testing.expectEqualStrings("Good morning.", for_ann[0].parts[0].content.text);
 }
 
@@ -330,15 +330,15 @@ test "a streamed generation reaches each receiver as it may see it" {
 
     const thought = try bench.report(generation, delta(0, true, "She is early."));
 
-    try testing.expectEqual(@as(usize, 1), received(thought, operator, .@"generation.delta"));
-    try testing.expectEqual(@as(usize, 0), received(thought, ann_side, .@"generation.delta"));
-    try testing.expectEqual(@as(usize, 0), received(thought, cy_side, .@"generation.delta"));
-    try testing.expectEqual(@as(usize, 0), thought.records.len);
+    try testing.expectEqual(1, received(thought, operator, .@"generation.delta"));
+    try testing.expectEqual(0, received(thought, ann_side, .@"generation.delta"));
+    try testing.expectEqual(0, received(thought, cy_side, .@"generation.delta"));
+    try testing.expectEqual(0, thought.records.len);
 
     const speech = try bench.report(generation, delta(1, false, "Good "));
 
-    try testing.expectEqual(@as(usize, 1), received(speech, operator, .@"generation.delta"));
-    try testing.expectEqual(@as(usize, 1), received(speech, ann_side, .@"generation.delta"));
+    try testing.expectEqual(1, received(speech, operator, .@"generation.delta"));
+    try testing.expectEqual(1, received(speech, ann_side, .@"generation.delta"));
 
     // Ann does not see the thought, so the speech is her first part, and
     // no number is missing where the thought went by.
@@ -346,8 +346,8 @@ test "a streamed generation reaches each receiver as it may see it" {
     const for_operator_delta = try first(speech, operator, .@"generation.delta");
     const before = speech.deliveries[0].event.seq;
 
-    try testing.expectEqual(@as(u32, 0), for_ann_delta.part);
-    try testing.expectEqual(@as(u32, 1), for_operator_delta.part);
+    try testing.expectEqual(0, for_ann_delta.part);
+    try testing.expectEqual(1, for_operator_delta.part);
 
     _ = try bench.report(generation, delta(1, false, "morning."));
 
@@ -370,18 +370,18 @@ test "a streamed generation reaches each receiver as it may see it" {
     const for_ann = (try first(done, ann_side, .@"node.added")).node;
     const finished = try first(done, operator, .@"generation.finished");
 
-    try testing.expectEqual(@as(usize, 2), for_operator.parts.len);
+    try testing.expectEqual(2, for_operator.parts.len);
     try testing.expectEqualStrings("She is early.", for_operator.parts[0].content.text);
     try testing.expectEqualStrings("Good morning.", for_operator.parts[1].content.text);
     try testing.expect(!for_operator.incomplete);
-    try testing.expectEqual(@as(usize, 1), for_ann.parts.len);
+    try testing.expectEqual(1, for_ann.parts.len);
     try testing.expectEqualStrings("Good morning.", for_ann.parts[0].content.text);
-    try testing.expect(finished.node.?.eql(for_operator.id));
+    try testing.expectEqual(for_operator.id, finished.node.?);
 
     // The storage takes the node whole and none of the deltas.
-    try testing.expectEqual(@as(usize, 2), done.records.len);
-    try testing.expectEqual(@as(usize, 2), done.records[0].body.@"node.added".node.parts.len);
-    try testing.expect((try bench.head(scene)).eql(for_operator.id));
+    try testing.expectEqual(2, done.records.len);
+    try testing.expectEqual(2, done.records[0].body.@"node.added".node.parts.len);
+    try testing.expectEqual(for_operator.id, try bench.head(scene));
 }
 
 test "the request for a generation carries the path as the speaker sees it" {
@@ -404,11 +404,11 @@ test "the request for a generation carries the path as the speaker sees it" {
     const started = try bench.send(operator, scene.start(try bench.head(scene), scene.cy, roomy));
     const request = started.effects[0].generate;
 
-    try testing.expect(request.speaker.eql(scene.cy));
-    try testing.expectEqual(@as(usize, 2), request.transcript.len);
+    try testing.expectEqual(scene.cy, request.speaker);
+    try testing.expectEqual(2, request.transcript.len);
     try testing.expectEqualStrings("Ann", request.transcript[0].name);
     try testing.expectEqualStrings("Bo", request.transcript[1].name);
-    try testing.expectEqual(@as(usize, 1), request.transcript[1].parts.len);
+    try testing.expectEqual(1, request.transcript[1].parts.len);
     try testing.expectEqualStrings("Good morning.", request.transcript[1].parts[0].content.text);
 }
 
@@ -426,18 +426,18 @@ test "a canceled generation keeps the text it received and none when none arrive
     const stopped = try first(canceled, operator, .@"generation.canceled");
 
     try testing.expect(canceled.answer.? == .reply);
-    try testing.expect(canceled.effects[0].cancel.generation.eql(generation));
+    try testing.expectEqual(generation, canceled.effects[0].cancel.generation);
     try testing.expect(kept.incomplete);
     try testing.expectEqualStrings("Good mor", kept.parts[0].content.text);
-    try testing.expect(stopped.node.?.eql(kept.id));
+    try testing.expectEqual(kept.id, stopped.node.?);
 
     const empty = try scene.generate(&bench, scene.bo);
     const again = try bench.send(operator, .{ .@"generation.cancel" = .{ .generation = empty } });
     const nothing = try first(again, operator, .@"generation.canceled");
 
     try testing.expectEqual(null, nothing.node);
-    try testing.expectEqual(@as(usize, 0), received(again, operator, .@"node.added"));
-    try testing.expect((try bench.head(scene)).eql(kept.id));
+    try testing.expectEqual(0, received(again, operator, .@"node.added"));
+    try testing.expectEqual(kept.id, try bench.head(scene));
 }
 
 test "a failed generation keeps its text and names why it failed" {
@@ -454,13 +454,13 @@ test "a failed generation keeps its text and names why it failed" {
     const kept = (try first(failed, operator, .@"node.added")).node;
 
     try testing.expectEqual(.rate_limited, told.category);
-    try testing.expect(told.node.?.eql(kept.id));
+    try testing.expectEqual(kept.id, told.node.?);
     try testing.expect(kept.incomplete);
 
     const late = try bench.report(generation, delta(0, false, " morning."));
 
-    try testing.expectEqual(@as(usize, 0), late.deliveries.len);
-    try testing.expectEqual(@as(usize, 0), late.records.len);
+    try testing.expectEqual(0, late.deliveries.len);
+    try testing.expectEqual(0, late.records.len);
 }
 
 test "what a provider says of a fault goes to an operator alone, cut where a character ends" {
@@ -506,8 +506,8 @@ test "a format that breaks the order of the parts ends the generation" {
 
     try testing.expectEqual(.invalid_response, told.category);
     try testing.expectEqual(null, told.node);
-    try testing.expect(broken.effects[0].cancel.generation.eql(generation));
-    try testing.expect((try bench.head(scene)).eql(scene.root));
+    try testing.expectEqual(generation, broken.effects[0].cancel.generation);
+    try testing.expectEqual(scene.root, try bench.head(scene));
 }
 
 test "a stale head is a conflict and a generating chat is busy" {
@@ -519,7 +519,7 @@ test "a stale head is a conflict and a generating chat is busy" {
     const stale = try bench.refusal(ann_side, scene.say(scene.root, scene.ann, "Hello again."));
 
     try testing.expectEqual(.conflict, stale.code);
-    try testing.expect(stale.head.?.eql(said));
+    try testing.expectEqual(said, stale.head.?);
 
     _ = try scene.generate(&bench, scene.bo);
 
@@ -587,9 +587,9 @@ test "a refused command leaves the state as it was" {
         const output = try bench.send(connection, command);
 
         try testing.expectEqual(code, output.answer.?.refused.code);
-        try testing.expectEqual(@as(usize, 0), output.deliveries.len);
-        try testing.expectEqual(@as(usize, 0), output.records.len);
-        try testing.expectEqual(@as(usize, 0), output.effects.len);
+        try testing.expectEqual(0, output.deliveries.len);
+        try testing.expectEqual(0, output.records.len);
+        try testing.expectEqual(0, output.effects.len);
         try testing.expectEqual(before, bench.kernel.fingerprint());
     }
 }
@@ -611,8 +611,8 @@ test "a tree is hidden from a participant of another tree" {
 
     const said = try bench.send(ann_side, scene.say(scene.root, scene.ann, "Hello."));
 
-    try testing.expectEqual(@as(usize, 1), received(said, operator, .@"node.added"));
-    try testing.expectEqual(@as(usize, 1), received(said, cy_side, .@"node.added"));
+    try testing.expectEqual(1, received(said, operator, .@"node.added"));
+    try testing.expectEqual(1, received(said, cy_side, .@"node.added"));
 }
 
 test "a connection opened twice keeps its role" {
@@ -672,8 +672,8 @@ test "a generation that produced no text adds no node" {
 
     try testing.expectEqual(null, finished.node);
     try testing.expect(!finished.cut);
-    try testing.expectEqual(@as(usize, 0), done.records.len);
-    try testing.expect((try bench.head(scene)).eql(scene.root));
+    try testing.expectEqual(0, done.records.len);
+    try testing.expectEqual(scene.root, try bench.head(scene));
 
     // The chat is free again.
     _ = try scene.annSays(&bench, "Hello?");
@@ -690,8 +690,8 @@ test "a reply that the provider cut before any text finishes with no node and sa
 
     try testing.expectEqual(null, finished.node);
     try testing.expect(finished.cut);
-    try testing.expectEqual(@as(usize, 0), received(done, operator, .@"generation.failed"));
-    try testing.expect((try bench.head(scene)).eql(scene.root));
+    try testing.expectEqual(0, received(done, operator, .@"generation.failed"));
+    try testing.expectEqual(scene.root, try bench.head(scene));
 }
 
 test "a reply that the provider cut finishes with its node marked incomplete" {
@@ -711,19 +711,19 @@ test "a reply that the provider cut finishes with its node marked incomplete" {
     const finished = try first(done, operator, .@"generation.finished");
     const node = (try first(done, operator, .@"node.added")).node;
 
-    try testing.expect(finished.node.?.eql(node.id));
+    try testing.expectEqual(node.id, finished.node.?);
     try testing.expect(finished.cut);
     try testing.expect(node.incomplete);
-    try testing.expectEqual(@as(usize, 0), received(done, operator, .@"generation.failed"));
-    try testing.expect((try bench.head(scene)).eql(node.id));
+    try testing.expectEqual(0, received(done, operator, .@"generation.failed"));
+    try testing.expectEqual(node.id, try bench.head(scene));
 
     // The request that continues the reply says that it was cut.
     const next = try bench.send(operator, scene.start(node.id, scene.bo, roomy));
     const transcript = next.effects[0].generate.transcript;
 
-    try testing.expectEqual(@as(usize, 1), transcript.len);
+    try testing.expectEqual(1, transcript.len);
     try testing.expect(transcript[0].incomplete);
-    try testing.expect(transcript[0].author.eql(scene.bo));
+    try testing.expectEqual(scene.bo, transcript[0].author);
 }
 
 test "a delta without text is a fault of the format" {
@@ -819,27 +819,27 @@ test "the requests of a session grow until a cut and grow again from it" {
     // Each request continues the one before it, node for node.
     for (answered[0..3], [_]usize{ 1, 3, 5 }, [_]u64{ 20, 50, 80 }) |reply, turns, estimate| {
         try testing.expectEqual(turns, reply.turns);
-        try testing.expectEqual(@as(u8, 'a'), reply.opens[0]);
-        try testing.expect(reply.provenance.first.?.eql(said[0]));
+        try testing.expectEqual('a', reply.opens[0]);
+        try testing.expectEqual(said[0], reply.provenance.first.?);
         try testing.expectEqual(estimate, reply.provenance.input.?.estimate);
         try testing.expectEqual(null, reply.provenance.input.?.reported);
     }
 
     // The cut leaves the kept share, and it lands on a node.
-    try testing.expectEqual(@as(usize, 3), answered[3].turns);
-    try testing.expectEqual(@as(u8, 'c'), answered[3].opens[0]);
-    try testing.expect(answered[3].provenance.first.?.eql(said[2]));
-    try testing.expectEqual(@as(u64, 50), answered[3].provenance.input.?.estimate);
+    try testing.expectEqual(3, answered[3].turns);
+    try testing.expectEqual('c', answered[3].opens[0]);
+    try testing.expectEqual(said[2], answered[3].provenance.first.?);
+    try testing.expectEqual(50, answered[3].provenance.input.?.estimate);
 
     // The next request begins where the cut left the window.
     _ = try scene.annSays(&bench, comptime filled('e', 20));
 
     const next = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
-    try testing.expectEqual(@as(usize, 5), next.turns);
-    try testing.expectEqual(@as(u8, 'c'), next.opens[0]);
-    try testing.expect(next.provenance.first.?.eql(said[2]));
-    try testing.expectEqual(@as(u64, 80), next.provenance.input.?.estimate);
+    try testing.expectEqual(5, next.turns);
+    try testing.expectEqual('c', next.opens[0]);
+    try testing.expectEqual(said[2], next.provenance.first.?);
+    try testing.expectEqual(80, next.provenance.input.?.estimate);
 }
 
 test "a chat moved back takes the window that its own path records" {
@@ -865,9 +865,9 @@ test "a chat moved back takes the window that its own path records" {
 
     const forked = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
-    try testing.expectEqual(@as(usize, 5), forked.turns);
-    try testing.expectEqual(@as(u8, 'c'), forked.opens[0]);
-    try testing.expect(forked.provenance.first.?.eql(said[2]));
+    try testing.expectEqual(5, forked.turns);
+    try testing.expectEqual('c', forked.opens[0]);
+    try testing.expectEqual(said[2], forked.provenance.first.?);
 
     // At Bo's second answer nothing was cut yet, and the path from there
     // knows nothing of the cut that came later on the other branch.
@@ -881,10 +881,10 @@ test "a chat moved back takes the window that its own path records" {
 
     const branched = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
-    try testing.expectEqual(@as(usize, 5), branched.turns);
-    try testing.expectEqual(@as(u8, 'a'), branched.opens[0]);
-    try testing.expect(branched.provenance.first.?.eql(said[0]));
-    try testing.expectEqual(@as(u64, 80), branched.provenance.input.?.estimate);
+    try testing.expectEqual(5, branched.turns);
+    try testing.expectEqual('a', branched.opens[0]);
+    try testing.expectEqual(said[0], branched.provenance.first.?);
+    try testing.expectEqual(80, branched.provenance.input.?.estimate);
 }
 
 test "a copy of a generated node is passed over for its window" {
@@ -919,10 +919,10 @@ test "a copy of a generated node is passed over for its window" {
     // turns, and one from the root would be cut.
     const next = try scene.answer(&bench, scene.bo, tight, "Hm.");
 
-    try testing.expectEqual(@as(usize, 6), next.turns);
-    try testing.expectEqual(@as(u8, 'c'), next.opens[0]);
-    try testing.expect(next.provenance.first.?.eql(said[2]));
-    try testing.expectEqual(@as(u64, 87), next.provenance.input.?.estimate);
+    try testing.expectEqual(6, next.turns);
+    try testing.expectEqual('c', next.opens[0]);
+    try testing.expectEqual(said[2], next.provenance.first.?);
+    try testing.expectEqual(87, next.provenance.input.?.estimate);
 }
 
 test "a window begins where the last request of its own speaker did" {
@@ -935,17 +935,17 @@ test "a window begins where the last request of its own speaker did" {
     // Cy has made no request on this path, so hers holds all of it.
     const for_cy = try scene.answer(&bench, scene.cy, roomy, "0123456789");
 
-    try testing.expectEqual(@as(usize, 8), for_cy.turns);
-    try testing.expect(for_cy.provenance.first.?.eql(said[0]));
+    try testing.expectEqual(8, for_cy.turns);
+    try testing.expectEqual(said[0], for_cy.provenance.first.?);
 
     // Cy's answer is the nearest generated node, and Bo's window still
     // begins where his own last request did.
     const for_bo = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
-    try testing.expectEqual(@as(usize, 5), for_bo.turns);
-    try testing.expectEqual(@as(u8, 'c'), for_bo.opens[0]);
-    try testing.expect(for_bo.provenance.first.?.eql(said[2]));
-    try testing.expectEqual(@as(u64, 70), for_bo.provenance.input.?.estimate);
+    try testing.expectEqual(5, for_bo.turns);
+    try testing.expectEqual('c', for_bo.opens[0]);
+    try testing.expectEqual(said[2], for_bo.provenance.first.?);
+    try testing.expectEqual(70, for_bo.provenance.input.?.estimate);
 }
 
 test "the input a provider reported stands for the estimates in the next total" {
@@ -967,7 +967,7 @@ test "the input a provider reported stands for the estimates in the next total" 
     // Thirty for what the first request held, and thirty estimated since.
     const two = try scene.answerReporting(&bench, scene.bo, tight, "0123456789", &.{75});
 
-    try testing.expectEqual(@as(usize, 3), two.turns);
+    try testing.expectEqual(3, two.turns);
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 60, .reported = 75 }, two.provenance.input.?);
 
     _ = try scene.annSays(&bench, comptime filled('c', 20));
@@ -977,9 +977,9 @@ test "the input a provider reported stands for the estimates in the next total" 
     // cut, and what is left is counted in estimates again.
     const three = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
-    try testing.expectEqual(@as(usize, 3), three.turns);
-    try testing.expectEqual(@as(u8, 'b'), three.opens[0]);
-    try testing.expect(three.provenance.first.?.eql(second));
+    try testing.expectEqual(3, three.turns);
+    try testing.expectEqual('b', three.opens[0]);
+    try testing.expectEqual(second, three.provenance.first.?);
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 50, .reported = null }, three.provenance.input.?);
 }
 
@@ -999,7 +999,7 @@ test "a reported input is counted from its node past what the speaker does not s
 
     const answered = try scene.answerReporting(&bench, scene.bo, tight, "0123456789", &.{30});
 
-    try testing.expectEqual(@as(usize, 1), answered.turns);
+    try testing.expectEqual(1, answered.turns);
 
     _ = try bench.reply(operator, .{ .@"node.append" = .{ .chat = scene.chat, .expect = answered.node, .author = scene.ann, .parts = aside } });
     _ = try scene.annSays(&bench, comptime filled('b', 20));
@@ -1008,9 +1008,9 @@ test "a reported input is counted from its node past what the speaker does not s
     // for her second line.
     const next = try scene.answer(&bench, scene.bo, tight, "0123456789");
 
-    try testing.expectEqual(@as(usize, 3), next.turns);
-    try testing.expectEqual(@as(u64, 60), next.provenance.input.?.estimate);
-    try testing.expect(next.provenance.first.?.eql(hello));
+    try testing.expectEqual(3, next.turns);
+    try testing.expectEqual(60, next.provenance.input.?.estimate);
+    try testing.expectEqual(hello, next.provenance.first.?);
 }
 
 test "a reported input stays with the node its generation leaves" {
@@ -1027,7 +1027,7 @@ test "a reported input stays with the node its generation leaves" {
     const node = (try first(canceled, operator, .@"node.added")).node;
 
     try testing.expect(node.incomplete);
-    try testing.expectEqual(@as(?u64, 40), node.provenance.?.input.?.reported);
+    try testing.expectEqual(40, node.provenance.?.input.?.reported);
 
     // A generation that leaves no node leaves no record of its request.
     const empty = try scene.generate(&bench, scene.bo);
@@ -1036,8 +1036,8 @@ test "a reported input stays with the node its generation leaves" {
 
     const done = try bench.report(empty, .finished);
 
-    try testing.expectEqual(@as(usize, 0), done.records.len);
-    try testing.expect((try bench.head(scene)).eql(node.id));
+    try testing.expectEqual(0, done.records.len);
+    try testing.expectEqual(node.id, try bench.head(scene));
 
     // A report after the end is late and changes nothing.
     const before = bench.kernel.fingerprint();
@@ -1063,19 +1063,19 @@ test "a preview names what a generation then sends and changes nothing" {
     const output = try bench.send(operator, scene.preview(scene.bo, tight));
     const previewed = output.answer.?.reply.@"generation.preview";
 
-    try testing.expectEqual(@as(usize, 0), output.deliveries.len);
-    try testing.expectEqual(@as(usize, 0), output.records.len);
-    try testing.expectEqual(@as(usize, 0), output.effects.len);
+    try testing.expectEqual(0, output.deliveries.len);
+    try testing.expectEqual(0, output.records.len);
+    try testing.expectEqual(0, output.effects.len);
     try testing.expectEqual(before, bench.kernel.fingerprint());
 
-    try testing.expect(answered[3].provenance.first.?.eql(said[2]));
-    try testing.expectEqual(@as(u64, 3), previewed.entered);
-    try testing.expectEqual(@as(u64, 3), previewed.cut);
-    try testing.expectEqual(@as(u64, 50), previewed.total);
-    try testing.expectEqual(@as(u64, 90), previewed.limit);
+    try testing.expectEqual(said[2], answered[3].provenance.first.?);
+    try testing.expectEqual(3, previewed.entered);
+    try testing.expectEqual(3, previewed.cut);
+    try testing.expectEqual(50, previewed.total);
+    try testing.expectEqual(90, previewed.limit);
     try testing.expect(previewed.estimated);
     try testing.expect(!previewed.overflows);
-    try testing.expect(previewed.first.?.eql(answered[3].node));
+    try testing.expectEqual(answered[3].node, previewed.first.?);
 
     // The reply lies in the arena that the next step takes back.
     const entered = previewed.entered;
@@ -1084,7 +1084,7 @@ test "a preview names what a generation then sends and changes nothing" {
 
     try testing.expectEqual(entered, sent.turns);
     try testing.expectEqual(total, sent.provenance.input.?.estimate);
-    try testing.expect(sent.provenance.first.?.eql(answered[3].node));
+    try testing.expectEqual(answered[3].node, sent.provenance.first.?);
 }
 
 test "a preview answers for a busy chat and tells of an overflow" {
@@ -1098,18 +1098,18 @@ test "a preview answers for a busy chat and tells of an overflow" {
 
     const whole = (try bench.reply(operator, scene.preview(scene.cy, roomy))).@"generation.preview";
 
-    try testing.expectEqual(@as(u64, 1), whole.entered);
-    try testing.expectEqual(@as(u64, 0), whole.cut);
-    try testing.expectEqual(@as(u64, 20), whole.total);
-    try testing.expect(whole.first.?.eql(said));
+    try testing.expectEqual(1, whole.entered);
+    try testing.expectEqual(0, whole.cut);
+    try testing.expectEqual(20, whole.total);
+    try testing.expectEqual(said, whole.first.?);
 
     // A rest of ten tokens, of which one is held back.
     const small = (try bench.reply(operator, scene.preview(scene.cy, .{ .window = 20, .reserve = 10 }))).@"generation.preview";
 
     try testing.expect(small.overflows);
-    try testing.expectEqual(@as(u64, 9), small.limit);
-    try testing.expectEqual(@as(u64, 20), small.total);
-    try testing.expect(small.first.?.eql(said));
+    try testing.expectEqual(9, small.limit);
+    try testing.expectEqual(20, small.total);
+    try testing.expectEqual(said, small.first.?);
 }
 
 test "a last node larger than the limit ends the generation before any call" {
@@ -1125,18 +1125,18 @@ test "a last node larger than the limit ends the generation before any call" {
     const started = try first(output, operator, .@"generation.started");
     const failed = try first(output, ann_side, .@"generation.failed");
 
-    try testing.expect(output.answer.?.reply.@"generation.start".generation.eql(started.generation));
-    try testing.expect(failed.generation.eql(started.generation));
+    try testing.expectEqual(started.generation, output.answer.?.reply.@"generation.start".generation);
+    try testing.expectEqual(started.generation, failed.generation);
     try testing.expectEqual(.context_overflow, failed.category);
     try testing.expectEqual(null, failed.node);
-    try testing.expectEqual(@as(usize, 0), output.effects.len);
-    try testing.expectEqual(@as(usize, 0), output.records.len);
+    try testing.expectEqual(0, output.effects.len);
+    try testing.expectEqual(0, output.records.len);
     try testing.expectEqual(before, bench.kernel.fingerprint());
 
     // The chat is free, and a budget that holds the node is taken.
     const fits = try bench.send(operator, scene.start(said, scene.bo, .{ .window = 33, .reserve = 10 }));
 
-    try testing.expectEqual(@as(usize, 1), fits.effects[0].generate.transcript.len);
+    try testing.expectEqual(1, fits.effects[0].generate.transcript.len);
 }
 
 test "what a format adds to a request is counted, and alone can be more than the limit" {
@@ -1154,26 +1154,26 @@ test "what a format adds to a request is counted, and alone can be more than the
 
     try testing.expect(empty.overflows);
     try testing.expectEqual(null, empty.first);
-    try testing.expectEqual(@as(u64, 0), empty.entered);
-    try testing.expectEqual(@as(u64, 5), empty.total);
+    try testing.expectEqual(0, empty.entered);
+    try testing.expectEqual(5, empty.total);
 
     const output = try bench.send(operator, scene.start(scene.root, scene.bo, narrow));
     const failed = try first(output, operator, .@"generation.failed");
 
     try testing.expectEqual(.context_overflow, failed.category);
-    try testing.expectEqual(@as(usize, 0), output.effects.len);
+    try testing.expectEqual(0, output.effects.len);
 
     // A request that fits records its count with what the format adds.
     _ = try scene.annSays(&bench, comptime filled('a', 20));
 
     const whole = (try bench.reply(operator, scene.preview(scene.bo, roomy))).@"generation.preview";
 
-    try testing.expectEqual(@as(u64, 25), whole.total);
+    try testing.expectEqual(25, whole.total);
     try testing.expect(whole.estimated);
 
     const sent = try scene.answer(&bench, scene.bo, roomy, "0123456789");
 
-    try testing.expectEqual(@as(u64, 25), sent.provenance.input.?.estimate);
+    try testing.expectEqual(25, sent.provenance.input.?.estimate);
 }
 
 test "a speaker that sees no node of the path is called with an empty history" {
@@ -1192,17 +1192,17 @@ test "a speaker that sees no node of the path is called with an empty history" {
     // A reserve one below the window leaves a rest, and nothing fills it.
     const alone = try scene.answer(&bench, scene.cy, .{ .window = 8, .reserve = 7 }, "Anyone?");
 
-    try testing.expectEqual(@as(usize, 0), alone.turns);
+    try testing.expectEqual(0, alone.turns);
     try testing.expectEqual(null, alone.provenance.first);
-    try testing.expectEqual(@as(u64, 0), alone.provenance.input.?.estimate);
+    try testing.expectEqual(0, alone.provenance.input.?.estimate);
 
     // A request that held no node recorded none, and the next one begins
     // at the first node its speaker sees.
     const next = try scene.answer(&bench, scene.cy, roomy, "Hello?");
 
-    try testing.expectEqual(@as(usize, 1), next.turns);
+    try testing.expectEqual(1, next.turns);
     try testing.expectEqualStrings("Anyone?", next.opens);
-    try testing.expect(next.provenance.first.?.eql(alone.node));
+    try testing.expectEqual(alone.node, next.provenance.first.?);
 }
 
 test "a node costs each speaker what that speaker sees of it" {
@@ -1223,13 +1223,13 @@ test "a node costs each speaker what that speaker sees of it" {
 
     const for_cy = try scene.answer(&bench, scene.cy, roomy, "Morning.");
 
-    try testing.expectEqual(@as(u64, 13), for_cy.provenance.input.?.estimate);
+    try testing.expectEqual(13, for_cy.provenance.input.?.estimate);
 
     _ = try bench.reply(operator, .{ .@"chat.move" = .{ .chat = scene.chat, .expect = for_cy.node, .to = spoken } });
 
     const for_bo = try scene.answer(&bench, scene.bo, roomy, "Well.");
 
-    try testing.expectEqual(@as(u64, 26), for_bo.provenance.input.?.estimate);
+    try testing.expectEqual(26, for_bo.provenance.input.?.estimate);
 }
 
 test "what a provenance tells of its request reaches an operator and not another participant" {
