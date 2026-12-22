@@ -4,25 +4,28 @@
 
 const id = @import("../id.zig");
 
-pub const Code = enum {
+/// The value of each is its number in JSON-RPC. The specification reserves
+/// -32700 and the numbers from -32600 to -32603 for the meanings they have
+/// here, and the range from -32000 to -32099 for the server's own.
+pub const Code = enum(i32) {
     /// The line is not JSON.
-    parse_error,
+    parse_error = -32700,
     /// The line is JSON and not a request.
-    invalid_request,
-    unknown_command,
-    invalid_params,
+    invalid_request = -32600,
+    unknown_command = -32601,
+    invalid_params = -32602,
     /// The role of the connection does not allow the command.
-    forbidden,
+    forbidden = -32001,
     /// The command names something that does not exist.
-    not_found,
+    not_found = -32002,
     /// The head is not the expected one.
-    conflict,
+    conflict = -32003,
     /// The chat is generating.
-    busy,
+    busy = -32004,
     /// The tree holds as much as it may.
-    full,
+    full = -32005,
     /// The core failed on its own account, and the state is as it was.
-    failed,
+    failed = -32603,
 };
 
 pub const Failure = struct {

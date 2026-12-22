@@ -15,7 +15,7 @@ const Event = event.Event;
 const Failure = failure.Failure;
 const Reply = command.Reply;
 
-pub const jsonrpc = "2.0";
+pub const jsonrpc: []const u8 = "2.0";
 
 /// The id of a request, echoed in its response.
 pub const RequestId = union(enum) {
@@ -45,7 +45,7 @@ pub const Diagnostics = struct {
 
 /// How deep the values of a request may nest. The deepest request of the
 /// protocol nests six levels.
-pub const max_depth = 16;
+pub const max_depth: usize = 16;
 
 /// Decodes one request. The result lives in `arena` and keeps no pointer
 /// into `line`. A request is taken only in the form the protocol writes:
@@ -212,30 +212,13 @@ pub fn encodeFailure(writer: *std.Io.Writer, request_id: ?RequestId, refused: Fa
     try jw.objectField("error");
     try jw.beginObject();
     try jw.objectField("code");
-    try jw.write(numericCode(refused.code));
+    try jw.write(@backingInt(refused.code));
     try jw.objectField("message");
     try jw.write(@tagName(refused.code));
     try jw.objectField("data");
     try jw.write(refused);
     try jw.endObject();
     try jw.endObject();
-}
-
-/// The specification reserves the first five numbers for these meanings
-/// and the range from -32000 to -32099 for the server's own.
-fn numericCode(code: failure.Code) i32 {
-    return switch (code) {
-        .parse_error => -32700,
-        .invalid_request => -32600,
-        .unknown_command => -32601,
-        .invalid_params => -32602,
-        .failed => -32603,
-        .forbidden => -32001,
-        .not_found => -32002,
-        .conflict => -32003,
-        .busy => -32004,
-        .full => -32005,
-    };
 }
 
 pub fn encodeEvent(writer: *std.Io.Writer, occurred: Event) std.Io.Writer.Error!void {

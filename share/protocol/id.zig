@@ -16,10 +16,10 @@ pub fn Id(comptime id_kind: Kind) type {
 
         const Self = @This();
 
-        pub const kind = id_kind;
+        pub const kind: Kind = id_kind;
 
         /// The length of the canonical text: 32 digits and four hyphens.
-        pub const text_len = 36;
+        pub const text_len: usize = 36;
 
         /// The offsets of the hyphens in the canonical text.
         const hyphens = [_]usize{ 8, 13, 18, 23 };
