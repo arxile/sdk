@@ -13,6 +13,7 @@ const source = struct {
 
     const docs = "tests/docs.zig";
     const imports = "tests/imports.zig";
+    const limit = "tests/limit.zig";
     const purity = "tests/purity.zig";
 };
 
@@ -161,19 +162,30 @@ pub fn build(b: *std.Build) void {
     check_step.dependOn(&docs.step);
 
     addPurityCheck(b, test_step, check_step);
-    addScenarios(b, test_step, cli);
+    addScenarios(b, test_step, check_step, cli);
 }
 
 /// The sessions of the command-line client, a directory each: the script
 /// of the provider, the lines a client sends, and the lines it must receive.
 const scenarios_path = "tests/scenarios";
 
-/// Feeds each session to the command-line client and compares what it
-/// writes. A fixed time and seed make the run repeat byte for byte. The
-/// sessions are found and not listed, so the build is configured anew when
-/// one appears or goes.
-fn addScenarios(b: *std.Build, test_step: *std.Build.Step, cli: *std.Build.Step.Compile) void {
+/// Feeds each session to the command-line client, under a limit of time, and
+/// compares what it writes. A fixed time and seed make the run repeat byte
+/// for byte. The sessions are found and not listed, so the build is
+/// configured anew when one appears or goes.
+fn addScenarios(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Build.Step, cli: *std.Build.Step.Compile) void {
     const io = b.graph.io;
+
+    const limit = b.addExecutable(.{
+        .name = "limit",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path(source.limit),
+            .target = b.graph.host,
+            .optimize = .debug,
+        }),
+    });
+
+    check_step.dependOn(&limit.step);
 
     b.dependOnDirectoryContents(b.path(scenarios_path));
 
@@ -188,9 +200,10 @@ fn addScenarios(b: *std.Build, test_step: *std.Build.Step, cli: *std.Build.Step.
 
         const session = b.path(b.pathJoin(&.{ scenarios_path, entry.name }));
 
-        const run = b.addRunArtifact(cli);
+        const run = b.addRunArtifact(limit);
 
         run.setName(b.fmt("scenario {s}", .{entry.name}));
+        run.addArtifactArg2(cli, .{});
         run.addArgs(&.{ "--time", "1700000000000", "--seed", "1", "--script" });
         run.addFileArg2(session.path(b, "script.json"), .{});
         run.setStdIn(.{ .lazy_path = session.path(b, "input.jsonl") });
@@ -246,5 +259,6 @@ fn addPurityCheck(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Bu
 
     test_step.dependOn(&run.step);
     test_step.dependOn(&b.addRunArtifact(imports_tests).step);
+    check_step.dependOn(&imports_tests.step);
     check_step.dependOn(&linked.step);
 }
