@@ -62,9 +62,7 @@ pub const Walk = struct {
 
         for (elements, taken) |element, *copy| copy.* = try walk.take(element);
 
-        if (@typeInfo(Element) == .@"struct" and @hasField(Element, "id")) {
-            if (@FieldType(Element, "id") == ?ElementId) try walk.identify(Element, taken);
-        }
+        if (@typeInfo(Element) == .@"struct" and @hasField(Element, "id")) try walk.identify(Element, taken);
 
         return taken;
     }

@@ -179,16 +179,16 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
         return finish(step, running, .{ .failed = .invalid_response });
     }
 
-    if (opens) {
-        try running.parts.ensureUnusedCapacity(gpa, 1);
-    } else {
-        try running.parts.items[delta.part].text.ensureUnusedCapacity(gpa, delta.text.len);
-    }
-
+    // The text of a part that opens.
     var first: std.ArrayList(u8) = .empty;
     errdefer first.deinit(gpa);
 
-    if (opens) try first.appendSlice(gpa, delta.text);
+    if (opens) {
+        try running.parts.ensureUnusedCapacity(gpa, 1);
+        try first.appendSlice(gpa, delta.text);
+    } else {
+        try running.parts.items[delta.part].text.ensureUnusedCapacity(gpa, delta.text.len);
+    }
 
     // A receiver that does not see the hidden parts counts only the open
     // ones, as it will find them in the node.
