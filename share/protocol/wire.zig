@@ -84,7 +84,12 @@ fn depth(comptime T: type) usize {
 /// type than its field are refused, so that no client comes to rely on a
 /// form that a later version could not keep.
 pub fn decode(arena: std.mem.Allocator, line: []const u8, diagnostics: *Diagnostics) DecodeError!Request {
-    try checkDepth(arena, line);
+    const shallow = nestsWithin(arena, line, max_depth) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.ParseError,
+    };
+
+    if (!shallow) return error.InvalidRequest;
 
     const value = std.json.parseFromSliceLeaky(std.json.Value, arena, line, .{
         .allocate = .alloc_always,
@@ -134,22 +139,20 @@ pub fn decode(arena: std.mem.Allocator, line: []const u8, diagnostics: *Diagnost
     }
 }
 
-/// The parser of the standard library keeps a stack for the whole depth of
-/// a value and has no bound for it, so that a short line of brackets takes
-/// hundreds of times its size in memory. This reads the line once more
-/// first and refuses one that nests too deep.
-fn checkDepth(arena: std.mem.Allocator, line: []const u8) DecodeError!void {
-    var scanner: std.json.Scanner = .initCompleteInput(arena, line);
+/// Whether the values of a JSON text nest no deeper than `most`. The parser
+/// of the standard library has no bound for the depth and keeps a stack for
+/// all of it, so that a short line of brackets takes hundreds of times its
+/// size in memory, and its writer panics at a value that is deeper than it
+/// has room for. This reads the text once and keeps nothing of it.
+pub fn nestsWithin(arena: std.mem.Allocator, text: []const u8, most: usize) std.json.Scanner.NextError!bool {
+    var scanner: std.json.Scanner = .initCompleteInput(arena, text);
     defer scanner.deinit();
 
     while (true) {
-        const token = scanner.next() catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.ParseError,
-        };
+        const token = try scanner.next();
 
-        if (scanner.stackHeight() > max_depth) return error.InvalidRequest;
-        if (token == .end_of_document) return;
+        if (scanner.stackHeight() > most) return false;
+        if (token == .end_of_document) return true;
     }
 }
 

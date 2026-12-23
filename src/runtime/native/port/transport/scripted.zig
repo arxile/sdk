@@ -33,6 +33,10 @@ pub const Answer = []const Step;
 
 pub const ParseError = error{InvalidScript} || Allocator.Error;
 
+/// How deep a script may nest. What it sends is written anew, and the writer
+/// of the standard library has room for so many levels.
+const max_depth: usize = 256;
+
 /// Reads a script: a JSON array of answers, each an array of steps. A step
 /// is `{"send": value}`, which sends the value as one line of JSON, or
 /// `{"text": string}`, which sends the string as it is, or `{"hold":{}}`,
@@ -46,6 +50,13 @@ pub fn parse(arena: Allocator, text: []const u8) ParseError![]const Answer {
         fail: Category,
         refuse: Event.Refused,
     };
+
+    const shallow = protocol.wire.nestsWithin(arena, text, max_depth) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidScript,
+    };
+
+    if (!shallow) return error.InvalidScript;
 
     const written = std.json.parseFromSliceLeaky([]const []const Written, arena, text, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -214,6 +225,20 @@ test "what is not a script is refused" {
     for (invalid) |text| {
         try testing.expectError(error.InvalidScript, parse(arena.allocator(), text));
     }
+}
+
+test "a script nests as deep as what it sends can be written, and no deeper" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    // The script, the answer, and the step lie around what is sent.
+    const open: [max_depth - 3]u8 = @splat('[');
+    const close: [max_depth - 3]u8 = @splat(']');
+
+    const script = try parse(arena.allocator(), "[[{\"send\":" ++ open ++ close ++ "}]]");
+
+    try testing.expectEqualStrings(open ++ close ++ "\n", script[0][0].chunk);
+    try testing.expectError(error.InvalidScript, parse(arena.allocator(), "[[{\"send\":[" ++ open ++ close ++ "]}]]"));
 }
 
 test "an answer runs to its hold, and past it once released" {
