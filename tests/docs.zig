@@ -5,6 +5,7 @@
 //! it.
 
 const std = @import("std");
+const effects = @import("effects");
 const native = @import("runtime").native;
 const protocol = @import("protocol");
 
@@ -16,38 +17,39 @@ const readme: Document = .{ .path = "docs/readme.md", .text = @embedFile("readme
 const client: Document = .{ .path = "docs/cli.md", .text = @embedFile("cli.md") };
 
 comptime {
-    // A document is searched anew for each row.
+    // A document is searched anew for each text.
     @setEvalBranchQuota(1_000_000);
 
-    readme.expect(listed("Commands", protocol.command.Name));
-    readme.expect(listed("Events", protocol.event.Name));
-    readme.expect(listed("Notices", protocol.notice.Name));
-    readme.expect(listed("Failures", protocol.failure.Code));
+    readme.expect(row("Commands", protocol.command.Name));
+    readme.expect(row("Events", protocol.event.Name));
+    readme.expect(row("Notices", protocol.notice.Name));
+    readme.expect(row("Failures", protocol.failure.Code));
+    readme.expect(std.fmt.comptimePrint("The version of the protocol is {d}", .{protocol.version}));
 
-    for (names(Flag)) |flag| client.expect("| `" ++ flag ++ " <");
-    for (names(native.Quirk)) |quirk| client.expect("| `" ++ quirk ++ "` |");
+    for (names(Flag)) |flag| client.expect("\n| `" ++ flag ++ " <");
+    for (names(native.Quirk)) |quirk| client.expect("\n| `" ++ quirk ++ "` |");
+    for (names(effects.Item)) |item| client.expect("\n| `{\"send\": {\"" ++ item ++ "\": ");
 
     // The first is the scripted one, which speaks no API.
-    for (names(native.Dialect)[1..]) |format| client.expect("| `" ++ format ++ "` |");
+    for (names(native.Dialect)[1..]) |format| client.expect("\n| `" ++ format ++ "` |");
 }
 
 const Document = struct {
     path: []const u8,
     text: []const u8,
 
-    /// `row` is a row of a table, or what one begins with.
-    fn expect(comptime document: Document, comptime row: []const u8) void {
-        if (std.mem.find(u8, document.text, "\n" ++ row) == null) {
-            @compileError("`" ++ document.path ++ "` has no row\n" ++ row);
+    fn expect(comptime document: Document, comptime text: []const u8) void {
+        if (std.mem.find(u8, document.text, text) == null) {
+            @compileError("`" ++ document.path ++ "` does not have the text\n" ++ text);
         }
     }
 };
 
-/// The row that lists every name of `Name` in its order.
-fn listed(comptime head: []const u8, comptime Name: type) []const u8 {
-    var row: []const u8 = "| " ++ head ++ " | ";
+/// The row of a table that lists every name of `Name` in its order.
+fn row(comptime head: []const u8, comptime Name: type) []const u8 {
+    var text: []const u8 = "\n| " ++ head ++ " | ";
 
-    for (names(Name), 0..) |name, index| row = row ++ (if (index == 0) "`" else ", `") ++ name ++ "`";
+    for (names(Name), 0..) |name, index| text = text ++ (if (index == 0) "`" else ", `") ++ name ++ "`";
 
-    return row ++ " |";
+    return text ++ " |";
 }

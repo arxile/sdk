@@ -149,11 +149,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path(source.docs),
             .target = target,
             .optimize = .debug,
-            .imports = &.{
-                .{ .name = "protocol", .module = native.protocol },
-                .{ .name = "runtime", .module = runtime },
-                .{ .name = "cli", .module = cli.root_module },
-            },
+            .imports = &tested,
         }),
     });
 
