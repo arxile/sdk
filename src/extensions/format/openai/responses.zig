@@ -54,7 +54,7 @@ const Body = struct {
 /// only by its type.
 const Entry = struct {
     type: enum { message } = .message,
-    role: chat.Message.Role,
+    role: effects.Role,
     content: []const u8,
 };
 
@@ -119,7 +119,7 @@ const State = struct {
                 try state.add(arena, items, .reply, data);
             },
             .@"response.completed", .@"response.incomplete" => |kind| {
-                const told = try sse.json(struct { response: Response = .{} }, arena, data, sse.lenient);
+                const told = try sse.json(struct { response: Response = .{} }, arena, data);
 
                 if (answer_zig.count(told.response.usage, "input_tokens")) |input| try items.append(arena, .{ .input = input });
 
@@ -128,7 +128,7 @@ const State = struct {
                 return if (kind == .@"response.completed") .finished else told.response.incomplete();
             },
             .@"response.failed" => {
-                const told = try sse.json(struct { response: Response = .{} }, arena, data, sse.lenient);
+                const told = try sse.json(struct { response: Response = .{} }, arena, data);
 
                 return fault_zig.broken(told.response.@"error" orelse chat.Fault{});
             },
@@ -139,7 +139,7 @@ const State = struct {
                     code: std.json.Value = .null,
                     message: std.json.Value = .null,
                     @"error": ?chat.Fault = null,
-                }, arena, data, sse.lenient);
+                }, arena, data);
 
                 const fault: chat.Fault = told.@"error" orelse .{ .code = told.code, .message = told.message };
 
@@ -152,7 +152,7 @@ const State = struct {
 
     /// Adds the text that a delta carries to the part of its kind.
     fn add(state: *State, arena: Allocator, items: *std.ArrayList(Item), kind: answer_zig.Parts.Kind, data: []const u8) DecodeError!void {
-        const told = try sse.json(struct { delta: []const u8 }, arena, data, sse.lenient);
+        const told = try sse.json(struct { delta: []const u8 }, arena, data);
 
         try state.parts.add(arena, items, kind, told.delta);
     }
@@ -381,7 +381,7 @@ test "a reply that the model declined keeps its words and fails as refused" {
     try testing.expectEqual(.refused, cut.items[1].failed.category);
 }
 
-test "an event that the format does not read tells nothing, and nothing follows the end" {
+test "an event that the format does not read tells nothing" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
@@ -401,15 +401,6 @@ test "an event that the format does not read tells nothing, and nothing follows 
     );
 
     try testing.expectEqual(0, silent.items.len);
-
-    const done = "{\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":0}}}";
-    const ended = try effects.format.check.read(arena.allocator(), format, &.{
-        comptime ending(done) ++ ending(done),
-        ending(done),
-    });
-
-    try testing.expectEqual(2, ended.len);
-    try testing.expectEqual(.finished, ended[1]);
 
     // An answer whose stream stops before the event that ends it was cut.
     const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{

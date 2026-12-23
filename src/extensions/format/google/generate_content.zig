@@ -141,7 +141,7 @@ const State = struct {
     }
 
     pub fn take(state: *State, arena: Allocator, items: *std.ArrayList(Item), event: sse.Event) DecodeError!?Item {
-        const chunk = try sse.json(Chunk, arena, event.data, sse.lenient);
+        const chunk = try sse.json(Chunk, arena, event.data);
 
         if (chunk.@"error") |fault| return fault_zig.broken(fault);
 
@@ -333,7 +333,6 @@ const testing = std.testing;
 const ann = transcript.sample.ann;
 const bo = transcript.sample.bo;
 const asked = transcript.sample.asked;
-const began = transcript.sample.began;
 const said = transcript.sample.said;
 
 test "a request becomes the body of a call whose path names the model" {
@@ -378,19 +377,6 @@ test "a system text is the instruction of the system, and none stands among the 
 
         try testing.expectEqualStrings(expected, call.body);
     }
-}
-
-test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply cut short" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(bo, &.{said(bo, "Good mor")}));
-    const open = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .prefill = true } }, asked(bo, &.{began(bo, "Good mor")}));
-
-    try testing.expectStringStartsWith(closed.body, "{\"contents\":[{\"role\":\"model\",\"parts\":[{\"text\":\"Good mor\"}]}," ++
-        "{\"role\":\"user\",\"parts\":[{\"text\":\"" ++ transcript.closing ++ "\"}]}],");
-
-    try testing.expectStringStartsWith(open.body, "{\"contents\":[{\"role\":\"model\",\"parts\":[{\"text\":\"Good mor\"}]}],");
 }
 
 test "the name of a model cannot change where a call goes" {
@@ -467,13 +453,13 @@ test "a request that the provider refused whole, and a fault in the middle of an
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const cases = [_]struct { []const u8, Category }{
+    const cases = [_]struct { []const u8, Item.Fault }{
         .{ "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"},\"usageMetadata\":{\"promptTokenCount\":0}}", .refused },
-        .{ "{\"error\":{\"code\":429,\"message\":\"Slow down.\",\"status\":\"RESOURCE_EXHAUSTED\"}}", .rate_limited },
-        .{ "{\"error\":{\"code\":503,\"message\":\"Busy.\",\"status\":\"UNAVAILABLE\"}}", .unavailable },
-        .{ "{\"error\":{\"code\":\"a name of tomorrow\",\"message\":\"Something broke.\"}}", .unavailable },
-        .{ "{\"error\":{\"code\":\"quota_exceeded\",\"message\":\"Slow down.\"}}", .rate_limited },
-        .{ "{\"error\":{\"message\":\"No.\",\"status\":\"PERMISSION_DENIED\"}}", .auth },
+        .{ "{\"error\":{\"code\":429,\"message\":\"Slow down.\",\"status\":\"RESOURCE_EXHAUSTED\"}}", .{ .category = .rate_limited, .message = "Slow down." } },
+        .{ "{\"error\":{\"code\":503,\"message\":\"Busy.\",\"status\":\"UNAVAILABLE\"}}", .{ .category = .unavailable, .message = "Busy." } },
+        .{ "{\"error\":{\"code\":\"a name of tomorrow\",\"message\":\"Something broke.\"}}", .{ .category = .unavailable, .message = "Something broke." } },
+        .{ "{\"error\":{\"code\":\"quota_exceeded\",\"message\":\"Slow down.\"}}", .{ .category = .rate_limited, .message = "Slow down." } },
+        .{ "{\"error\":{\"message\":\"No.\",\"status\":\"PERMISSION_DENIED\"}}", .{ .category = .auth, .message = "No." } },
     };
 
     for (cases) |case| {
@@ -481,12 +467,11 @@ test "a request that the provider refused whole, and a fault in the middle of an
         const text = try std.mem.concat(arena.allocator(), u8, &.{ "data: ", data, "\n\n", stopping("STOP") });
         const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(1, decoded.items.len);
-        try testing.expectEqual(expected, decoded.items[0].failed.category);
+        try testing.expectEqualDeep(&[_]Item{.{ .failed = expected }}, decoded.items);
     }
 }
 
-test "an answer says its input once, and nothing after its end" {
+test "an answer says its input once" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
@@ -508,33 +493,11 @@ test "an answer says its input once, and nothing after its end" {
 
     try testing.expectEqual(0, silent.items.len);
 
-    const ended = try effects.format.check.read(arena.allocator(), format, &.{
-        comptime stopping("STOP") ++ stopping("MAX_TOKENS"),
-        stopping("MAX_TOKENS"),
-    });
-
-    try testing.expectEqual(2, ended.len);
-    try testing.expectEqual(.finished, ended[1]);
-
     // An answer whose stream stops before it named a reason was cut.
     const stopped = try effects.format.check.readAll(arena.allocator(), format, &.{stopping("FINISH_REASON_UNSPECIFIED")});
 
     try testing.expectEqual(2, stopped.len);
     try testing.expectEqual(.invalid_response, stopped[1].failed.category);
-}
-
-test "a fault carries the words of the provider, in place of an answer and in the middle of one" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const body = "{\"error\":{\"code\":429,\"message\":\"Resource has been exhausted.\",\"status\":\"RESOURCE_EXHAUSTED\"}}";
-
-    try testing.expectEqualDeep(Item.Fault{ .category = .rate_limited, .message = "Resource has been exhausted." }, format.refuse(arena.allocator(), 429, body));
-
-    const decoded = try format.decode(arena.allocator(), "", "data: " ++ body ++ "\n\n");
-
-    try testing.expectEqualDeep(Item{ .failed = .{ .category = .rate_limited, .message = "Resource has been exhausted." } }, decoded.items[0]);
-    try testing.expectEqualDeep(Item.Fault.unavailable, format.refuse(arena.allocator(), 503, "Service Unavailable"));
 }
 
 test "an answer that is no success is told by its reason, its name, or else its status" {

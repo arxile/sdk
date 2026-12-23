@@ -26,7 +26,7 @@ pub fn Reader(comptime Fault: type) type {
         pub fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
             const otherwise = category(status);
 
-            const answer = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
+            const answer = sse.json(struct { @"error": Fault = .{} }, arena, body) catch
                 return .{ .category = otherwise };
 
             return told(answer.@"error", otherwise);
@@ -87,10 +87,40 @@ fn category(status: u16) Category {
 
 const testing = std.testing;
 
-test "the words of a fault are a text, and a value of another kind says nothing" {
-    try testing.expectEqualStrings("Slow down.", words(.{ .string = "Slow down." }));
-    try testing.expectEqualStrings("", words(.null));
-    try testing.expectEqualStrings("", words(.{ .integer = 429 }));
+test "a fault is told by its body, or else by its status, and carries the words of the provider alone" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const Told = struct {
+        refused: bool = false,
+        message: std.json.Value = .null,
+
+        pub fn category(fault: @This()) ?Category {
+            return if (fault.refused) .refused else null;
+        }
+    };
+
+    const cases = [_]struct { u16, []const u8, Item.Fault }{
+        .{ 429, "{\"error\":{\"refused\":true,\"message\":\"No.\",\"account\":\"a_1\"},\"user_id\":\"user_1\"}", .{ .category = .refused, .message = "No." } },
+        .{ 429, "{\"error\":{\"message\":\"Slow down.\"}}", .{ .category = .rate_limited, .message = "Slow down." } },
+        // Words that are no text say nothing, and neither does a body that
+        // is no fault.
+        .{ 429, "{\"error\":{\"message\":{\"text\":\"Slow down.\"}}}", .rate_limited },
+        .{ 401, "{\"error\":\"no\"}", .auth },
+        .{ 401, "{}", .auth },
+        .{ 502, "<html>Bad gateway</html>", .unavailable },
+        .{ 502, "", .unavailable },
+    };
+
+    for (cases) |case| {
+        const status, const body, const expected = case;
+
+        try testing.expectEqualDeep(expected, Reader(Told).refuse(arena.allocator(), status, body));
+    }
+
+    // In the middle of an answer nothing but the fault tells its kind.
+    try testing.expectEqualDeep(Item{ .failed = .{ .category = .unavailable, .message = "No." } }, broken(Told{ .message = .{ .string = "No." } }));
+    try testing.expectEqualDeep(Item{ .failed = .refused }, broken(Told{ .refused = true }));
 }
 
 test "a code is a name or a status, and one that is out of range is none that a call expects" {

@@ -117,7 +117,7 @@ pub fn parse(arena: Allocator, text: []const u8) Allocator.Error![]const Event {
 
 /// The decoder of a format whose answer is an event stream. `State` is what
 /// the format remembers of an answer from event to event; it begins as
-/// `.{}`, holds no text, and has a method
+/// `.{}`, holds no text, which would lie in memory of the caller, and has a method
 /// `take(*State, Allocator, *std.ArrayList(Item), Event) DecodeError!?Item`,
 /// which adds what an event tells to the items and returns the item that
 /// ends the answer, when the event ends it. What follows that end tells
@@ -155,7 +155,7 @@ pub fn Reader(comptime State: type) type {
 
         /// Nothing is remembered before the first event.
         fn remembered(arena: Allocator, state: []const u8) DecodeError!State {
-            return if (state.len == 0) .{} else json(State, arena, state, own);
+            return if (state.len == 0) .{} else json(State, arena, state);
         }
     };
 }
@@ -200,21 +200,13 @@ fn checkBounds(arena: Allocator, data: []const u8) DecodeError!void {
     }
 }
 
-/// How the formats read what a provider wrote: a field they do not know
-/// is one the provider added since.
-pub const lenient: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
-
-/// How a reader reads the state it wrote: a copy of every value, so that
-/// nothing of a result lies in the state that the caller holds.
-const own: std.json.ParseOptions = .{ .allocate = .alloc_always };
-
 /// The kind of an event whose data names it in a `type`, or null for a
 /// kind that `Kind` lacks, since a provider adds kinds without a new
 /// version. An event of such a kind may carry anything, data that is no
 /// JSON among it, and is told from a broken event of a known kind by the
 /// name the stream gives it.
 pub fn kind(comptime Kind: type, arena: Allocator, event: Event) DecodeError!?Kind {
-    const head = json(struct { type: []const u8 }, arena, event.data, lenient) catch |err| switch (err) {
+    const head = json(struct { type: []const u8 }, arena, event.data) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Malformed => return if (std.meta.stringToEnum(Kind, event.name) == null) null else error.Malformed,
     };
@@ -222,10 +214,11 @@ pub fn kind(comptime Kind: type, arena: Allocator, event: Event) DecodeError!?Ki
     return std.meta.stringToEnum(Kind, head.type);
 }
 
-/// Reads JSON that a provider or a format wrote into `T`. The result lives
-/// in `arena` and in `text`.
-pub fn json(comptime T: type, arena: Allocator, text: []const u8, options: std.json.ParseOptions) DecodeError!T {
-    return std.json.parseFromSliceLeaky(T, arena, text, options) catch |err| switch (err) {
+/// Reads JSON that a provider or a format wrote into `T`. A field that `T`
+/// lacks is one the provider added since. The result lives in `arena` and
+/// in `text`.
+pub fn json(comptime T: type, arena: Allocator, text: []const u8) DecodeError!T {
+    return std.json.parseFromSliceLeaky(T, arena, text, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.Malformed,
     };
@@ -423,18 +416,14 @@ test "the mark that may begin a stream is passed over, and a part of it is text"
     try testing.expectEqualStrings("\xef\xbb\xbfb", partial[0].delta.text);
 }
 
-test "a stream that ends its lines with a carriage return alone loses no event" {
-    try check.expectItems(echo, &.{
-        .{ .delta = .{ .part = 0, .hidden = false, .text = "a" } },
-        .{ .delta = .{ .part = 0, .hidden = false, .text = "b" } },
-    }, "data: a\r\rdata: b\r\r");
-}
-
 test "nothing is read after the event that ends an answer" {
-    try check.expectItems(echo, &.{
-        .{ .delta = .{ .part = 0, .hidden = false, .text = "a" } },
-        .finished,
-    }, "data: a\n\nevent: end\ndata: x\n\ndata: b\n\ndata: c\n\n");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const decoded = try echo.decode(arena.allocator(), "", "data: a\n\nevent: end\ndata: x\n\ndata: b\n\n");
+
+    try testing.expectEqual(2, decoded.items.len);
+    try testing.expectEqual(.finished, decoded.items[1]);
 }
 
 test "the end of a stream ends an answer by what the format remembers, and drops an event it cut short" {

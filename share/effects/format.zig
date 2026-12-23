@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const effects = @import("root.zig");
+const protocol = @import("protocol");
 
 const Allocator = std.mem.Allocator;
 
@@ -360,10 +361,9 @@ pub const check = if (@import("builtin").is_test) struct {
     /// An input for `fuzz`, as that takes it apart again: the length of
     /// the text, the text, and where it is cut.
     pub fn seed(comptime text: []const u8, comptime cut: u64) []const u8 {
-        const len = comptime std.mem.toBytes(std.mem.nativeToLittle(u32, text.len));
         const at = comptime std.mem.toBytes(std.mem.nativeToLittle(u64, cut));
 
-        return comptime len ++ text ++ at;
+        return comptime protocol.wire.check.seed(text) ++ at;
     }
 
     /// The check that every format passes, which a test hands to

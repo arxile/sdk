@@ -55,6 +55,29 @@ pub const fault = @import("fault.zig");
 pub const sse = @import("sse.zig");
 pub const transcript = @import("transcript.zig");
 
+const testing = std.testing;
+
 test {
-    std.testing.refAllDecls(@This());
+    testing.refAllDecls(@This());
+}
+
+test "every format of a provider asks for the rest of a reply cut short, or names it for an endpoint that goes on in it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const sample = transcript.sample;
+    const request = sample.asked(sample.bo, &.{sample.began(sample.bo, "Good mor")});
+
+    // The first is the scripted one, which adds no words.
+    for (std.enums.values(Dialect)[1..]) |dialect| {
+        errdefer std.debug.print("format {t}\n", .{dialect});
+
+        const closed = try dialect.format().encode(arena.allocator(), .{ .model = "m" }, request);
+        const open = try dialect.format().encode(arena.allocator(), .{ .model = "m", .quirks = .{ .prefill = true } }, request);
+
+        try testing.expect(std.mem.find(u8, closed.body, transcript.continuing) != null);
+        try testing.expectEqual(null, closed.resumes);
+        try testing.expect(std.mem.find(u8, open.body, transcript.continuing) == null);
+        try testing.expectEqual(sample.some_node, open.resumes);
+    }
 }

@@ -11,7 +11,20 @@ const Generate = effects.Request.Generate;
 const Turn = effects.Request.Turn;
 
 /// Whose a message is, as the provider of the speaker sees it.
-pub const Role = enum { speaker, other, system };
+pub const Role = enum {
+    speaker,
+    other,
+    system,
+
+    /// As an API names it that has a role for each.
+    pub fn named(whose: Role) effects.Role {
+        return switch (whose) {
+            .speaker => .assistant,
+            .other => .user,
+            .system => .system,
+        };
+    }
+};
 
 pub const Message = struct {
     role: Role,
@@ -41,11 +54,9 @@ pub fn paragraphs(arena: Allocator, texts: []const []const u8) Allocator.Error![
 /// A parameter that a definition holds in thousandths, as the fraction that
 /// it is.
 pub fn fraction(thousandths: anytype) ?f64 {
-    return @as(f64, @floatFromInt(thousandths orelse return null)) / 1000;
-}
+    const count: f64 = @floatFromInt(thousandths orelse return null);
 
-pub fn role(speaker: effects.ParticipantId, turn: Turn) Role {
-    return if (turn.author.eql(speaker)) .speaker else .other;
+    return count / 1000;
 }
 
 /// Whether a part is a thought of the speaker: a part of its own turn that
@@ -196,10 +207,9 @@ pub fn write(arena: Allocator, quirks: effects.format.Quirks, request: Generate)
     var history = try utterances(arena, request);
 
     if (history.items.len == 0) {
-        var pieces: std.ArrayList([]const u8) = .empty;
+        const words = try arena.dupe([]const u8, &.{request.phrases.begin orelse opening});
 
-        try pieces.append(arena, request.phrases.begin orelse opening);
-        try history.append(arena, .{ .role = .other, .pieces = pieces, .turn = null });
+        try history.append(arena, .{ .role = .other, .pieces = .fromOwnedSlice(words), .turn = null });
     }
 
     const last = history.lastPtr().?;
@@ -356,7 +366,9 @@ fn utterances(arena: Allocator, request: Generate) Allocator.Error!std.ArrayList
 
             pieces.appendAssumeCapacity(text);
 
-            try list.append(arena, .{ .role = role(request.speaker, turn.*), .pieces = pieces, .opens = opens, .turn = turn });
+            const whose: Role = if (turn.author.eql(request.speaker)) .speaker else .other;
+
+            try list.append(arena, .{ .role = whose, .pieces = pieces, .opens = opens, .turn = turn });
 
             opens = false;
         }
@@ -409,6 +421,12 @@ pub const sample = if (@import("builtin").is_test) struct {
         return .{ .node = sample.some_node, .author = author, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
     }
 
+    /// A turn of Bo that begins with a thought.
+    pub const thoughtful: Turn = .{ .node = sample.some_node, .author = sample.bo, .name = "Bo", .parts = &.{
+        .{ .visibility = .{ .only = &.{sample.bo} }, .content = .{ .text = "She is early." } },
+        .{ .visibility = .all, .content = .{ .text = "Good morning." } },
+    } };
+
     /// As `said`, and cut short after it.
     pub fn began(author: effects.ParticipantId, comptime text: []const u8) Turn {
         var turn = sample.said(author, text);
@@ -457,16 +475,11 @@ const asked = sample.asked;
 const began = sample.began;
 const said = sample.said;
 const some_node = sample.some_node;
+const thoughtful = sample.thoughtful;
 
 fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Generate) Allocator.Error![]const Message {
     return (try write(arena, quirks, request)).messages;
 }
-
-/// A turn of Bo that begins with a thought.
-const thoughtful: Turn = .{ .node = some_node, .author = bo, .name = "Bo", .parts = &.{
-    .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "She is early." } },
-    .{ .visibility = .all, .content = .{ .text = "Good morning." } },
-} };
 
 /// A turn of Bo that is a thought and nothing else.
 const silent: Turn = .{ .node = some_node, .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };

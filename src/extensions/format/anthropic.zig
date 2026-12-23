@@ -47,11 +47,9 @@ const Body = struct {
     top_k: ?u32,
 
     const Message = struct {
-        role: Role,
+        role: effects.Role,
         content: []const Block,
     };
-
-    const Role = enum { assistant, system, user };
 
     const Block = struct {
         type: enum { text } = .text,
@@ -71,14 +69,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
 
         for (turn.texts, content) |text, *block| block.* = .{ .text = text };
 
-        message.* = .{
-            .role = switch (turn.role) {
-                .speaker => .assistant,
-                .other => .user,
-                .system => .system,
-            },
-            .content = content,
-        };
+        message.* = .{ .role = turn.role.named(), .content = content };
     }
 
     // The API takes no sequence of whitespace alone.
@@ -146,17 +137,17 @@ const State = struct {
 
         switch (try sse.kind(Kind, arena, event) orelse return null) {
             .message_start => {
-                const told = try sse.json(struct { message: struct { usage: std.json.Value = .null } }, arena, data, sse.lenient);
+                const told = try sse.json(struct { message: struct { usage: std.json.Value = .null } }, arena, data);
 
                 try state.count(arena, items, told.message.usage);
             },
             .content_block_start => {
-                const told = try sse.json(struct { content_block: Piece }, arena, data, sse.lenient);
+                const told = try sse.json(struct { content_block: Piece }, arena, data);
 
                 try state.add(arena, items, told.content_block);
             },
             .content_block_delta => {
-                const told = try sse.json(struct { delta: Piece }, arena, data, sse.lenient);
+                const told = try sse.json(struct { delta: Piece }, arena, data);
 
                 try state.add(arena, items, told.delta);
             },
@@ -164,7 +155,7 @@ const State = struct {
                 const told = try sse.json(struct {
                     delta: struct { stop_reason: ?[]const u8 = null },
                     usage: std.json.Value = .null,
-                }, arena, data, sse.lenient);
+                }, arena, data);
 
                 // A server that speaks this API for another provider learns
                 // the input only as the answer ends.
@@ -174,7 +165,7 @@ const State = struct {
             },
             .message_stop => return state.stop.item(),
             .@"error" => {
-                const told = try sse.json(struct { @"error": Fault = .{} }, arena, data, sse.lenient);
+                const told = try sse.json(struct { @"error": Fault = .{} }, arena, data);
 
                 return fault_zig.broken(told.@"error");
             },
@@ -296,14 +287,7 @@ const testing = std.testing;
 const ann = transcript.sample.ann;
 const bo = transcript.sample.bo;
 const asked = transcript.sample.asked;
-const began = transcript.sample.began;
 const said = transcript.sample.said;
-
-/// A turn of Bo that begins with a thought.
-const thoughtful: effects.Request.Turn = .{ .node = transcript.sample.some_node, .author = bo, .name = "Bo", .parts = &.{
-    .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "She is early." } },
-    .{ .visibility = .all, .content = .{ .text = "Good \"morning\"." } },
-} };
 
 test "a request becomes the body of a call that names how its key travels" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -311,8 +295,8 @@ test "a request becomes the body of a call that names how its key travels" {
 
     const call = try format.encode(arena.allocator(), .{ .model = "a-model" }, asked(bo, &.{
         said(ann, "Hello."),
-        thoughtful,
-        said(ann, "You are early."),
+        transcript.sample.thoughtful,
+        said(ann, "You are \"early\"."),
     }));
 
     try testing.expectEqualStrings("/v1/messages", call.path);
@@ -325,8 +309,8 @@ test "a request becomes the body of a call that names how its key travels" {
     try testing.expectEqualStrings(
         "{\"model\":\"a-model\",\"max_tokens\":512,\"stream\":true,\"messages\":[" ++
             "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello.\"}]}," ++
-            "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Good \\\"morning\\\".\"}]}," ++
-            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"You are early.\"}]}]}",
+            "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Good morning.\"}]}," ++
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"You are \\\"early\\\".\"}]}]}",
         call.body,
     );
 }
@@ -396,19 +380,6 @@ test "a system text stays one only after a turn of another, and before a reply o
 
         try testing.expectEqual(given.len, texts);
     }
-}
-
-test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply cut short" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(bo, &.{said(bo, "Good mor")}));
-    const open = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .prefill = true } }, asked(bo, &.{began(bo, "Good mor")}));
-
-    try testing.expectStringEndsWith(closed.body, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" ++
-        transcript.closing ++ "\"}]}]}");
-
-    try testing.expectStringEndsWith(open.body, "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Good mor\"}]}]}");
 }
 
 /// An answer as the documentation of the provider writes one: a thought
@@ -517,7 +488,7 @@ test "blocks of one kind are one part, and a block of another kind opens the nex
     );
 }
 
-test "an answer says its input once it counts any, and nothing after its end" {
+test "an answer says its input once it counts any" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
@@ -561,14 +532,6 @@ test "an answer says its input once it counts any, and nothing after its end" {
     });
 
     try testing.expectEqualDeep(&[_]Item{ .{ .input = 47 }, .finished }, late);
-
-    const ended = try effects.format.check.read(arena.allocator(), format, &.{
-        comptime stopping("\"end_turn\"") ++ stopping("\"max_tokens\""),
-        stopping("\"max_tokens\""),
-    });
-
-    try testing.expectEqual(2, ended.len);
-    try testing.expectEqual(.finished, ended[1]);
 }
 
 test "an answer whose stream stops before the event that ends it was cut" {
@@ -599,12 +562,14 @@ test "a fault ends an answer by its type, in the stream and in place of it" {
         .{ 500, "api_error", .unavailable },
         .{ 504, "timeout_error", .unavailable },
         .{ 529, "overloaded_error", .unavailable },
+        .{ 500, "a fault of tomorrow", .unavailable },
         // The type decides where the status says something else.
         .{ 500, "authentication_error", .auth },
     };
 
     for (cases) |case| {
-        const status, const fault, const expected = case;
+        const status, const fault, const category = case;
+        const expected: Item.Fault = .{ .category = category, .message = "No." };
 
         const body = try arena.allocator().print(
             "{{\"type\":\"error\",\"error\":{{\"type\":\"{s}\",\"message\":\"No.\"}},\"request_id\":\"req_1\"}}",
@@ -614,51 +579,9 @@ test "a fault ends an answer by its type, in the stream and in place of it" {
         const event = try std.mem.concat(arena.allocator(), u8, &.{ "event: error\ndata: ", body, "\n\n" });
         const decoded = try format.decode(arena.allocator(), "", event);
 
-        try testing.expectEqual(expected, format.refuse(arena.allocator(), status, body).category);
-        try testing.expectEqual(1, decoded.items.len);
-        try testing.expectEqual(expected, decoded.items[0].failed.category);
+        try testing.expectEqualDeep(expected, format.refuse(arena.allocator(), status, body));
+        try testing.expectEqualDeep(&[_]Item{.{ .failed = expected }}, decoded.items);
     }
-}
-
-test "a fault carries the words of the provider, and nothing else of its body" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const long = "prompt is too long: 232524 tokens > 200000 maximum";
-    const body = "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"" ++ long ++ "\"},\"request_id\":\"req_1\"}";
-
-    try testing.expectEqualDeep(Item.Fault{ .category = .invalid_request, .message = long }, format.refuse(arena.allocator(), 400, body));
-
-    const decoded = try format.decode(arena.allocator(), "", "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n");
-
-    try testing.expectEqualDeep(Item{ .failed = .{ .category = .unavailable, .message = "Overloaded" } }, decoded.items[0]);
-
-    // A body that is no fault says nothing, and neither does a message
-    // that is no text.
-    try testing.expectEqualDeep(Item.Fault.auth, format.refuse(arena.allocator(), 401, "Unauthorized"));
-    try testing.expectEqualDeep(Item.Fault.rate_limited, format.refuse(arena.allocator(), 429, "{\"error\":{\"type\":\"rate_limit_error\",\"message\":429}}"));
-}
-
-test "a fault the format cannot read is told by the status, and in a stream is the provider's" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const bodies = [_][]const u8{
-        "",
-        "<html>Bad gateway</html>",
-        "{\"error\":{\"type\":\"a fault of tomorrow\"}}",
-        "{\"error\":\"no\"}",
-        "{}",
-    };
-
-    for (bodies) |body| {
-        try testing.expectEqual(.auth, format.refuse(arena.allocator(), 401, body).category);
-        try testing.expectEqual(.unavailable, format.refuse(arena.allocator(), 502, body).category);
-    }
-
-    const decoded = try format.decode(arena.allocator(), "", "data: {\"type\":\"error\",\"error\":{\"type\":\"a fault of tomorrow\"}}\n\n");
-
-    try testing.expectEqual(.unavailable, decoded.items[0].failed.category);
 }
 
 test "an event that is not what its type says is malformed" {

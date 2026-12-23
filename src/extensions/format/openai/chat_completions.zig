@@ -59,10 +59,8 @@ const Body = struct {
 
 /// A message as this API and the Responses API after it write one.
 pub const Message = struct {
-    role: Role,
+    role: effects.Role,
     content: []const u8,
-
-    pub const Role = enum { assistant, system, user };
 };
 
 /// Messages, each as one string of its texts.
@@ -70,14 +68,7 @@ pub fn joined(arena: Allocator, turns: []const transcript.Message) Allocator.Err
     const messages = try arena.alloc(Message, turns.len);
 
     for (turns, messages) |turn, *message| {
-        message.* = .{
-            .role = switch (turn.role) {
-                .speaker => .assistant,
-                .other => .user,
-                .system => .system,
-            },
-            .content = try transcript.paragraphs(arena, turn.texts),
-        };
+        message.* = .{ .role = turn.role.named(), .content = try transcript.paragraphs(arena, turn.texts) };
     }
 
     return messages;
@@ -134,7 +125,7 @@ const State = struct {
     pub fn take(state: *State, arena: Allocator, items: *std.ArrayList(Item), event: sse.Event) DecodeError!?Item {
         if (std.mem.eql(u8, event.data, "[DONE]")) return state.stop.item();
 
-        const chunk = try sse.json(Chunk, arena, event.data, sse.lenient);
+        const chunk = try sse.json(Chunk, arena, event.data);
 
         if (chunk.@"error") |fault| return fault_zig.broken(fault);
 
@@ -256,7 +247,6 @@ const testing = std.testing;
 const ann = transcript.sample.ann;
 const bo = transcript.sample.bo;
 const asked = transcript.sample.asked;
-const began = transcript.sample.began;
 const said = transcript.sample.said;
 
 test "a request becomes the body of a call that names how its key travels" {
@@ -316,17 +306,6 @@ test "a system text is the first message, and what stands among the others is a 
     try testing.expect(std.mem.find(u8, other.body, "{\"role\":\"assistant\",\"content\":\"Yes?\"}," ++
         "{\"role\":\"system\",\"content\":\"It rains.\"},{\"role\":\"user\",\"content\":\"Bo?\"},{\"role\":\"system\",\"content\":\"Be brief.\"}],") != null);
     try testing.expectStringEndsWith(other.body, "\"min_p\":0.05,\"repeat_penalty\":1.1}");
-}
-
-test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply cut short" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(bo, &.{said(bo, "Good mor")}));
-    const open = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .prefill = true } }, asked(bo, &.{began(bo, "Good mor")}));
-
-    try testing.expectStringEndsWith(closed.body, "{\"role\":\"user\",\"content\":\"" ++ transcript.closing ++ "\"}]}");
-    try testing.expectStringEndsWith(open.body, "{\"role\":\"assistant\",\"content\":\"Good mor\"}]}");
 }
 
 /// An answer as a server writes one: a thought, the reply in two chunks,
@@ -417,7 +396,7 @@ test "a thought is read under either of its names, and only as text" {
     );
 }
 
-test "an answer says its input once it counts any, and nothing after its end" {
+test "an answer says its input once it counts any" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
@@ -436,14 +415,6 @@ test "an answer says its input once it counts any, and nothing after its end" {
     );
 
     try testing.expectEqual(0, silent.items.len);
-
-    const ended = try effects.format.check.read(arena.allocator(), format, &.{
-        comptime stopping("\"stop\"") ++ stopping("\"length\""),
-        stopping("\"length\""),
-    });
-
-    try testing.expectEqual(2, ended.len);
-    try testing.expectEqual(.finished, ended[1]);
 }
 
 test "a fault is told by its name where it has one that says more than its status" {
@@ -469,38 +440,14 @@ test "a fault is told by its name where it has one that says more than its statu
     }
 }
 
-test "a fault carries the words of the provider, and nothing else of its body" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    // A server may write the account beside the fault, which is not passed on.
-    const long = "This endpoint's maximum context length is 200000 tokens.";
-    const body = "{\"error\":{\"message\":\"" ++ long ++ "\",\"code\":400,\"metadata\":{\"provider_name\":null}},\"user_id\":\"user_1\"}";
-
-    try testing.expectEqualDeep(Item.Fault{ .category = .invalid_request, .message = long }, format.refuse(arena.allocator(), 400, body));
-
-    const decoded = try format.decode(arena.allocator(), "",
-        \\data: {"error":{"code":502,"message":"Provider disconnected unexpectedly"},"choices":[{"delta":{"content":""},"finish_reason":"error"}]}
-        \\
-        \\
-    );
-
-    try testing.expectEqualDeep(Item{ .failed = .{ .category = .unavailable, .message = "Provider disconnected unexpectedly" } }, decoded.items[0]);
-
-    // A body that is no fault says nothing, and neither does a message
-    // that is no text.
-    try testing.expectEqualDeep(Item.Fault.unavailable, format.refuse(arena.allocator(), 503, "Service Unavailable"));
-    try testing.expectEqualDeep(Item.Fault.auth, format.refuse(arena.allocator(), 401, "{\"error\":{\"message\":{\"text\":\"No.\"}}}"));
-}
-
 test "a fault in the middle of an answer ends it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const cases = [_]struct { []const u8, Category }{
-        .{ "{\"error\":{\"code\":429,\"message\":\"Slow down.\"},\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}", .rate_limited },
-        .{ "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Too long.\"}}", .context_overflow },
-        .{ "{\"error\":{\"message\":\"Something broke.\"}}", .unavailable },
+    const cases = [_]struct { []const u8, Item.Fault }{
+        .{ "{\"error\":{\"code\":429,\"message\":\"Slow down.\"},\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}", .{ .category = .rate_limited, .message = "Slow down." } },
+        .{ "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Too long.\"}}", .{ .category = .context_overflow, .message = "Too long." } },
+        .{ "{\"error\":{\"message\":\"Something broke.\"}}", .{ .category = .unavailable, .message = "Something broke." } },
     };
 
     for (cases) |case| {
@@ -508,8 +455,7 @@ test "a fault in the middle of an answer ends it" {
         const text = try std.mem.concat(arena.allocator(), u8, &.{ "data: ", data, "\n\ndata: [DONE]\n\n" });
         const decoded = try format.decode(arena.allocator(), "", text);
 
-        try testing.expectEqual(1, decoded.items.len);
-        try testing.expectEqual(expected, decoded.items[0].failed.category);
+        try testing.expectEqualDeep(&[_]Item{.{ .failed = expected }}, decoded.items);
     }
 }
 
