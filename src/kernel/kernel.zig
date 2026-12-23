@@ -74,7 +74,10 @@ pub const Limits = struct {
 pub const Input = struct {
     /// Milliseconds since the Unix epoch.
     now: i64,
-    /// Fresh for every step: the ids the step creates derive from it.
+    /// The minutes that the local time of the host is ahead of UTC.
+    offset: i32,
+    /// Fresh for every step: the ids the step creates derive from it, and
+    /// the seed of its chances.
     entropy: [ids.entropy_len]u8,
     /// What carries the call of a generation that starts now. The host may
     /// change it from one step to the next.
@@ -109,6 +112,22 @@ pub const Input = struct {
     pub const Sent = struct {
         connection: ConnectionId,
         command: protocol.command.Command,
+        /// What was found of the versions that the kernel asked for when it
+        /// was given the command before. Null when it was not.
+        read: ?[]const Read = null,
+    };
+
+    /// A version whose body a command needs.
+    pub const Read = struct {
+        reference: protocol.model.Reference,
+        found: Found,
+
+        pub const Found = union(enum) {
+            /// It outlives what the step yields.
+            body: *const protocol.definition.Body,
+            /// Why it cannot be had.
+            lost: protocol.failure.Code,
+        };
     };
 };
 
@@ -120,6 +139,10 @@ pub const Answer = union(enum) {
     /// Which versions a definition has is not in the state. The kernel is
     /// told with `know` and is then given the same command again.
     unknown: Unknown,
+    /// The command needs what these versions hold, which the state never
+    /// has. Each is named once. The kernel is given the same command again
+    /// with all of them, and asks for no more.
+    unread: []const protocol.model.Reference,
 
     pub const Unknown = struct {
         definition: protocol.id.DefinitionId,

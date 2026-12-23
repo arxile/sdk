@@ -30,8 +30,17 @@ const Sweep = enum { none, step, state };
 /// an arena.
 const long: [1 << 16]u8 = @splat('a');
 
-/// The lorebook that Bo is bound to.
-const book: protocol.model.Reference = .{ .definition = .{ .bytes = @splat(1) }, .version = .{ .bytes = @splat(2) } };
+/// What Bo is bound to.
+const book = named(1);
+const card = named(2);
+
+const bodies = [_]Input.Read{
+    .{ .reference = card, .found = .{ .body = &.{ .card = .{ .nickname = "Bobby" } } } },
+};
+
+fn named(comptime byte: u8) protocol.model.Reference {
+    return .{ .definition = .{ .bytes = @splat(byte) }, .version = .{ .bytes = @splat(0x10 + byte) } };
+}
 
 const Rig = struct {
     /// The kernel allocates its state from this one.
@@ -84,6 +93,7 @@ const Rig = struct {
 
             const output = rig.kernel.step(for_step.allocator(), .{
                 .now = rig.now,
+                .offset = 0,
                 .entropy = @splat(rig.tick),
                 .carrier = scenes.carrier,
                 .what = what,
@@ -109,31 +119,32 @@ const Rig = struct {
     }
 
     fn command(rig: *Rig, connection: ConnectionId, sent: Command) !protocol.command.Reply {
-        const output = try rig.settle(.{ .command = .{ .connection = connection, .command = sent } });
-
-        return output.answer.?.reply;
+        return (try rig.ask(connection, sent)).answer.?.reply;
     }
 
-    /// Binds `speaker` to the book and to `budget`, and returns the number
-    /// of the change.
+    /// Gives a command, and once more with the bodies it asks for.
+    fn ask(rig: *Rig, connection: ConnectionId, sent: Command) !Output {
+        const output = try rig.settle(.{ .command = .{ .connection = connection, .command = sent } });
+
+        return if (output.answer.? == .unread) rig.settle(.{ .command = .{ .connection = connection, .command = sent, .read = &bodies } }) else output;
+    }
+
+    /// Binds `speaker` to the book, the card, and `budget`, and returns the
+    /// number of the change.
     fn bind(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId, expect: ?u64, budget: protocol.model.Budget) !u64 {
-        const output = try rig.settle(.{ .command = .{ .connection = operator, .command = .{ .@"chat.bind" = .{
+        const output = try rig.ask(operator, .{ .@"chat.bind" = .{
             .chat = chat,
             .participant = speaker,
             .expect = expect,
-            .binding = .{ .character = .{ .lorebooks = &.{book}, .budget = budget } },
-        } } } });
+            .binding = .{ .character = .{ .card = card, .lorebooks = &.{book}, .budget = budget } },
+        } });
 
         return output.records[0].seq;
     }
 
     /// Starts a generation of `speaker` at the head of `chat`.
     fn start(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId) !Output {
-        return rig.settle(.{ .command = .{ .connection = operator, .command = .{ .@"generation.start" = .{
-            .chat = chat,
-            .expect = rig.head,
-            .as = speaker,
-        } } } });
+        return rig.ask(operator, .{ .@"generation.start" = .{ .chat = chat, .expect = rig.head, .as = speaker } });
     }
 
     fn generate(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId) !GenerationId {
@@ -182,9 +193,22 @@ fn scenario(sweep: Sweep) !usize {
     _ = try rig.command(operator, .{ .@"chat.read" = .{ .chat = chat, .limit = 10 } });
     _ = try rig.command(operator, .{ .@"tree.read" = .{ .tree = created.tree } });
 
-    try rig.kernel.know(book.definition, .lorebook, &.{.{ .id = book.version, .parent = null, .created = 1, .name = "Rain" }});
+    for ([_]struct { protocol.definition.Kind, protocol.model.Reference }{ .{ .lorebook, book }, .{ .card, card } }) |one| {
+        const kind, const reference = one;
+
+        try rig.kernel.know(reference.definition, kind, &.{.{ .id = reference.version, .parent = null, .created = 1, .name = "Rain" }});
+    }
 
     const wide = try rig.bind(chat, bo, null, scenes.roomy);
+
+    // Bo greets by the name on its card, which has to be read for that.
+    _ = try rig.command(operator, .{ .@"node.append" = .{
+        .chat = chat,
+        .expect = rig.head,
+        .author = bo,
+        .parts = &.{.{ .visibility = .all, .content = .{ .text = "{{char}} nods at {{user}}." } }},
+    } });
+
     const finished = try rig.generate(chat, bo);
 
     try rig.report(finished, .{ .input = 16 << 10 });
@@ -241,7 +265,7 @@ fn scenario(sweep: Sweep) !usize {
 
     try testing.expectEqual(0, rig.kernel.trees.count());
 
-    rig.kernel.forget(book.definition);
+    for ([_]protocol.model.Reference{ book, card }) |reference| rig.kernel.forget(reference.definition);
 
     // A definition with an element to name gets a second version, loses
     // the first, and goes.

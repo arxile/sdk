@@ -52,7 +52,7 @@ pub fn put(step: *Step, params: Command.DefinitionPut) HandleError!Reply.Definit
     const version: Version = .{
         .id = if (known) |definition| step.fresh(VersionId, definition.versions) else step.ids.next(VersionId),
         .parent = params.expect,
-        .created = step.now,
+        .created = step.moment.time,
         .name = params.name,
         .about = about,
         .body = body,

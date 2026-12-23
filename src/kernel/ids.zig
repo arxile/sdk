@@ -13,6 +13,18 @@ const Cipher = std.crypto.stream.chacha.ChaCha20IETF;
 
 pub const entropy_len: usize = Cipher.key_length;
 
+/// The seed of the chances of a step. It comes from a keystream of its own,
+/// so that the ids of a step are the same whether it is asked for or not.
+pub fn seedOf(entropy: [entropy_len]u8) u32 {
+    const nonce: [Cipher.nonce_length]u8 = "chances".* ++ @as([Cipher.nonce_length - "chances".len]u8, @splat(0));
+
+    var bytes: [4]u8 = undefined;
+
+    Cipher.stream(&bytes, 0, entropy, nonce);
+
+    return std.mem.readInt(u32, &bytes, .little);
+}
+
 pub const Source = struct {
     /// Milliseconds since the Unix epoch.
     now: i64,
@@ -71,6 +83,17 @@ test "the ids of a fixed input do not change" {
 
     try testing.expectEqualStrings("0193a5c0-7e11-76c4-a566-a61cc55c3ca8", &first);
     try testing.expectEqualStrings("0193a5c0-7e11-76c2-84fb-698daea45b52", &second);
+}
+
+test "a seed is told apart from the ids of its step, and does not change" {
+    var source: Source = .init(0, @splat(1));
+
+    const id = source.next(NodeId);
+    const seed = seedOf(@splat(1));
+
+    try testing.expectEqual(908_164_824, seed);
+    try testing.expect(std.mem.readInt(u32, id.bytes[12..16], .little) != seed);
+    try testing.expect(seedOf(@splat(2)) != seed);
 }
 
 test "the keystream is that of the standard" {

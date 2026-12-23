@@ -194,6 +194,15 @@ const Scene = struct {
         });
     }
 
+    /// Says `text` as Ann at the root, and returns what is kept of it.
+    fn greet(scene: Scene, operator: *Client, text: []const u8) ![]const u8 {
+        const lines = try operator.call("node.append", .{ .chat = scene.chat, .expect = scene.root, .author = scene.ann, .parts = .{say(text)} });
+        const added = try events(operator.bench.arena.allocator(), lines, .@"node.added");
+        const parts = (try get(added[0], &.{ "node", "parts" })).array.items;
+
+        return (try get(parts[0], &.{ "content", "text" })).string;
+    }
+
     /// Starts a generation as Bo at `head`.
     fn start(scene: Scene, operator: *Client, head: []const u8) ![]const Value {
         return operator.call("generation.start", .{ .chat = scene.chat, .expect = head, .as = scene.bo });
@@ -207,6 +216,19 @@ const Scene = struct {
         try operator.bench.runtime.pump();
 
         return .{ (try get(started, &.{"generation"})).string, try operator.lines() };
+    }
+};
+
+/// A version of a definition, as a command names it.
+const Reference = struct {
+    definition: []const u8,
+    version: []const u8,
+
+    /// Puts a definition whose first version holds `body`.
+    fn put(operator: *Client, body: anytype) !Reference {
+        const made = try result(try operator.call("definition.put", .{ .name = "One", .body = body }));
+
+        return .{ .definition = (try get(made, &.{"definition"})).string, .version = (try get(made, &.{"version"})).string };
     }
 };
 
@@ -750,7 +772,6 @@ test "a chat outlives the runtime layer with what it is bound to, and says which
     defer arena_state.deinit();
 
     const arena = arena_state.allocator();
-    const Reference = struct { definition: []const u8, version: []const u8 };
 
     // A card, a persona, and a lorebook.
     var references: [3]Reference = undefined;
@@ -769,12 +790,9 @@ test "a chat outlives the runtime layer with what it is bound to, and says which
         inline for (@typeInfo(Scene).@"struct".field_names) |name| @field(scene, name) = try arena.dupe(u8, @field(made, name));
 
         inline for (.{ .{ .card = Empty{} }, .{ .persona = Empty{} }, .{ .lorebook = Empty{} } }, &references) |body, *reference| {
-            const put = try result(try operator.call("definition.put", .{ .name = "One", .body = body }));
+            const put: Reference = try .put(&operator, body);
 
-            reference.* = .{
-                .definition = try arena.dupe(u8, (try get(put, &.{"definition"})).string),
-                .version = try arena.dupe(u8, (try get(put, &.{"version"})).string),
-            };
+            reference.* = .{ .definition = try arena.dupe(u8, put.definition), .version = try arena.dupe(u8, put.version) };
         }
 
         _ = try result(try scene.bind(&operator, scene.bo, 3, .{ .character = .{ .card = references[0], .budget = roomy } }));
@@ -1520,4 +1538,24 @@ test "a generation is carried to a provider over HTTP and back" {
     try testing.expectEqualStrings("secret", peer.seen.key.?);
     try testing.expect(std.mem.find(u8, peer.seen.body, "\"model\":\"a-model\",\"max_tokens\":1024,\"stream\":true") != null);
     try testing.expect(std.mem.find(u8, peer.seen.body, "\"text\":\"Hello.\"") != null);
+}
+
+test "a message has the name on a card, which is kept in memory until it is removed" {
+    var bench: Bench = .init(.{});
+    defer bench.deinit();
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const scene = try Scene.set(&operator);
+    const card: Reference = try .put(&operator, .{ .card = .{ .nickname = "Bobby" } });
+    const bodies = &bench.runtime.shelf.bodies;
+
+    _ = try result(try scene.bind(&operator, scene.bo, 3, .{ .character = .{ .card = card, .budget = roomy } }));
+
+    try testing.expectEqualStrings("Hello, Bobby.", try scene.greet(&operator, "Hello, {{char}}."));
+    try testing.expectEqual(1, bodies.count());
+
+    _ = try result(try operator.call("definition.delete", .{ .definition = card.definition }));
+
+    try testing.expectEqual(0, bodies.count());
 }

@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const effects = @import("effects");
+const kernel = @import("kernel");
 const native = @import("runtime").native;
 const protocol = @import("protocol");
 
@@ -15,6 +16,7 @@ const names = std.meta.fieldNames;
 
 const readme: Document = .{ .path = "docs/readme.md", .text = @embedFile("readme.md") };
 const client: Document = .{ .path = "docs/cli.md", .text = @embedFile("cli.md") };
+const requests: Document = .{ .path = "docs/requests.md", .text = @embedFile("requests.md") };
 
 comptime {
     // A document is searched anew for each text.
@@ -32,6 +34,8 @@ comptime {
 
     // The first is the scripted one, which speaks no API.
     for (names(native.Dialect)[1..]) |format| client.expect("\n| `" ++ format ++ "` |");
+
+    for (names(kernel.Macro)) |macro| requests.expectMacro(macro);
 }
 
 const Document = struct {
@@ -42,6 +46,22 @@ const Document = struct {
         if (std.mem.find(u8, document.text, text) == null) {
             @compileError("`" ++ document.path ++ "` does not have the text\n" ++ text);
         }
+    }
+
+    /// A macro is written as those who made it write it, so it is found
+    /// whatever the case. Its name may begin that of another.
+    fn expectMacro(comptime document: Document, comptime macro: []const u8) void {
+        const text = "`{{" ++ macro;
+
+        var at: usize = 0;
+
+        while (std.ascii.findIgnoreCasePos(document.text, at, text)) |found| {
+            at = found + text.len;
+
+            if (!std.ascii.isAlphanumeric(document.text[at])) return;
+        }
+
+        @compileError("`" ++ document.path ++ "` does not have the macro `" ++ macro ++ "`");
     }
 };
 

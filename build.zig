@@ -155,6 +155,7 @@ pub fn build(b: *std.Build) void {
 
     docs.root_module.addAnonymousImport("readme.md", .{ .root_source_file = b.path("docs/readme.md") });
     docs.root_module.addAnonymousImport("cli.md", .{ .root_source_file = b.path("docs/cli.md") });
+    docs.root_module.addAnonymousImport("requests.md", .{ .root_source_file = b.path("docs/requests.md") });
 
     test_step.dependOn(&docs.step);
     check_step.dependOn(&docs.step);

@@ -28,7 +28,9 @@ const ConnectionId = kernel_zig.ConnectionId;
 const Failure = protocol.failure.Failure;
 const Input = kernel_zig.Input;
 const Kernel = kernel_zig.Kernel;
+const Moment = @import("context/macro.zig").Moment;
 const Name = protocol.event.Name;
+const Reference = protocol.model.Reference;
 const Reply = protocol.command.Reply;
 const Role = protocol.model.Role;
 const Tree = tree_zig.Tree;
@@ -37,8 +39,9 @@ const Tree = tree_zig.Tree;
 pub const Refusal = error{ Busy, Conflict, Forbidden, Full, InvalidParams, NotFound, Unbound };
 
 /// Beside a refusal, the want of memory fails the step, and one that does
-/// not know the versions of a definition is done again once it does.
-pub const HandleError = Refusal || Allocator.Error || error{Unknown};
+/// not know the versions of a definition or what some of them hold is done
+/// again once it does.
+pub const HandleError = Refusal || Allocator.Error || error{ Unknown, Unread };
 
 pub const Located = struct {
     tree: *Tree,
@@ -99,14 +102,18 @@ pub const Step = struct {
     kernel: *Kernel,
     arena: Allocator,
     ids: ids.Source,
-    now: i64,
+    moment: Moment,
     carrier: Input.Carrier,
+    /// The bodies that the command was given again with.
+    read: ?[]const Input.Read = null,
     answer: ?Answer = null,
     /// What a refusal tells beside its code, set by who refuses. The code
     /// is that of the error that ends the step.
     refused: Failure = .{ .code = .failed },
     /// The definition that `Unknown` speaks of, set with it.
     unknown: ?Answer.Unknown = null,
+    /// The versions that `Unread` speaks of, set with it.
+    unread: []const Reference = &.{},
     /// The changes composed for the tree this step touches. The tree
     /// counts them at `commit`.
     emitted: u64 = 0,
@@ -121,8 +128,12 @@ pub const Step = struct {
             .kernel = kernel,
             .arena = arena,
             .ids = .init(input.now, input.entropy),
-            .now = input.now,
+            .moment = .{ .time = input.now, .offset = input.offset, .seed = ids.seedOf(input.entropy) },
             .carrier = input.carrier,
+            .read = switch (input.what) {
+                .command => |sent| sent.read,
+                .opened, .closed, .effect, .dropped => null,
+            },
         };
     }
 
@@ -141,6 +152,12 @@ pub const Step = struct {
         return step.dispatch(connection, command) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.Unknown => .{ .unknown = step.unknown.? },
+            error.Unread => {
+                // A command that is given again and again would never end.
+                std.debug.assert(step.read == null and step.unread.len != 0);
+
+                return .{ .unread = step.unread };
+            },
             else => |refusal| {
                 step.refused.code = code(refusal);
 
@@ -229,6 +246,34 @@ pub const Step = struct {
         };
     }
 
+    /// Finds what the versions of `references` hold, each in its place.
+    /// Where the command was not given them yet, the step ends and the
+    /// command is given again with all of them.
+    pub fn bodiesOf(step: *Step, references: []const Reference) (error{Unread} || Allocator.Error)![]const Input.Read.Found {
+        const read = step.read orelse {
+            if (references.len == 0) return &.{};
+
+            // Several may be bound to one version.
+            var distinct: std.array_hash_map.Auto(Reference, void) = .empty;
+
+            for (references) |reference| try distinct.put(step.arena, reference, {});
+
+            step.unread = distinct.keys();
+
+            return error.Unread;
+        };
+
+        const found = try step.arena.alloc(Input.Read.Found, references.len);
+
+        for (references, found) |reference, *body| {
+            body.* = for (read) |one| {
+                if (std.meta.eql(one.reference, reference)) break one.found;
+            } else .{ .lost = .failed };
+        }
+
+        return found;
+    }
+
     /// Refuses a change of a chat that is generating, or whose head is not
     /// the one the client expects.
     pub fn expectIdle(step: *Step, chat: *const Tree.Chat, expect: protocol.id.NodeId) error{ Busy, Conflict }!void {
@@ -258,7 +303,7 @@ pub const Step = struct {
             .parent = located.chat.head,
             .author = draft.author,
             .parts = draft.parts,
-            .created = step.now,
+            .created = step.moment.time,
             .origin = .plain,
             .incomplete = draft.incomplete,
             .provenance = draft.provenance,

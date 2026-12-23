@@ -80,8 +80,11 @@ pub const Bench = struct {
     shelf: std.heap.ArenaAllocator,
     /// The records of each step that had some, as a storage keeps them.
     stored: std.ArrayList([]const protocol.event.Event) = .empty,
+    /// What the versions hold, which the kernel asks for.
+    bodies: std.array_hash_map.Auto(protocol.id.VersionId, *const protocol.definition.Body) = .empty,
     carrier: Input.Carrier = carrier,
     now: i64 = 1_700_000_000_000,
+    offset: i32 = 120,
     tick: u8 = 0,
     /// While set, the time and the entropy stand still, as they would if
     /// the runtime layer repeated them.
@@ -116,6 +119,7 @@ pub const Bench = struct {
 
         const output = try bench.kernel.step(bench.arena.allocator(), .{
             .now = bench.now,
+            .offset = bench.offset,
             .entropy = @splat(bench.tick),
             .carrier = bench.carrier,
             .what = what,
@@ -128,8 +132,29 @@ pub const Bench = struct {
         return output;
     }
 
+    /// Gives the kernel a command, and once more with the bodies when it
+    /// asks for some.
     pub fn send(bench: *Bench, connection: ConnectionId, command: Command) !Output {
-        return bench.feed(.{ .command = .{ .connection = connection, .command = command } });
+        const output = try bench.feed(.{ .command = .{ .connection = connection, .command = command } });
+
+        const asked = switch (output.answer.?) {
+            .unread => |references| references,
+            else => return output,
+        };
+
+        const read = try bench.shelf.allocator().alloc(Input.Read, asked.len);
+
+        for (asked, read) |reference, *one| one.* = .{
+            .reference = reference,
+            .found = if (bench.bodies.get(reference.version)) |body| .{ .body = body } else .{ .lost = .not_found },
+        };
+
+        return bench.feed(.{ .command = .{ .connection = connection, .command = command, .read = read } });
+    }
+
+    /// Keeps what a version holds. `body` outlives the bench.
+    pub fn shelve(bench: *Bench, version: protocol.id.VersionId, body: *const protocol.definition.Body) !void {
+        try bench.bodies.put(bench.shelf.allocator(), version, body);
     }
 
     pub fn reply(bench: *Bench, connection: ConnectionId, command: Command) !Reply {
@@ -137,7 +162,7 @@ pub const Bench = struct {
 
         return switch (output.answer.?) {
             .reply => |accepted| accepted,
-            .refused, .lookup, .unknown => error.TestUnexpectedResult,
+            .refused, .lookup, .unknown, .unread => error.TestUnexpectedResult,
         };
     }
 
@@ -145,7 +170,7 @@ pub const Bench = struct {
         const output = try bench.send(connection, command);
 
         return switch (output.answer.?) {
-            .reply, .lookup, .unknown => error.TestUnexpectedResult,
+            .reply, .lookup, .unknown, .unread => error.TestUnexpectedResult,
             .refused => |refused| refused,
         };
     }
@@ -738,9 +763,10 @@ test "a composed node that is discarded leaves the arena of its tree where it wa
 
     var work: step_zig.Step = .init(&bench.kernel, bench.arena.allocator(), .{
         .now = bench.now,
+        .offset = bench.offset,
         .entropy = @splat(0),
         .carrier = carrier,
-        .what = undefined,
+        .what = .{ .dropped = scene.tree },
     });
 
     const located = try work.locate(.operator, scene.chat);

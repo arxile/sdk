@@ -6,6 +6,7 @@
 const std = @import("std");
 const protocol = @import("protocol");
 
+const kernel_zig = @import("../kernel.zig");
 const step_zig = @import("../step.zig");
 const tree_zig = @import("../state/tree.zig");
 
@@ -13,6 +14,8 @@ const Allocator = std.mem.Allocator;
 const Command = protocol.command.Command;
 const HandleError = step_zig.HandleError;
 const Kind = protocol.definition.Kind;
+const Limits = kernel_zig.Limits;
+const Nickname = @import("../context/names.zig").Nickname;
 const ParticipantId = protocol.id.ParticipantId;
 const Reply = protocol.command.Reply;
 const Role = protocol.model.Role;
@@ -98,6 +101,45 @@ pub fn expectBound(step: *Step, chat: *const Tree.Chat, speaker: ParticipantId) 
     }
 
     return own.value.binding.character.budget;
+}
+
+/// What the characters of a chat are called by their cards. One without a
+/// nickname is left out, and so is one whose card cannot be had: a message
+/// that names it is not refused for that.
+pub fn nicknames(step: *Step, chat: *const Tree.Chat) HandleError![]const Nickname {
+    var whose: std.ArrayList(ParticipantId) = .empty;
+    var references: std.ArrayList(model.Reference) = .empty;
+
+    for (chat.bindings.values()) |held| switch (held.value.binding) {
+        .human => {},
+        .character => |character| if (character.card) |card| {
+            try whose.append(step.arena, held.value.participant);
+            try references.append(step.arena, card);
+        },
+    };
+
+    var list: std.ArrayList(Nickname) = .empty;
+
+    for (whose.items, try step.bodiesOf(references.items)) |participant, found| {
+        const body = switch (found) {
+            .body => |body| body,
+            .lost => continue,
+        };
+
+        if (body.* != .card) continue;
+
+        if (nicknameOf(step.kernel.limits, body.card)) |name| try list.append(step.arena, .{ .participant = participant, .name = name });
+    }
+
+    return list.items;
+}
+
+/// Null for a card without a nickname, and for one that is blank or longer
+/// than a name may be: it is said once for each character that has it.
+pub fn nicknameOf(limits: Limits, card: protocol.definition.Card) ?[]const u8 {
+    const nickname = card.nickname orelse return null;
+
+    return if (nickname.len > limits.name_len or model.blank(nickname)) null else nickname;
 }
 
 /// A version that a binding names, and the kind that its definition has to

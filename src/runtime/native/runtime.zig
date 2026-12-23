@@ -19,6 +19,7 @@ const protocol = @import("protocol");
 
 const Clock = @import("port/clock.zig").Clock;
 const Entropy = @import("port/entropy.zig").Entropy;
+const Shelf = @import("shelf.zig").Shelf;
 const inbox_zig = @import("port/inbox.zig");
 const storage_zig = @import("port/storage.zig");
 const transport_zig = @import("port/transport.zig");
@@ -43,6 +44,9 @@ pub const Options = struct {
     line_len: usize = 16 << 20,
     /// The bytes of an answer that do not yet form an item.
     pending_len: usize = 16 << 20,
+    /// The bytes of memory that the definitions of one command may take, and
+    /// that they are kept in for the next.
+    bodies_len: usize = 64 << 20,
 
     comptime {
         (Options{}).expectSound();
@@ -144,6 +148,7 @@ pub const Runtime = struct {
     ports: Ports,
     provider: Provider,
     kernel: kernel_zig.Kernel,
+    shelf: Shelf,
     /// Where the tasks beside the thread of the host hand over what they
     /// bring. The runtime layer stays where it is once a task points here.
     inbox: inbox_zig.Inbox,
@@ -170,6 +175,7 @@ pub const Runtime = struct {
             .ports = ports,
             .provider = provider,
             .kernel = .init(gpa, options.limits),
+            .shelf = .init(gpa, options.bodies_len),
             .inbox = .{ .gpa = gpa, .io = io },
             .step_arena = .init(gpa),
             .scratch = .init(gpa),
@@ -186,6 +192,7 @@ pub const Runtime = struct {
         runtime.sinks.deinit(runtime.gpa);
         runtime.scratch.deinit();
         runtime.step_arena.deinit();
+        runtime.shelf.deinit();
         runtime.kernel.deinit();
         runtime.ports.storage.deinit();
     }
@@ -302,9 +309,11 @@ pub const Runtime = struct {
     /// the storage can answer. What it yields holds until the next step.
     fn ask(runtime: *Runtime, sent: Input.Sent) storage_zig.ReadError!Output {
         // The command is given again for each definition that it names and
-        // the state does not know yet.
+        // the state does not know yet, and once for what they hold.
+        var asked = sent;
+
         const lookup = while (true) {
-            const output = try runtime.step(.{ .command = sent });
+            const output = try runtime.step(.{ .command = asked });
 
             switch (output.answer.?) {
                 .reply, .refused => return output,
@@ -312,6 +321,9 @@ pub const Runtime = struct {
                 .unknown => |unknown| {
                     if (try runtime.learn(unknown)) |refused| return .{ .answer = .{ .refused = refused } };
                 },
+                // The list lies beside the command, which outlives its
+                // steps.
+                .unread => |references| asked.read = try runtime.shelf.read(runtime.scratch.allocator(), &runtime.ports.storage, references),
             }
         };
 
@@ -376,8 +388,11 @@ pub const Runtime = struct {
 
         runtime.ports.entropy.fill(&entropy);
 
+        const reading = runtime.ports.clock.read();
+
         return runtime.kernel.step(emptied(&runtime.step_arena), .{
-            .now = runtime.ports.clock.now(),
+            .now = reading.time,
+            .offset = reading.offset,
             .entropy = entropy,
             .carrier = runtime.provider.carrier(),
             .what = what,
@@ -401,7 +416,7 @@ pub const Runtime = struct {
                 .reply => |accepted| .{ .reply = .{ .id = command.id, .accepted = accepted } },
                 .refused => |refused| .{ .failure = .{ .id = command.id, .refused = refused } },
                 // `ask` answered it from the storage.
-                .lookup, .unknown => unreachable,
+                .lookup, .unknown, .unread => unreachable,
             });
         }
 
@@ -437,7 +452,15 @@ pub const Runtime = struct {
 
         try storage.append(output.records);
 
-        if (output.change) |change| try storage.change(change);
+        const change = output.change orelse return;
+
+        try storage.change(change);
+
+        switch (change) {
+            .added => {},
+            // What was removed is not kept in memory either.
+            .removed => |removed| runtime.shelf.drop(removed.definition, removed.version),
+        }
     }
 
     /// Takes back a step whose changes the storage did not take. The tree

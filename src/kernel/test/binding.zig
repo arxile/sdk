@@ -33,8 +33,12 @@ fn named(comptime byte: u8) model.Reference {
 }
 
 /// Tells the kernel of a definition whose versions are the one that
-/// `reference` names and one after it.
+/// `reference` names, which says nothing, and one after it.
 fn know(bench: *Bench, kind: Kind, reference: model.Reference) !void {
+    try bench.shelve(reference.version, switch (kind) {
+        inline else => |known| &@unionInit(protocol.definition.Body, @tagName(known), .{}),
+    });
+
     try bench.kernel.know(reference.definition, kind, &.{
         .{ .id = reference.version, .parent = null, .created = 1, .name = "one" },
         .{ .id = .{ .bytes = @splat(0xaa) }, .parent = reference.version, .created = 2, .name = "two" },
@@ -313,4 +317,160 @@ test "a generation needs a binding of its speaker, and says so after what else i
 
     // The reply may take what the budget reserves for it.
     try testing.expectEqual(roomy.reserve, started.effects[0].generate.reply);
+}
+
+/// As `know`, for a version that says something. `body` outlives the bench.
+fn shelve(bench: *Bench, reference: model.Reference, body: *const protocol.definition.Body) !void {
+    try know(bench, body.*, reference);
+    try bench.shelve(reference.version, body);
+}
+
+const calm: protocol.definition.Body = .{ .card = .{ .nickname = "Bobby", .description = "{{char}} is calm." } };
+const early: protocol.definition.Body = .{ .persona = .{ .description = "{{user}} is early." } };
+
+/// Says `parts` at the head as `author`, and returns the texts as they are
+/// kept.
+fn say(bench: *Bench, scene: Scene, connection: ConnectionId, author: protocol.id.ParticipantId, parts: []const []const u8) ![]const model.Part {
+    const said = try bench.shelf.allocator().alloc(model.Part, parts.len);
+
+    for (parts, said) |text, *part| part.* = .{ .visibility = .all, .content = .{ .text = text } };
+
+    const node = (try bench.reply(connection, .{ .@"node.append" = .{
+        .chat = scene.chat,
+        .expect = try bench.head(scene),
+        .author = author,
+        .parts = said,
+    } })).@"node.append".node;
+
+    return bench.kernel.trees.values()[0].node(node).parts;
+}
+
+test "a message is kept with its macros replaced, by who writes it" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+
+    try shelve(&bench, card, &calm);
+
+    _ = try bench.reply(operator, scene.bind(scene.bo, (try scene.bound(&bench, scene.bo)).seq, playing(card)));
+
+    const text = "{{user}} to {{char}} at {{isotime}}. {{description}}";
+
+    // Bo greets, by the name on its card and in the local time.
+    const greeted = try say(&bench, scene, operator, scene.bo, &.{text});
+
+    try testing.expectEqualStrings("Ann to Bobby at 00:13. {{description}}", greeted[0].content.text);
+
+    // An operator writes for Ann as well, who speaks to everyone.
+    const written = try say(&bench, scene, operator, scene.ann, &.{text});
+
+    try testing.expectEqualStrings("Ann to Bobby, Cy at 00:13. {{description}}", written[0].content.text);
+
+    // Every macro that names it does so alike, whatever stands beside it.
+    const alike = try say(&bench, scene, operator, scene.ann, &.{"{{group}}; {{notChar}}"});
+
+    try testing.expectEqualStrings("Bobby, Cy; Bobby, Cy", alike[0].content.text);
+
+    // What Ann writes tells it neither the name on a card nor where the
+    // host is, and asks for no card.
+    bench.bodies.clearRetainingCapacity();
+
+    const said = try say(&bench, scene, ann_side, scene.ann, &.{text});
+
+    try testing.expectEqualStrings("Ann to Bo, Cy at 22:13. {{description}}", said[0].content.text);
+
+    // A card that is lost costs a message only the name on it, and so does
+    // one whose name is blank or too long, and what is no card by now.
+    const long: [(kernel_zig.Limits{}).name_len + 1]u8 = @splat('B');
+    const unnamed = [_]?protocol.definition.Body{ null, .{ .card = .{ .nickname = " " } }, .{ .card = .{ .nickname = &long } }, early };
+
+    for (&unnamed) |*held| {
+        if (held.*) |*body| try bench.shelve(card.version, body);
+
+        const plain = try say(&bench, scene, operator, scene.bo, &.{text});
+
+        try testing.expectEqualStrings("Ann to Bo at 00:13. {{description}}", plain[0].content.text);
+    }
+
+    // What was drawn is so for good, and differs from part to part.
+    const drawn = try say(&bench, scene, ann_side, scene.ann, &.{ "{{roll:1000000}}", "{{roll:1000000}}" });
+
+    _ = try std.fmt.parseInt(u32, drawn[0].content.text, 10);
+
+    try testing.expect(!std.mem.eql(u8, drawn[0].content.text, drawn[1].content.text));
+}
+
+test "a version that several are bound to is asked for once" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+
+    try shelve(&bench, card, &calm);
+
+    for ([_]protocol.id.ParticipantId{ scene.bo, scene.cy }) |character| {
+        _ = try bench.reply(operator, scene.bind(character, (try scene.bound(&bench, character)).seq, playing(card)));
+    }
+
+    const asked = try bench.feed(.{ .command = .{ .connection = operator, .command = .{ .@"node.append" = .{
+        .chat = scene.chat,
+        .expect = scene.root,
+        .author = scene.ann,
+        .parts = &.{.{ .visibility = .all, .content = .{ .text = "{{group}}" } }},
+    } } } });
+
+    try testing.expectEqualDeep(&[_]model.Reference{card}, asked.answer.?.unread);
+
+    const said = try say(&bench, scene, operator, scene.ann, &.{"{{group}}"});
+
+    try testing.expectEqualStrings("Bobby, Bobby", said[0].content.text);
+}
+
+test "a message is bounded by what it says once its macros are replaced, and says something" {
+    var bench: Bench = .initWith(.{ .text_len = 40 });
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+
+    const append = struct {
+        fn append(scene_: Scene, comptime text: []const u8) Command {
+            return .{ .@"node.append" = .{
+                .chat = scene_.chat,
+                .expect = scene_.root,
+                .author = scene_.ann,
+                .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }},
+            } };
+        }
+    }.append;
+
+    const before = bench.kernel.fingerprint();
+
+    const cases = [_]struct { Command, protocol.failure.Code }{
+        .{ append(scene, "{{// nobody reads this}}"), .invalid_params },
+        .{ append(scene, "{{trim}}\n{{noop}}"), .invalid_params },
+        // Forty-one bytes of forty.
+        .{ append(scene, "{{group}}{{group}}{{group}}{{group}} 1234"), .invalid_params },
+        .{ append(scene, "{{roll:41d1}}"), .invalid_params },
+    };
+
+    for (cases, 0..) |case, number| {
+        errdefer std.debug.print("case {d}\n", .{number});
+
+        const command, const expected = case;
+
+        try testing.expectEqual(expected, (try bench.refusal(ann_side, command)).code);
+        try testing.expectEqual(before, bench.kernel.fingerprint());
+    }
+
+    // A tree is full by what is said as well.
+    bench.kernel.limits.tree_len = 5;
+
+    try testing.expectEqual(.full, (try bench.refusal(ann_side, append(scene, "{{group}}"))).code);
+
+    bench.kernel.limits.tree_len = 6;
+
+    _ = try bench.reply(ann_side, append(scene, "{{group}}{{// a word more}}"));
+
+    try testing.expectEqual(6, bench.kernel.trees.values()[0].size);
 }

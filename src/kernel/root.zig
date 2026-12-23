@@ -17,6 +17,7 @@ pub const Kernel = kernel.Kernel;
 pub const Limits = kernel.Limits;
 pub const Output = kernel.Output;
 
+pub const Macro = @import("context/macro.zig").Macro;
 pub const Restore = @import("state/restore.zig").Restore;
 pub const durable = @import("step.zig").durable;
 pub const entropy_len = @import("ids.zig").entropy_len;
@@ -24,6 +25,8 @@ pub const entropy_len = @import("ids.zig").entropy_len;
 test {
     std.testing.refAllDecls(@This());
 
+    _ = @import("context/macro.zig");
+    _ = @import("context/names.zig");
     _ = @import("context/window.zig");
     _ = @import("ids.zig");
     _ = @import("state/tree.zig");

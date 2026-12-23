@@ -179,7 +179,10 @@ pub fn main(init: std.process.Init) !void {
     };
 
     var runtime: native.Runtime = .init(init.gpa, init.io, .{}, .{
-        .clock = if (arguments.time) |start| .{ .stepping = start } else .{ .system = init.io },
+        .clock = if (arguments.time) |start|
+            .{ .stepping = start }
+        else
+            .{ .system = .{ .io = init.io, .zone = try .ofSystem(arena, init.io) } },
         .entropy = if (arguments.seed) |seed| .{ .seeded = .init(seed) } else .{ .system = init.io },
         .storage = storage(init, arguments),
         .transport = try transport(init, arguments),

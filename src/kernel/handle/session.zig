@@ -6,7 +6,10 @@
 const std = @import("std");
 const protocol = @import("protocol");
 
+const binding = @import("binding.zig");
 const kernel_zig = @import("../kernel.zig");
+const macro = @import("../context/macro.zig");
+const names_zig = @import("../context/names.zig");
 const step_zig = @import("../step.zig");
 const tree_zig = @import("../state/tree.zig");
 
@@ -41,7 +44,7 @@ pub fn treeCreate(step: *Step, params: Command.TreeCreate) HandleError!Reply.Tre
         if (!validName(limits, new.name)) return error.InvalidParams;
     }
 
-    const tree = try Tree.create(kernel.gpa, step.fresh(protocol.id.TreeId, kernel.trees), step.ids.next(NodeId), step.now);
+    const tree = try Tree.create(kernel.gpa, step.fresh(protocol.id.TreeId, kernel.trees), step.ids.next(NodeId), step.moment.time);
     errdefer tree.destroy();
 
     const owned = tree.arena.allocator();
@@ -175,15 +178,19 @@ pub fn nodeAppend(step: *Step, role: Role, params: Command.NodeAppend) HandleErr
 
     if (!tree.participants.contains(params.author)) return error.NotFound;
 
-    const size = measure(limits, tree, params.parts) orelse return error.InvalidParams;
+    if (measure(limits, tree, params.parts) == null) return error.InvalidParams;
 
     try step.expectIdle(located.chat, params.expect);
+
+    // A text may say less than was written, and nothing at all, or more.
+    const parts = try rendered(step, role, located, params);
+    const size = measure(limits, tree, parts) orelse return error.InvalidParams;
 
     if (tree.nodes.count() >= limits.nodes or size > limits.tree_len -| tree.size) return error.Full;
 
     const composed = try step.compose(located, .{
         .author = params.author,
-        .parts = params.parts,
+        .parts = parts,
         .incomplete = false,
     });
 
@@ -191,6 +198,63 @@ pub fn nodeAppend(step: *Step, role: Role, params: Command.NodeAppend) HandleErr
     step.commit(tree);
 
     return .{ .node = composed.node.id };
+}
+
+/// The parts of a message with their macros replaced, which happens once,
+/// here. What a participant writes tells it nothing that it may not know:
+/// the time is that of UTC, since the local one says where the host is, and
+/// a character has the name that everyone sees, since the one on its card
+/// would tell when another card is bound.
+fn rendered(step: *Step, role: Role, located: step_zig.Located, params: Command.NodeAppend) HandleError![]const model.Part {
+    const arena = step.arena;
+    const parts = try arena.dupe(model.Part, params.parts);
+
+    var moment = step.moment;
+    var called: []const names_zig.Nickname = &.{};
+
+    switch (role) {
+        .operator => for (parts) |part| {
+            const text = switch (part.content) {
+                .text => |text| text,
+            };
+
+            if (macro.names(arena, text) catch |err| return unwritten(err)) {
+                called = try binding.nicknames(step, located.chat);
+
+                break;
+            }
+        },
+        .participant => moment.offset = 0,
+    }
+
+    const names = try names_zig.of(arena, located.tree.participants.values(), called, params.author);
+
+    for (parts, 0..) |*part, number| {
+        const scope: macro.Scope = .{
+            .moment = moment,
+            .settled = moment.seed,
+            // A message is of no definition.
+            .place = .{ .definition = .{ .bytes = @splat(0) }, .element = try arena.print("{d}", .{number}) },
+            .names = names,
+        };
+
+        var left = step.kernel.limits.text_len;
+
+        switch (part.content) {
+            .text => |*text| text.* = macro.render(arena, scope, text.*, &left) catch |err| return unwritten(err),
+        }
+    }
+
+    return parts;
+}
+
+/// A text that comes to more than a part may hold is refused as one that
+/// was written so.
+fn unwritten(err: macro.Error) HandleError {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooLong => error.InvalidParams,
+    };
 }
 
 pub fn validName(limits: Limits, name: []const u8) bool {
