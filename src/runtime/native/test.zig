@@ -404,7 +404,7 @@ test "a generation that cannot go on fails by the kind of its fault" {
 }
 
 test "what is not a message is refused and changes nothing" {
-    var bench: Bench = .init(.{ .options = .{ .line_len = 96 } });
+    var bench: Bench = .init(.{ .options = .{ .line_len = 96, .limits = .{ .definition_len = 64 } } });
     defer bench.deinit();
 
     var operator: Client = try .open(&bench, .operator);
@@ -495,7 +495,7 @@ test "the text before an answer that runs on without an item is kept" {
         .{ .chunk = "{\"delta\":{\"part\":0,\"hidden\":false,\"text\":\"Hi\"}}\n" ++ runaway },
     }};
 
-    var bench: Bench = .init(.{ .options = .{ .pending_len = 32 }, .script = &script });
+    var bench: Bench = .init(.{ .options = .{ .pending_len = 32, .limits = .{ .generated_len = 16 } }, .script = &script });
     defer bench.deinit();
 
     const arena = bench.arena.allocator();

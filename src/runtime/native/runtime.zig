@@ -42,17 +42,25 @@ pub const Options = struct {
     /// puts a version of a definition.
     line_len: usize = 16 << 20,
     /// The bytes of an answer that do not yet form an item.
-    pending_len: usize = 1 << 20,
+    pending_len: usize = 16 << 20,
 
     comptime {
-        const options: Options = .{};
+        (Options{}).expectSound();
+    }
 
+    /// Limits that contradict each other are a mistake of the host, which
+    /// is told at its start and not at the end of a reply that is then lost.
+    fn expectSound(options: Options) void {
         // What a client read it can put again, and the storage can hold.
         std.debug.assert(options.limits.definition_len < options.line_len);
         std.debug.assert(options.line_len < storage_zig.line_len);
 
         // A reply that the storage does not hold is lost at its end.
         std.debug.assert(options.limits.generated_len * storage_zig.escape_len < storage_zig.line_len);
+
+        // A provider may end an answer with an event that repeats all of
+        // its text, in which JSON escapes some characters.
+        std.debug.assert(options.limits.generated_len * 2 <= options.pending_len);
     }
 };
 
@@ -154,6 +162,8 @@ pub const Runtime = struct {
     /// `gpa` is used from the tasks of the transport as well, so it is
     /// safe to use from several threads when the transport has tasks.
     pub fn init(gpa: Allocator, io: std.Io, options: Options, ports: Ports, provider: Provider) Runtime {
+        options.expectSound();
+
         return .{
             .gpa = gpa,
             .options = options,

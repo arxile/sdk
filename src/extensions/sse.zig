@@ -143,6 +143,8 @@ pub fn Reader(comptime State: type) type {
             var items: std.ArrayList(Item) = .empty;
 
             for (try parse(arena, text)) |event| {
+                try checkBounds(arena, event.data);
+
                 const last = try kept.take(arena, &items, event) orelse continue;
 
                 try items.append(arena, last);
@@ -153,6 +155,46 @@ pub fn Reader(comptime State: type) type {
             return .{ .items = items.items, .state = try std.json.Stringify.valueAlloc(arena, kept, .{}) };
         }
     };
+}
+
+/// How deep the values of an event may nest, and how many it may hold. The
+/// parser of the standard library keeps up to three hundred bytes for a
+/// value that takes one to write, so what an event takes to read is not
+/// bounded by its length.
+const max_depth: usize = 64;
+const max_values: usize = 1 << 16;
+
+/// Refuses JSON that is beyond the bounds. Data that is no JSON is the
+/// format's to judge.
+fn checkBounds(arena: Allocator, data: []const u8) DecodeError!void {
+    var scanner: std.json.Scanner = .initCompleteInput(arena, data);
+    defer scanner.deinit();
+
+    var values: usize = 0;
+
+    while (true) {
+        const token = scanner.next() catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return,
+        };
+
+        switch (token) {
+            .end_of_document => return,
+            // A text comes in as many pieces as it has escapes, and the
+            // last of them is the value.
+            .array_end,
+            .object_end,
+            .partial_string,
+            .partial_string_escaped_1,
+            .partial_string_escaped_2,
+            .partial_string_escaped_3,
+            .partial_string_escaped_4,
+            => {},
+            else => values += 1,
+        }
+
+        if (scanner.stackHeight() > max_depth or values > max_values) return error.Malformed;
+    }
 }
 
 /// How the formats read what a provider wrote: a field they do not know
@@ -419,6 +461,45 @@ test "what a reader carries is its own, and anything else is not it" {
 
     try testing.expectError(error.Malformed, echo.decode(arena.allocator(), "not a state", "data: a\n\n"));
     try testing.expectError(error.Malformed, echo.decode(arena.allocator(), "[]", "data: a\n\n"));
+}
+
+test "an event whose values nest too deep or are too many is malformed, however short it is" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const open: [max_depth + 1]u8 = @splat('[');
+    const close: [max_depth + 1]u8 = @splat(']');
+
+    // As many as an event may hold beside the list that they are in.
+    const numbers: [max_values - 1][2]u8 = @splat("0,".*);
+    const flat: []const u8 = @ptrCast(&numbers);
+
+    try check.expectMalformed(echo, &.{
+        "data: " ++ open ++ close ++ "\n\n",
+        // It is refused before its end, which may never come.
+        "data: " ++ open ++ "\n\n",
+        try std.mem.concat(arena.allocator(), u8, &.{ "data: [", flat, "0]\n\n" }),
+    });
+
+    // A text is one value, whatever it escapes.
+    const escaped: [max_values][2]u8 = @splat("\\n".*);
+    const text: []const u8 = @ptrCast(&escaped);
+
+    const within = [_][]const u8{
+        open[1..] ++ close[1..],
+        try std.mem.concat(arena.allocator(), u8, &.{ "[", flat[0 .. flat.len - 1], "]" }),
+        try std.mem.concat(arena.allocator(), u8, &.{ "[\"", text, "\"]" }),
+        // What is no JSON is left to the format.
+        "}" ++ open,
+    };
+
+    for (within) |data| {
+        const stream_text = try std.mem.concat(arena.allocator(), u8, &.{ "data: ", data, "\n\n" });
+        const items = try check.read(arena.allocator(), echo, &.{stream_text});
+
+        try testing.expectEqual(1, items.len);
+        try testing.expectEqualStrings(data, items[0].delta.text);
+    }
 }
 
 test "reading arbitrary bytes does not crash, and a cut does not change the events" {
