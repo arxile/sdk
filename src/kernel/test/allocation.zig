@@ -19,7 +19,6 @@ const NodeId = protocol.id.NodeId;
 const Output = kernel_zig.Output;
 const ann_side = scenes.ann_side;
 const operator = scenes.operator;
-const roomy = scenes.roomy;
 const testing = std.testing;
 
 const never: usize = std.math.maxInt(usize);
@@ -111,6 +110,20 @@ const Rig = struct {
         return output.answer.?.reply;
     }
 
+    /// Starts a generation of `speaker` at the head of `chat`.
+    fn start(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId, budget: protocol.model.Budget) !Output {
+        return rig.settle(.{ .command = .{ .connection = operator, .command = .{ .@"generation.start" = .{
+            .chat = chat,
+            .expect = rig.head,
+            .as = speaker,
+            .budget = budget,
+        } } } });
+    }
+
+    fn generate(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId) !GenerationId {
+        return (try rig.start(chat, speaker, scenes.roomy)).answer.?.reply.@"generation.start".generation;
+    }
+
     fn report(rig: *Rig, generation: GenerationId, item: effects.Item) !void {
         _ = try rig.settle(.{ .effect = .{ .generation = generation, .item = item } });
     }
@@ -153,12 +166,7 @@ fn scenario(sweep: Sweep) !usize {
     _ = try rig.command(operator, .{ .@"chat.read" = .{ .chat = chat, .limit = 10 } });
     _ = try rig.command(operator, .{ .@"tree.read" = .{ .tree = created.tree } });
 
-    const finished = (try rig.command(operator, .{ .@"generation.start" = .{
-        .chat = chat,
-        .expect = rig.head,
-        .as = bo,
-        .budget = roomy,
-    } })).@"generation.start".generation;
+    const finished = try rig.generate(chat, bo);
 
     try rig.report(finished, .{ .input = 16 << 10 });
     try rig.report(finished, .{ .delta = .{ .part = 0, .hidden = true, .text = "She is early." } });
@@ -166,35 +174,20 @@ fn scenario(sweep: Sweep) !usize {
     try rig.report(finished, .{ .delta = .{ .part = 1, .hidden = false, .text = &long } });
     try rig.report(finished, .finished);
 
-    const canceled = (try rig.command(operator, .{ .@"generation.start" = .{
-        .chat = chat,
-        .expect = rig.head,
-        .as = bo,
-        .budget = roomy,
-    } })).@"generation.start".generation;
+    const canceled = try rig.generate(chat, bo);
 
     try rig.report(canceled, .{ .delta = .{ .part = 0, .hidden = false, .text = "And " } });
 
     _ = try rig.command(operator, .{ .@"generation.cancel" = .{ .generation = canceled } });
 
-    const failed = (try rig.command(operator, .{ .@"generation.start" = .{
-        .chat = chat,
-        .expect = rig.head,
-        .as = bo,
-        .budget = roomy,
-    } })).@"generation.start".generation;
+    const failed = try rig.generate(chat, bo);
 
     try rig.report(failed, .{ .delta = .{ .part = 0, .hidden = false, .text = "So " } });
     try rig.report(failed, .{ .failed = .unavailable });
 
     // A window that holds the two short nodes at the head and neither of
     // the long ones before them, so the request is cut.
-    const cut = try rig.settle(.{ .command = .{ .connection = operator, .command = .{ .@"generation.start" = .{
-        .chat = chat,
-        .expect = rig.head,
-        .as = bo,
-        .budget = .{ .window = long.len, .reserve = 16 },
-    } } } });
+    const cut = try rig.start(chat, bo, .{ .window = long.len, .reserve = 16 });
 
     try testing.expectEqual(2, cut.effects[0].generate.transcript.len);
 
@@ -211,12 +204,7 @@ fn scenario(sweep: Sweep) !usize {
     try testing.expectEqual(2, previewed.entered);
 
     // A window that does not hold the node at the head.
-    const overflowed = try rig.settle(.{ .command = .{ .connection = operator, .command = .{ .@"generation.start" = .{
-        .chat = chat,
-        .expect = rig.head,
-        .as = bo,
-        .budget = .{ .window = 2, .reserve = 1 },
-    } } } });
+    const overflowed = try rig.start(chat, bo, .{ .window = 2, .reserve = 1 });
 
     try testing.expectEqual(0, overflowed.effects.len);
 
@@ -226,13 +214,7 @@ fn scenario(sweep: Sweep) !usize {
     const capacity = rig.kernel.trees.values()[0].arena.queryCapacity();
 
     // The tree goes while a generation runs in it.
-    _ = try rig.command(operator, .{ .@"generation.start" = .{
-        .chat = chat,
-        .expect = created.root,
-        .as = bo,
-        .budget = roomy,
-    } });
-
+    _ = try rig.generate(chat, bo);
     _ = try rig.settle(.{ .dropped = created.tree });
 
     try testing.expectEqual(0, rig.kernel.trees.count());
@@ -258,17 +240,11 @@ fn scenario(sweep: Sweep) !usize {
     return capacity;
 }
 
-test "a failure among the allocations of a step leaves the state as it was" {
-    _ = try scenario(.step);
-}
-
-test "a failure among the allocations of the state leaves it as it was" {
-    _ = try scenario(.state);
-}
-
-test "a step that fails leaves nothing behind in the arena of its tree" {
+test "a step that fails leaves the state as it was, and nothing behind in the arena of its tree" {
     const untroubled = try scenario(.none);
 
+    // The failures fall among the allocations of the step, and then among
+    // those of the state.
     try testing.expectEqual(untroubled, try scenario(.step));
     try testing.expectEqual(untroubled, try scenario(.state));
 }

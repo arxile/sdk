@@ -226,37 +226,7 @@ test "the parts of a node are copied into one allocation, which an arena takes b
     try testing.expectEqual(first.block.ptr, second.block.ptr);
 }
 
-test "a participant sees the open parts and the parts that name it" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const author: ParticipantId = .{ .bytes = @splat(1) };
-    const other: ParticipantId = .{ .bytes = @splat(2) };
-
-    const node: model.Node = .{
-        .id = .{ .bytes = @splat(9) },
-        .parent = null,
-        .author = author,
-        .parts = &.{
-            .{ .visibility = .{ .only = &.{author} }, .content = .{ .text = "a thought" } },
-            .{ .visibility = .all, .content = .{ .text = "Hello." } },
-        },
-        .created = 0,
-        .origin = .plain,
-        .incomplete = false,
-    };
-
-    const for_operator = try project(arena.allocator(), node, .operator);
-    const for_author = try project(arena.allocator(), node, .{ .participant = author });
-    const for_other = try project(arena.allocator(), node, .{ .participant = other });
-
-    try testing.expectEqual(2, for_operator.parts.len);
-    try testing.expectEqual(2, for_author.parts.len);
-    try testing.expectEqual(1, for_other.parts.len);
-    try testing.expectEqualStrings("Hello.", for_other.parts[0].content.text);
-}
-
-test "what a provenance tells of its request reaches its author and an operator alone" {
+test "what is hidden in a node and what its provenance tells reach its author and an operator alone" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
@@ -268,7 +238,10 @@ test "what a provenance tells of its request reaches its author and an operator 
         .id = .{ .bytes = @splat(9) },
         .parent = first,
         .author = author,
-        .parts = &.{.{ .visibility = .all, .content = .{ .text = "Hello." } }},
+        .parts = &.{
+            .{ .visibility = .{ .only = &.{author} }, .content = .{ .text = "a thought" } },
+            .{ .visibility = .all, .content = .{ .text = "Hello." } },
+        },
         .created = 7,
         .origin = .{ .copy_of = first },
         .incomplete = true,
@@ -283,6 +256,7 @@ test "what a provenance tells of its request reaches its author and an operator 
     // that a member left out would have.
     var withheld = node;
 
+    withheld.parts = node.parts[1..];
     withheld.provenance = .{ .assembler = 1, .first = null, .input = null };
 
     try testing.expectEqualDeep(node, for_operator);

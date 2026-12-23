@@ -25,6 +25,16 @@ fn newPersona(description: []const u8) Command {
     return .{ .@"definition.put" = .{ .name = "Ann", .body = .{ .persona = .{ .description = description } } } };
 }
 
+/// A version after `last`, by an author who saw that one.
+fn after(last: Reply.DefinitionPut) Command {
+    return .{ .@"definition.put" = .{
+        .definition = last.definition,
+        .expect = last.version,
+        .name = "Ann",
+        .body = .{ .persona = .{} },
+    } };
+}
+
 fn put(bench: *Bench, command: Command) !Reply.DefinitionPut {
     return (try bench.reply(operator, command)).@"definition.put";
 }
@@ -51,19 +61,14 @@ test "a definition gets versions, and an author who saw an older one is refused"
     try testing.expectEqual(.persona, sent.announcements[0].notice.@"definition.added".kind);
     try testing.expectEqual(first.version, sent.announcements[0].notice.@"definition.added".version.id);
 
-    var edit = newPersona("Very tall.").@"definition.put";
-
-    edit.definition = first.definition;
-    edit.expect = first.version;
-
-    const again = try bench.send(operator, .{ .@"definition.put" = edit });
+    const again = try bench.send(operator, after(first));
     const second = again.answer.?.reply.@"definition.put";
 
     try testing.expectEqual(first.version, again.change.?.added.version.parent.?);
 
     // The same command once more, as after a lost result.
     const before = bench.kernel.fingerprint();
-    const late = try bench.refusal(operator, .{ .@"definition.put" = edit });
+    const late = try bench.refusal(operator, after(first));
 
     try testing.expectEqual(.conflict, late.code);
     try testing.expectEqual(second.version, late.version.?);
@@ -188,19 +193,8 @@ test "a version is of the kind of its definition, and names what it follows" {
     _ = try Scene.set(&bench);
 
     const first = try put(&bench, newPersona("Tall."));
-    const second = try put(&bench, .{ .@"definition.put" = .{
-        .definition = first.definition,
-        .expect = first.version,
-        .name = "Ann",
-        .body = .{ .persona = .{} },
-    } });
-
-    const base: Command.DefinitionPut = .{
-        .definition = first.definition,
-        .expect = second.version,
-        .name = "Ann",
-        .body = .{ .persona = .{} },
-    };
+    const second = try put(&bench, after(first));
+    const base = after(second).@"definition.put";
 
     var card = base;
     var blind = base;
@@ -234,12 +228,7 @@ test "a version is removed, and the definition goes with its last one" {
     _ = try Scene.set(&bench);
 
     const first = try put(&bench, newPersona("Tall."));
-    const second = try put(&bench, .{ .@"definition.put" = .{
-        .definition = first.definition,
-        .expect = first.version,
-        .name = "Ann",
-        .body = .{ .persona = .{} },
-    } });
+    const second = try put(&bench, after(first));
 
     const remove = struct {
         fn remove(id: DefinitionId, version: ?VersionId) Command {
@@ -261,12 +250,7 @@ test "a version is removed, and the definition goes with its last one" {
     // One with several versions goes whole as well.
     const other = try put(&bench, newPersona("Small."));
 
-    _ = try put(&bench, .{ .@"definition.put" = .{
-        .definition = other.definition,
-        .expect = other.version,
-        .name = "Ann",
-        .body = .{ .persona = .{} },
-    } });
+    _ = try put(&bench, after(other));
 
     const whole = try bench.send(operator, remove(other.definition, null));
 
@@ -283,13 +267,7 @@ test "what the state does not know of a definition is asked for, on the word of 
     const id: DefinitionId = .{ .bytes = @splat(0x10) };
     const latest: VersionId = .{ .bytes = @splat(0x12) };
 
-    const edit: Command = .{ .@"definition.put" = .{
-        .definition = id,
-        .expect = latest,
-        .name = "Ann",
-        .body = .{ .persona = .{} },
-    } };
-
+    const edit = after(.{ .definition = id, .version = latest });
     const read: Command = .{ .@"definition.read" = .{ .definition = id } };
     const drop: Command = .{ .@"definition.delete" = .{ .definition = id } };
 

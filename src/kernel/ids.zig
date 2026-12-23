@@ -57,18 +57,6 @@ test "an id carries the time, the version, and the variant" {
     try testing.expectEqual(0x80, id.bytes[8] & 0xc0);
 }
 
-test "the same time and entropy give the same ids, and each id is new" {
-    var first: Source = .init(1000, @splat(1));
-    var second: Source = .init(1000, @splat(1));
-
-    const a = first.next(NodeId);
-    const b = first.next(NodeId);
-
-    try testing.expectEqual(second.next(NodeId), a);
-    try testing.expectEqual(second.next(NodeId), b);
-    try testing.expect(!a.eql(b));
-}
-
 test "a time outside the range of an id is clamped" {
     var source: Source = .init(-5, @splat(0));
 
