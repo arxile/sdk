@@ -33,5 +33,8 @@ pub const transport = @import("port/transport.zig");
 test {
     std.testing.refAllDecls(@This());
 
-    _ = @import("test.zig");
+    _ = @import("test/allocation.zig");
+    _ = @import("test/client.zig");
+    _ = @import("test/provider.zig");
+    _ = @import("test/storage.zig");
 }
