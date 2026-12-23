@@ -10,6 +10,7 @@ const std = @import("std");
 const protocol = @import("protocol");
 
 const Kernel = @import("../kernel.zig").Kernel;
+const durable = @import("../step.zig").durable;
 const tree_zig = @import("tree.zig");
 
 const Allocator = std.mem.Allocator;
@@ -80,13 +81,13 @@ pub const Restore = struct {
                 .@"chat.created" => |data| try restore.addChat(tree, data.chat),
                 .@"chat.moved" => |data| try restore.moveChat(tree, data.chat, data.head),
                 .@"node.added" => |data| try restore.addNode(tree, data.node),
-                .@"tree.created",
-                .@"generation.started",
-                .@"generation.delta",
-                .@"generation.finished",
-                .@"generation.canceled",
-                .@"generation.failed",
-                => return error.Damaged,
+                // A tree is created once, by the first record.
+                .@"tree.created" => return error.Damaged,
+                inline else => |_, name| {
+                    if (comptime durable(name)) @compileError("a tree stores `" ++ @tagName(name) ++ "`, and no restore takes it back");
+
+                    return error.Damaged;
+                },
             }
 
             tree.seq = record.seq;
