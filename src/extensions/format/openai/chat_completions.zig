@@ -25,14 +25,8 @@ pub const format: effects.format.Format = .{
     .frame = sse.frame,
     .decode = sse.Reader(State).decode,
     .end = sse.Reader(State).end,
-    .refuse = refuse,
+    .refuse = fault_zig.Reader(Fault).refuse,
 };
-
-const headers = [_]effects.format.Header{.json};
-
-/// What stands between the texts of one message, which the format writes
-/// as one string.
-const between = "\n\n";
 
 const Body = struct {
     model: []const u8,
@@ -54,8 +48,8 @@ pub const Message = struct {
     pub const Role = enum { user, assistant };
 };
 
-/// The messages of a request, each as one string of its texts. The result
-/// lives in `arena`.
+/// The messages of a request, each as one string of its texts, which an
+/// empty line parts. The result lives in `arena`.
 pub fn written(
     arena: Allocator,
     target: effects.format.Target,
@@ -70,7 +64,7 @@ pub fn written(
                 .speaker => .assistant,
                 .other => .user,
             },
-            .content = try std.mem.join(arena, between, turn.texts),
+            .content = try std.mem.join(arena, "\n\n", turn.texts),
         };
     }
 
@@ -87,7 +81,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
 
     return .{
         .path = "/chat/completions",
-        .headers = &headers,
+        .headers = &.{.json},
         .key = .bearer,
         .body = body,
     };
@@ -106,7 +100,7 @@ const State = struct {
     }
 
     pub fn take(state: *State, arena: Allocator, items: *std.ArrayList(Item), event: sse.Event) DecodeError!?Item {
-        if (std.mem.eql(u8, event.data, done)) return state.stop.item();
+        if (std.mem.eql(u8, event.data, "[DONE]")) return state.stop.item();
 
         const chunk = try sse.json(Chunk, arena, event.data, sse.lenient);
 
@@ -155,9 +149,6 @@ const Stop = enum {
         };
     }
 };
-
-/// The end of the stream, where a chunk would stand.
-const done = "[DONE]";
 
 const Chunk = struct {
     choices: []const Choice = &.{},
@@ -227,10 +218,6 @@ pub const Fault = struct {
             fault_zig.coded(fault.code);
     }
 };
-
-fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
-    return fault_zig.refused(Fault, arena, status, body);
-}
 
 const testing = std.testing;
 

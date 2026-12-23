@@ -27,10 +27,8 @@ pub const format: effects.format.Format = .{
     .frame = sse.frame,
     .decode = sse.Reader(State).decode,
     .end = sse.Reader(State).end,
-    .refuse = refuse,
+    .refuse = fault_zig.Reader(chat.Fault).refuse,
 };
-
-const headers = [_]effects.format.Header{.json};
 
 const Body = struct {
     model: []const u8,
@@ -66,7 +64,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
 
     return .{
         .path = "/responses",
-        .headers = &headers,
+        .headers = &.{.json},
         .key = .bearer,
         .body = body,
     };
@@ -180,10 +178,6 @@ const Response = struct {
         return if (filtered) .{ .failed = .refused } else .truncated;
     }
 };
-
-fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
-    return fault_zig.refused(chat.Fault, arena, status, body);
-}
 
 const testing = std.testing;
 

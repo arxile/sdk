@@ -26,10 +26,8 @@ pub const format: effects.format.Format = .{
     .frame = sse.frame,
     .decode = sse.Reader(State).decode,
     .end = sse.Reader(State).end,
-    .refuse = refuse,
+    .refuse = fault_zig.Reader(Fault).refuse,
 };
-
-const headers = [_]effects.format.Header{.json};
 
 const Body = struct {
     contents: []const Content,
@@ -70,7 +68,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
 
     return .{
         .path = try path(arena, target.model),
-        .headers = &headers,
+        .headers = &.{.json},
         // The key travels in a header and never in the address, which a
         // server and everything before it may write down.
         .key = .{ .header = "x-goog-api-key" },
@@ -297,10 +295,6 @@ const Fault = struct {
             fault_zig.coded(fault.code);
     }
 };
-
-fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
-    return fault_zig.refused(Fault, arena, status, body);
-}
 
 const testing = std.testing;
 

@@ -18,15 +18,20 @@ const Allocator = std.mem.Allocator;
 const Category = effects.Category;
 const Item = effects.Item;
 
-/// The fault of an answer that is no success, which its body holds as
-/// `error`. The status decides where the body does not.
-pub fn refused(comptime Fault: type, arena: Allocator, status: u16, body: []const u8) Item.Fault {
-    const otherwise = category(status);
+/// The `refuse` of a format whose provider tells a fault as `Fault`: the
+/// body of an answer that is no success holds one as `error`. The status
+/// decides where the body does not.
+pub fn Reader(comptime Fault: type) type {
+    return struct {
+        pub fn refuse(arena: Allocator, status: u16, body: []const u8) Item.Fault {
+            const otherwise = category(status);
 
-    const answer = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
-        return .{ .category = otherwise };
+            const answer = sse.json(struct { @"error": Fault = .{} }, arena, body, sse.lenient) catch
+                return .{ .category = otherwise };
 
-    return told(answer.@"error", otherwise);
+            return told(answer.@"error", otherwise);
+        }
+    };
 }
 
 /// The end of an answer that breaks on `fault`, which is one of the
