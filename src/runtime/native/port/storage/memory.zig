@@ -60,13 +60,16 @@ pub const Memory = struct {
         memory.size += grown;
     }
 
-    pub fn read(memory: *const Memory, key: Key, reader: anytype) ReadError!void {
+    /// Returns what `reader` finds in a log, which holds whole steps only.
+    pub fn read(memory: *const Memory, key: Key, reader: anytype) ReadError!@TypeOf(reader).Found {
         const log = memory.logs.get(key) orelse return error.NotFound;
 
         var source: Io.Reader = .fixed(log.items);
 
-        // A log in memory holds whole steps only.
-        _ = try reader.read(&source);
+        var lines: log_zig.Lines = .init(memory.gpa, &source);
+        defer lines.deinit();
+
+        return reader.read(&lines);
     }
 
     /// A log in memory is read alike for a look and for good.
@@ -77,10 +80,13 @@ pub const Memory = struct {
 
         var source: Io.Reader = .fixed(log.items);
 
+        var lines: log_zig.Lines = .init(memory.gpa, &source);
+        defer lines.deinit();
+
         var writer: Io.Writer.Allocating = .init(memory.gpa);
         defer writer.deinit();
 
-        editor.copy(&source, &writer.writer) catch return error.NotStored;
+        editor.copy(memory.gpa, &lines, &writer.writer) catch return error.NotStored;
 
         memory.size -= log.items.len;
         log.deinit(memory.gpa);
@@ -100,7 +106,7 @@ pub const Memory = struct {
         var found: std.ArrayList(Key) = .empty;
 
         for (memory.logs.keys()) |key| {
-            if (key.shelf == shelf) try found.append(arena, key);
+            if (key == shelf) try found.append(arena, key);
         }
 
         return found.items;

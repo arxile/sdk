@@ -73,13 +73,8 @@ const Head = struct {
 /// Reads which versions there are, and one of them whole. What it finds
 /// lives in `arena`.
 pub const Index = struct {
-    gpa: Allocator,
     arena: Allocator,
     wanted: Wanted = .none,
-    kind: Kind = undefined,
-    labels: std.ArrayList(Label) = .empty,
-    /// The wanted version, or null when there is none.
-    found: ?Version = null,
 
     pub const Wanted = union(enum) {
         none,
@@ -87,30 +82,36 @@ pub const Index = struct {
         one: VersionId,
     };
 
-    pub fn read(index: *Index, source: *Io.Reader) ReadError!u64 {
-        var lines: Lines = .init(index.gpa, source);
-        defer lines.deinit();
+    pub const Found = struct {
+        kind: Kind,
+        /// In the order they were made, and never empty.
+        labels: []const Label,
+        /// The wanted version, or null when there is none.
+        version: ?Version,
+    };
 
+    pub fn read(index: Index, lines: *Lines) ReadError!Found {
+        const arena = index.arena;
+
+        var kind: ?Kind = null;
+        var labels: std.ArrayList(Label) = .empty;
         var seen: std.array_hash_map.Auto(VersionId, void) = .empty;
-        defer seen.deinit(index.gpa);
-
         // Which version is the latest is known at the end of the log.
         var chosen: std.ArrayList(u8) = .empty;
-        defer chosen.deinit(index.gpa);
 
-        try form.expect(index.arena, &lines);
+        try form.expect(arena, lines);
 
         while (try lines.next()) |line| {
             // The name outlives the line.
-            const head = try log_zig.parse(Head, index.arena, line, .{ .allocate = .alloc_always, .ignore_unknown_fields = true });
+            const head = try log_zig.parse(Head, arena, line, .{ .allocate = .alloc_always, .ignore_unknown_fields = true });
 
             const label = head.label();
 
-            if (index.labels.items.len == 0) index.kind = head.body.kind;
-            if (head.body.kind != index.kind or !log_zig.legible(label)) return error.Damaged;
-            if ((try seen.getOrPut(index.gpa, head.id)).found_existing) return error.Damaged;
+            if (kind == null) kind = head.body.kind;
+            if (head.body.kind != kind or !log_zig.legible(label)) return error.Damaged;
+            if ((try seen.getOrPut(arena, head.id)).found_existing) return error.Damaged;
 
-            try index.labels.append(index.arena, label);
+            try labels.append(arena, label);
 
             const wanted = switch (index.wanted) {
                 .none => false,
@@ -120,37 +121,27 @@ pub const Index = struct {
 
             if (wanted) {
                 chosen.clearRetainingCapacity();
-                try chosen.appendSlice(index.gpa, line);
+                try chosen.appendSlice(arena, line);
             }
         }
 
-        if (index.labels.items.len == 0) return error.Damaged;
+        const version: ?Version = if (chosen.items.len == 0) null else try log_zig.parse(Version, arena, chosen.items, .{});
 
-        if (chosen.items.len != 0) {
-            const version = try log_zig.parse(Version, index.arena, try index.arena.dupe(u8, chosen.items), .{});
+        if (!log_zig.legible(version)) return error.Damaged;
 
-            if (!log_zig.legible(version)) return error.Damaged;
-
-            index.found = version;
-        }
-
-        return lines.whole;
+        return .{ .kind = kind orelse return error.Damaged, .labels = labels.items, .version = version };
     }
 };
 
 /// Copies a log without one version.
 pub const Without = struct {
-    gpa: Allocator,
     removed: VersionId,
 
-    pub fn copy(without: Without, source: *Io.Reader, writer: *Io.Writer) (ReadError || Io.Writer.Error)!void {
-        var lines: Lines = .init(without.gpa, source);
-        defer lines.deinit();
-
-        var scratch: std.heap.ArenaAllocator = .init(without.gpa);
+    pub fn copy(without: Without, gpa: Allocator, lines: *Lines, writer: *Io.Writer) (ReadError || Io.Writer.Error)!void {
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
 
-        try form.expect(scratch.allocator(), &lines);
+        try form.expect(scratch.allocator(), lines);
         try writer.writeAll(comptime form.opening());
 
         while (try lines.next()) |line| {
@@ -229,6 +220,18 @@ const second =
 const one: VersionId = .{ .bytes = @splat(0x11) };
 const two: VersionId = .{ .bytes = @splat(0x22) };
 
+/// What an index finds in `bytes`, and how many of them hold whole steps.
+fn read(arena: Allocator, wanted: Index.Wanted, bytes: []const u8) ReadError!struct { Index.Found, u64 } {
+    const index: Index = .{ .arena = arena, .wanted = wanted };
+
+    var source: Io.Reader = .fixed(bytes);
+
+    var lines: Lines = .init(testing.allocator, &source);
+    defer lines.deinit();
+
+    return .{ try index.read(&lines), lines.whole };
+}
+
 test "a log of the first version is read, and written again byte for byte" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -236,18 +239,12 @@ test "a log of the first version is read, and written again byte for byte" {
     var again: Io.Writer.Allocating = .init(arena.allocator());
 
     for ([_]VersionId{ one, two }) |id| {
-        var source: Io.Reader = .fixed(kept);
-
         // The second is the latest.
-        var index: Index = .{
-            .gpa = testing.allocator,
-            .arena = arena.allocator(),
-            .wanted = if (id.eql(one)) .{ .one = id } else .latest,
-        };
+        const found, const whole = try read(arena.allocator(), if (id.eql(one)) .{ .one = id } else .latest, kept);
 
-        try testing.expectEqual(kept.len, try index.read(&source));
+        try testing.expectEqual(kept.len, whole);
 
-        const step: Step = .{ .added = .{ .definition = undefined, .first = id.eql(one), .version = index.found.? } };
+        const step: Step = .{ .added = .{ .definition = undefined, .first = id.eql(one), .version = found.version.? } };
 
         try step.write(&again.writer);
     }
@@ -261,15 +258,14 @@ test "the index names each version and the kind they share" {
 
     // A version that was not written to its end is passed over.
     for ([_][]const u8{ kept, kept ++ first[0 .. first.len - 1], kept ++ "{\"id\":" }) |bytes| {
-        var source: Io.Reader = .fixed(bytes);
-        var index: Index = .{ .gpa = testing.allocator, .arena = arena.allocator() };
+        const found, const whole = try read(arena.allocator(), .none, bytes);
 
-        try testing.expectEqual(kept.len, try index.read(&source));
-        try testing.expectEqual(null, index.found);
-        try testing.expectEqual(.persona, index.kind);
-        try testing.expectEqual(2, index.labels.items.len);
-        try testing.expectEqualStrings("Бо", index.labels.items[1].name);
-        try testing.expectEqual(one, index.labels.items[1].parent.?);
+        try testing.expectEqual(kept.len, whole);
+        try testing.expectEqual(null, found.version);
+        try testing.expectEqual(.persona, found.kind);
+        try testing.expectEqual(2, found.labels.len);
+        try testing.expectEqualStrings("Бо", found.labels[1].name);
+        try testing.expectEqual(one, found.labels[1].parent.?);
     }
 }
 
@@ -281,12 +277,15 @@ test "a log without a version is the rest of it" {
 
         var source: Io.Reader = .fixed(kept);
 
+        var lines: Lines = .init(testing.allocator, &source);
+        defer lines.deinit();
+
         var left: Io.Writer.Allocating = .init(testing.allocator);
         defer left.deinit();
 
-        const without: Without = .{ .gpa = testing.allocator, .removed = removed };
+        const without: Without = .{ .removed = removed };
 
-        try without.copy(&source, &left.writer);
+        try without.copy(testing.allocator, &lines, &left.writer);
         try testing.expectEqualStrings(rest, left.written());
     }
 }
@@ -315,10 +314,7 @@ test "a log that no core wrote is damaged, and one of a newer core is newer" {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
 
-        var source: Io.Reader = .fixed(bytes);
-        var index: Index = .{ .gpa = testing.allocator, .arena = arena.allocator(), .wanted = .latest };
-
-        try testing.expectError(expected, index.read(&source));
+        try testing.expectError(expected, read(arena.allocator(), .latest, bytes));
     }
 }
 
@@ -336,21 +332,15 @@ fn fuzzRead(context: void, smith: *testing.Smith) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    var source: Io.Reader = .fixed(bytes);
-    var index: Index = .{ .gpa = testing.allocator, .arena = arena.allocator() };
-
-    const whole = index.read(&source) catch return;
+    const found, const whole = read(arena.allocator(), .none, bytes) catch return;
 
     try testing.expect(whole <= bytes.len);
 
-    for (index.labels.items) |label| {
-        var again: Io.Reader = .fixed(bytes);
-        var whole_one: Index = .{ .gpa = testing.allocator, .arena = arena.allocator(), .wanted = .{ .one = label.id } };
-
+    for (found.labels) |label| {
         // A body is read only when it is wanted, so a version may still
         // be damaged.
-        _ = whole_one.read(&again) catch continue;
+        const one_found, _ = read(arena.allocator(), .{ .one = label.id }, bytes) catch continue;
 
-        try testing.expectEqual(label.id, whole_one.found.?.id);
+        try testing.expectEqual(label.id, one_found.version.?.id);
     }
 }

@@ -46,7 +46,7 @@ pub const Storage = union(enum) {
         const step: tree_zig.Step = .{ .records = records };
 
         switch (storage.*) {
-            inline else => |*chosen| try chosen.append(.of(.trees, records[0].tree), step),
+            inline else => |*chosen| try chosen.append(.{ .trees = records[0].tree }, step),
         }
     }
 
@@ -54,10 +54,10 @@ pub const Storage = union(enum) {
     /// step at the end of the log that was never acknowledged is gone from
     /// it after.
     pub fn load(storage: *Storage, restore: *kernel_zig.Restore) ReadError!void {
-        const replay: tree_zig.Replay = .{ .gpa = storage.allocator(), .restore = restore };
+        const replay: tree_zig.Replay = .{ .restore = restore };
 
         switch (storage.*) {
-            inline else => |*chosen| try chosen.read(.of(.trees, restore.id), replay),
+            inline else => |*chosen| try chosen.read(.{ .trees = restore.id }, replay),
         }
     }
 
@@ -68,16 +68,16 @@ pub const Storage = union(enum) {
         var unreadable: std.ArrayList(TreeList.Unreadable) = .empty;
 
         for (try storage.keys(arena, .trees)) |key| {
-            const id: TreeId = .{ .bytes = key.id };
+            const id = key.trees;
 
-            var glance: tree_zig.Glance = .{ .gpa = storage.allocator(), .arena = arena, .id = id };
+            const glance: tree_zig.Glance = .{ .arena = arena, .id = id };
 
-            const looked: ReadError!void = switch (storage.*) {
-                inline else => |*chosen| chosen.glance(key, &glance),
+            const looked: ReadError!TreeList.Listed = switch (storage.*) {
+                inline else => |*chosen| chosen.glance(key, glance),
             };
 
-            if (looked) |_| {
-                try trees.append(arena, glance.listed);
+            if (looked) |listed| {
+                try trees.append(arena, listed);
             } else |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 // Its creation was refused, and it is removed only now.
@@ -96,17 +96,17 @@ pub const Storage = union(enum) {
                 const step: definition_zig.Step = .{ .added = added };
 
                 switch (storage.*) {
-                    inline else => |*chosen| try chosen.append(.of(.definitions, added.definition), step),
+                    inline else => |*chosen| try chosen.append(.{ .definitions = added.definition }, step),
                 }
             },
             .removed => |removed| {
-                const key: Key = .of(.definitions, removed.definition);
+                const key: Key = .{ .definitions = removed.definition };
 
                 const version = removed.version orelse return switch (storage.*) {
                     inline else => |*chosen| chosen.remove(key),
                 };
 
-                const without: definition_zig.Without = .{ .gpa = storage.allocator(), .removed = version };
+                const without: definition_zig.Without = .{ .removed = version };
 
                 switch (storage.*) {
                     inline else => |*chosen| try chosen.rewrite(key, without),
@@ -117,18 +117,16 @@ pub const Storage = union(enum) {
 
     /// Which versions a definition has, for a change that follows. It lives
     /// in `arena`.
-    pub fn index(storage: *Storage, arena: Allocator, id: DefinitionId) ReadError!Known {
-        const reader = try storage.look(arena, id, .none);
-
-        return .{ .kind = reader.kind, .labels = reader.labels.items };
+    pub fn index(storage: *Storage, arena: Allocator, id: DefinitionId) ReadError!definition_zig.Index.Found {
+        return storage.look(arena, id, .none);
     }
 
     /// One version of a definition, the latest when none is named, and
     /// which others there are.
     pub fn find(storage: *Storage, arena: Allocator, id: DefinitionId, version: ?VersionId) ReadError!Reply.DefinitionRead {
-        const reader = try storage.look(arena, id, if (version) |one| .{ .one = one } else .latest);
+        const found = try storage.look(arena, id, if (version) |one| .{ .one = one } else .latest);
 
-        return .{ .version = reader.found orelse return error.NotFound, .versions = reader.labels.items };
+        return .{ .version = found.version orelse return error.NotFound, .versions = found.labels };
     }
 
     fn look(
@@ -136,14 +134,12 @@ pub const Storage = union(enum) {
         arena: Allocator,
         id: DefinitionId,
         wanted: definition_zig.Index.Wanted,
-    ) ReadError!definition_zig.Index {
-        var reader: definition_zig.Index = .{ .gpa = storage.allocator(), .arena = arena, .wanted = wanted };
+    ) ReadError!definition_zig.Index.Found {
+        const reader: definition_zig.Index = .{ .arena = arena, .wanted = wanted };
 
-        switch (storage.*) {
-            inline else => |*chosen| try chosen.read(.of(.definitions, id), &reader),
-        }
-
-        return reader;
+        return switch (storage.*) {
+            inline else => |*chosen| chosen.read(.{ .definitions = id }, reader),
+        };
     }
 
     /// The definitions the storage holds, each by its latest version. It
@@ -153,22 +149,20 @@ pub const Storage = union(enum) {
         var unreadable: std.ArrayList(DefinitionList.Unreadable) = .empty;
 
         for (try storage.keys(arena, .definitions)) |key| {
-            const id: DefinitionId = .{ .bytes = key.id };
+            const id = key.definitions;
 
-            var reader: definition_zig.Index = .{ .gpa = storage.allocator(), .arena = arena };
+            const reader: definition_zig.Index = .{ .arena = arena };
 
-            const looked: ReadError!void = switch (storage.*) {
-                inline else => |*chosen| chosen.glance(key, &reader),
+            const looked: ReadError!definition_zig.Index.Found = switch (storage.*) {
+                inline else => |*chosen| chosen.glance(key, reader),
             };
 
-            if (looked) |_| {
-                const labels = reader.labels.items;
-
+            if (looked) |found| {
                 try listed.append(arena, .{
                     .definition = id,
-                    .kind = reader.kind,
-                    .latest = labels[labels.len - 1],
-                    .versions = labels.len,
+                    .kind = found.kind,
+                    .latest = found.labels[found.labels.len - 1],
+                    .versions = found.labels.len,
                 });
             } else |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -186,47 +180,46 @@ pub const Storage = union(enum) {
             inline else => |*chosen| try chosen.list(arena, shelf),
         };
 
-        std.mem.sortUnstable(Key, found, {}, precedes);
+        std.mem.sortUnstable(Key, found, {}, Key.precedes);
 
         return found;
     }
-
-    fn allocator(storage: *const Storage) Allocator {
-        return switch (storage.*) {
-            inline else => |*chosen| chosen.gpa,
-        };
-    }
-};
-
-/// Which versions a definition has, in the order they were made.
-pub const Known = struct {
-    kind: protocol.definition.Kind,
-    labels: []const protocol.definition.Label,
 };
 
 /// Where a log stands. A storage of files names a directory for each.
 pub const Shelf = enum { definitions, trees };
 
-/// Names a log.
-pub const Key = struct {
-    shelf: Shelf,
-    /// The id of what the log holds.
-    id: [16]u8,
+/// Names a log by the id of what it holds.
+pub const Key = union(Shelf) {
+    definitions: DefinitionId,
+    trees: TreeId,
 
     pub const text_len: usize = TreeId.text_len;
 
-    fn of(shelf: Shelf, id: anytype) Key {
-        return .{ .shelf = shelf, .id = id.bytes };
-    }
-
     pub fn toText(key: Key) [text_len]u8 {
-        return (TreeId{ .bytes = key.id }).toText();
+        return switch (key) {
+            inline else => |id| id.toText(),
+        };
     }
 
     pub fn fromText(shelf: Shelf, text: []const u8) ?Key {
-        const id = TreeId.fromText(text) catch return null;
+        return switch (shelf) {
+            .definitions => .{ .definitions = DefinitionId.fromText(text) catch return null },
+            .trees => .{ .trees = TreeId.fromText(text) catch return null },
+        };
+    }
 
-        return .of(shelf, id);
+    /// An id begins with the time it was made at.
+    fn precedes(context: void, a: Key, b: Key) bool {
+        _ = context;
+
+        return std.mem.lessThan(u8, &a.bytes(), &b.bytes());
+    }
+
+    fn bytes(key: Key) [16]u8 {
+        return switch (key) {
+            inline else => |id| id.bytes,
+        };
     }
 };
 
@@ -238,13 +231,6 @@ pub fn code(err: ReadError) protocol.failure.Code {
         error.Newer => .newer,
         error.NotFound => .not_found,
     };
-}
-
-/// An id begins with the time it was made at.
-fn precedes(context: void, a: Key, b: Key) bool {
-    _ = context;
-
-    return std.mem.lessThan(u8, &a.id, &b.id);
 }
 
 const testing = std.testing;

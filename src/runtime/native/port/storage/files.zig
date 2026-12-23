@@ -88,7 +88,7 @@ pub const Files = struct {
             // A run before this one may have ended between a name it gave
             // and the word of the disk that it holds the name. A draft it
             // left could outlive a log that is removed.
-            try dropDraft(io, dirs.get(shelf));
+            try dropFile(io, dirs.get(shelf), draft);
             try settleDir(io, dirs.get(shelf));
         }
 
@@ -118,7 +118,7 @@ pub const Files = struct {
 
         if (step.opens()) return files.create(key, step);
 
-        const file = files.dirs.get(key.shelf).openFile(io, &name, .{ .mode = .write_only }) catch return error.NotStored;
+        const file = files.dirs.get(key).openFile(io, &name, .{ .mode = .write_only }) catch return error.NotStored;
         defer file.close(io);
 
         const before = file.length(io) catch return error.NotStored;
@@ -135,7 +135,7 @@ pub const Files = struct {
     /// Makes the file of a log with its first step. The file gets its name
     /// once the step is whole, and never takes that of another.
     fn create(files: *Files, key: Key, step: anytype) AppendError!void {
-        const dir = files.dirs.get(key.shelf);
+        const dir = files.dirs.get(key);
         const name = fileName(key);
 
         {
@@ -165,7 +165,7 @@ pub const Files = struct {
         // The draft that a crash left may be the file of a log as well,
         // where the system names a file anew by a second link to it. It is
         // therefore removed and not written over.
-        try dropDraft(files.io, dir);
+        try dropFile(files.io, dir, draft);
 
         return dir.createFile(files.io, draft, .{ .exclusive = true, .permissions = private_file });
     }
@@ -191,7 +191,7 @@ pub const Files = struct {
     }
 
     fn erase(files: *Files, key: Key) !void {
-        const dir = files.dirs.get(key.shelf);
+        const dir = files.dirs.get(key);
 
         try dropFile(files.io, dir, &fileName(key));
         try settleDir(files.io, dir);
@@ -204,7 +204,7 @@ pub const Files = struct {
         if (before == 0) {
             try files.erase(key);
         } else {
-            const file = try files.dirs.get(key.shelf).openFile(files.io, &fileName(key), .{ .mode = .write_only });
+            const file = try files.dirs.get(key).openFile(files.io, &fileName(key), .{ .mode = .write_only });
             defer file.close(files.io);
 
             try files.cut(file, before);
@@ -215,7 +215,7 @@ pub const Files = struct {
 
     /// Hands a log to `reader`, whose steps the caller goes on from. What
     /// stands behind the whole ones is gone from the file after.
-    pub fn read(files: *Files, key: Key, reader: anytype) ReadError!void {
+    pub fn read(files: *Files, key: Key, reader: anytype) ReadError!@TypeOf(reader).Found {
         const io = files.io;
 
         const held = io.swapCancelProtection(.blocked);
@@ -224,7 +224,7 @@ pub const Files = struct {
         const file = try files.open(key, .read_write);
         defer file.close(io);
 
-        const whole = try files.hand(file, reader);
+        const found, const whole = try files.hand(file, reader);
         const length = file.length(io) catch return error.Failed;
 
         // The next step is written where the last whole one ends. The last
@@ -233,40 +233,48 @@ pub const Files = struct {
         if (length != whole) file.setLength(io, whole) catch return error.Failed;
 
         settle(io, file) catch return error.Failed;
+
+        return found;
     }
 
     /// Hands a log to `reader` for a look and leaves the file as it is.
-    pub fn glance(files: *Files, key: Key, reader: anytype) ReadError!void {
+    pub fn glance(files: *Files, key: Key, reader: anytype) ReadError!@TypeOf(reader).Found {
         const held = files.io.swapCancelProtection(.blocked);
         defer _ = files.io.swapCancelProtection(held);
 
         const file = try files.open(key, .read_only);
         defer file.close(files.io);
 
-        _ = try files.hand(file, reader);
+        const found, _ = try files.hand(file, reader);
+
+        return found;
     }
 
     fn open(files: *Files, key: Key, mode: Io.Dir.OpenFileOptions.Mode) ReadError!Io.File {
         files.takeBack(key) catch return error.Failed;
 
-        return files.dirs.get(key.shelf).openFile(files.io, &fileName(key), .{ .mode = mode }) catch |err| switch (err) {
+        return files.dirs.get(key).openFile(files.io, &fileName(key), .{ .mode = mode }) catch |err| switch (err) {
             error.FileNotFound => error.NotFound,
             else => error.Failed,
         };
     }
 
-    fn hand(files: *Files, file: Io.File, reader: anytype) ReadError!u64 {
+    /// Returns what `reader` found, and how many bytes hold whole steps.
+    fn hand(files: *Files, file: Io.File, reader: anytype) ReadError!struct { @TypeOf(reader).Found, u64 } {
         var buffer: [buffer_len]u8 = undefined;
         var source = file.reader(files.io, &buffer);
 
-        return reader.read(&source.interface);
+        var lines: log_zig.Lines = .init(files.gpa, &source.interface);
+        defer lines.deinit();
+
+        return .{ try reader.read(&lines), lines.whole };
     }
 
     /// Puts in the place of a log what `editor` makes of it. The file is
     /// the old one or the new one, whole.
     pub fn rewrite(files: *Files, key: Key, editor: anytype) AppendError!void {
         const io = files.io;
-        const dir = files.dirs.get(key.shelf);
+        const dir = files.dirs.get(key);
 
         const held = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(held);
@@ -290,7 +298,7 @@ pub const Files = struct {
         const old = try files.open(key, .read_only);
         defer old.close(io);
 
-        const new = try files.openDraft(files.dirs.get(key.shelf));
+        const new = try files.openDraft(files.dirs.get(key));
         defer new.close(io);
 
         var from: [buffer_len]u8 = undefined;
@@ -298,20 +306,23 @@ pub const Files = struct {
         var source = old.reader(io, &from);
         var writer = new.writer(io, &into);
 
-        try editor.copy(&source.interface, &writer.interface);
+        var lines: log_zig.Lines = .init(files.gpa, &source.interface);
+        defer lines.deinit();
+
+        try editor.copy(files.gpa, &lines, &writer.interface);
         try writer.interface.flush();
         try settle(io, new);
     }
 
     pub fn remove(files: *Files, key: Key) AppendError!void {
         const io = files.io;
-        const dir = files.dirs.get(key.shelf);
+        const dir = files.dirs.get(key);
 
         const held = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(held);
 
         // A draft that could not be removed may hold what the log did.
-        dropDraft(io, dir) catch return error.NotStored;
+        dropFile(io, dir, draft) catch return error.NotStored;
         dropFile(io, dir, &fileName(key)) catch return error.NotStored;
 
         _ = files.unsettled.swapRemove(key);
@@ -341,10 +352,6 @@ pub const Files = struct {
         return found.items;
     }
 };
-
-fn dropDraft(io: Io, dir: Io.Dir) Io.Dir.DeleteFileError!void {
-    return dropFile(io, dir, draft);
-}
 
 /// Removes a file. One that is not there is passed over.
 fn dropFile(io: Io, dir: Io.Dir, name: []const u8) Io.Dir.DeleteFileError!void {
@@ -404,8 +411,8 @@ fn settle(io: Io, file: Io.File) Io.File.SyncError!void {
 
 const testing = std.testing;
 
-const early: Key = .{ .shelf = .trees, .id = @splat(0x11) };
-const late: Key = .{ .shelf = .trees, .id = @splat(0x12) };
+const early: Key = .{ .trees = .{ .bytes = @splat(0x11) } };
+const late: Key = .{ .trees = .{ .bytes = @splat(0x12) } };
 
 /// The first step of a log. A storage of files does not read what it is
 /// given.
@@ -466,7 +473,7 @@ test "a file with a name of another kind is no log, and a shelf lists its own" {
     var files: Files = try .init(testing.allocator, io, tmp.dir, "data");
     defer files.deinit();
 
-    const key: Key = .{ .shelf = .trees, .id = @splat(0xab) };
+    const key: Key = .{ .trees = .{ .bytes = @splat(0xab) } };
     const names = [_][]const u8{ "draft", "notes.jsonl", ".DS_Store", comptime &fileName(key), "CDCDCDCD-CDCD-CDCD-CDCD-CDCDCDCDCDCD.jsonl" };
 
     for (names) |name| try files.dirs.get(.trees).writeFile(io, .{ .sub_path = name, .data = "" });
@@ -520,11 +527,11 @@ test "a log that was refused and could not be removed is gone once it is asked f
     defer arena.deinit();
 
     const Look = struct {
-        fn read(look: @This(), source: *Io.Reader) ReadError!u64 {
-            _ = look;
-            _ = source;
+        const Found = void;
 
-            return 0;
+        fn read(look: @This(), lines: *log_zig.Lines) ReadError!Found {
+            _ = look;
+            _ = lines;
         }
     };
 

@@ -37,18 +37,15 @@ pub const Step = struct {
 
 /// Hands the steps of a log to a restore, which is complete after.
 pub const Replay = struct {
-    gpa: Allocator,
     restore: *kernel_zig.Restore,
 
-    /// Returns how many bytes of the log hold whole steps.
-    pub fn read(replay: Replay, source: *Io.Reader) ReadError!u64 {
-        var lines: Lines = .init(replay.gpa, source);
-        defer lines.deinit();
+    pub const Found = void;
 
-        var arena: std.heap.ArenaAllocator = .init(replay.gpa);
+    pub fn read(replay: Replay, lines: *Lines) ReadError!Found {
+        var arena: std.heap.ArenaAllocator = .init(replay.restore.kernel.gpa);
         defer arena.deinit();
 
-        try form.expect(arena.allocator(), &lines);
+        try form.expect(arena.allocator(), lines);
 
         while (try lines.next()) |line| {
             _ = arena.reset(.{ .retain_with_limit = log_zig.retained_len });
@@ -57,26 +54,21 @@ pub const Replay = struct {
         }
 
         try replay.restore.complete();
-
-        return lines.whole;
     }
 };
 
 /// Takes from the first step what a client is shown of a tree that is not
 /// open. It names every participant and every chat.
 pub const Glance = struct {
-    gpa: Allocator,
     arena: Allocator,
     id: TreeId,
-    listed: TreeList.Listed = undefined,
 
-    pub fn read(glance: *Glance, source: *Io.Reader) ReadError!u64 {
+    pub const Found = TreeList.Listed;
+
+    pub fn read(glance: Glance, lines: *Lines) ReadError!Found {
         const arena = glance.arena;
 
-        var lines: Lines = .init(glance.gpa, source);
-        defer lines.deinit();
-
-        try form.expect(arena, &lines);
+        try form.expect(arena, lines);
 
         const line = try lines.next() orelse return error.Damaged;
         const records = try parse(arena, try arena.dupe(u8, line));
@@ -95,11 +87,9 @@ pub const Glance = struct {
             try chats.append(arena, .{ .id = chat.id, .name = chat.name });
         }
 
-        glance.listed = .{ .tree = glance.id, .participants = participants, .chats = chats.items };
+        const listed: Found = .{ .tree = glance.id, .participants = participants, .chats = chats.items };
 
-        if (!log_zig.legible(glance.listed)) return error.Damaged;
-
-        return lines.whole;
+        return if (log_zig.legible(listed)) listed else error.Damaged;
     }
 };
 
@@ -182,15 +172,18 @@ const Bench = struct {
     fn read(bench: *Bench, bytes: []const u8) ReadError!u64 {
         var source: Io.Reader = .fixed(bytes);
 
+        var lines: Lines = .init(bench.kernel.gpa, &source);
+        defer lines.deinit();
+
         var restore: kernel_zig.Restore = .init(&bench.kernel, tree);
         defer restore.deinit();
 
-        const replay: Replay = .{ .gpa = bench.kernel.gpa, .restore = &restore };
-        const whole = try replay.read(&source);
+        const replay: Replay = .{ .restore = &restore };
 
+        try replay.read(&lines);
         try restore.commit();
 
-        return whole;
+        return lines.whole;
     }
 };
 
@@ -275,12 +268,15 @@ test "a glance takes the first step and looks no further" {
     defer arena.deinit();
 
     var source: Io.Reader = .fixed(opening ++ created ++ "what follows is not looked at");
-    var glance: Glance = .{ .gpa = testing.allocator, .arena = arena.allocator(), .id = tree };
 
-    _ = try glance.read(&source);
+    var lines: Lines = .init(testing.allocator, &source);
+    defer lines.deinit();
 
-    try testing.expectEqualStrings("Ann", glance.listed.participants[0].name);
-    try testing.expectEqualStrings("main", glance.listed.chats[0].name);
+    const glance: Glance = .{ .arena = arena.allocator(), .id = tree };
+    const listed = try glance.read(&lines);
+
+    try testing.expectEqualStrings("Ann", listed.participants[0].name);
+    try testing.expectEqualStrings("main", listed.chats[0].name);
 }
 
 test "a failed allocation while a log is read leaves nothing" {
