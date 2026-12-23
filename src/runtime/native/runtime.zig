@@ -272,10 +272,7 @@ pub const Runtime = struct {
                 try runtime.receive(line.connection, line.bytes);
                 try runtime.pump();
             },
-            .unread => |unread| try runtime.refuse(unread.connection, null, .{ .code = switch (unread.why) {
-                .too_long => .invalid_request,
-                .no_memory => .failed,
-            } }),
+            .unread => |unread| try runtime.refuse(unread.connection, null, .{ .code = unread.code }),
             .call => |event| {
                 try runtime.take(event);
                 try runtime.finish();

@@ -95,22 +95,17 @@ fn whole(bytes: []const u8) bool {
 fn ofFile(told: std.Tz, time: i64) i32 {
     const changes = told.transitions;
 
-    if (changes.len != 0 and time < changes[changes.len - 1].ts) {
-        var backward = std.mem.reverseIterator(changes);
+    var passed = changes.len;
 
-        while (backward.next()) |change| {
-            if (change.ts <= time) return change.timetype.offset;
-        }
+    while (passed != 0 and changes[passed - 1].ts > time) passed -= 1;
 
-        // Before the first change the first of the kinds holds.
-        return told.timetypes[0].offset;
+    // The rule is for what comes after the last change.
+    if (passed == changes.len) {
+        if (Rule.read(told.footer orelse "")) |rule| return rule.offset(time);
     }
 
-    if (told.footer) |footer| {
-        if (Rule.read(footer)) |rule| return rule.offset(time);
-    }
-
-    return if (changes.len == 0) told.timetypes[0].offset else changes[changes.len - 1].timetype.offset;
+    // Before the first change the first of the kinds holds.
+    return if (passed == 0) told.timetypes[0].offset else changes[passed - 1].timetype.offset;
 }
 
 /// The bias of the kernel, which every process can read, in units of a

@@ -48,7 +48,3 @@ test "a stepping clock moves one millisecond at every reading, and is told in UT
     try std.testing.expectEqual(Clock.Reading{ .time = 1_700_000_000_000, .offset = 0 }, clock.read());
     try std.testing.expectEqual(Clock.Reading{ .time = 1_700_000_000_001, .offset = 0 }, clock.read());
 }
-
-test {
-    _ = Zone;
-}

@@ -28,10 +28,11 @@ pub const Arrival = union(enum) {
         bytes: []const u8,
     };
 
-    /// A message of a client that could not be taken.
+    /// A message of a client that could not be taken, and what the client
+    /// is told of it.
     pub const Unread = struct {
         connection: ConnectionId,
-        why: enum { no_memory, too_long },
+        code: protocol.failure.Code,
     };
 
     /// The stream of a client came to its end, or failed.

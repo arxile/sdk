@@ -31,7 +31,6 @@ pub const Shelf = struct {
         /// Holds the body, and nothing moves it.
         arena: std.heap.ArenaAllocator.State,
         body: *const protocol.definition.Body,
-        size: usize,
     };
 
     pub fn init(gpa: Allocator, capacity: usize) Shelf {
@@ -102,11 +101,8 @@ pub const Shelf = struct {
 
         body.* = stored.version.body;
 
-        const size = arena.queryCapacity();
-
-        shelf.bodies.putAssumeCapacityNoClobber(reference, .{ .arena = arena.state, .body = body, .size = size });
-
-        shelf.size += size;
+        shelf.bodies.putAssumeCapacityNoClobber(reference, .{ .arena = arena.state, .body = body });
+        shelf.size += arena.queryCapacity();
 
         return .{ .body = body };
     }
@@ -129,11 +125,11 @@ pub const Shelf = struct {
     }
 
     fn remove(shelf: *Shelf, at: usize) void {
-        const kept = shelf.bodies.values()[at];
+        const arena = shelf.bodies.values()[at].arena.promote(shelf.gpa);
 
         shelf.bodies.orderedRemoveAt(at);
-        shelf.size -= kept.size;
-        kept.arena.promote(shelf.gpa).deinit();
+        shelf.size -= arena.queryCapacity();
+        arena.deinit();
     }
 };
 

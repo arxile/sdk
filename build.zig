@@ -2,6 +2,8 @@
 
 const std = @import("std");
 
+const Import = std.Build.Module.Import;
+
 /// Where the root of each module lies. A name is written once, here.
 const source = struct {
     const protocol = "share/protocol/root.zig";
@@ -17,65 +19,31 @@ const source = struct {
     const purity = "tests/purity.zig";
 };
 
+/// The module of that name in `source`, as another imports it.
+fn module(
+    b: *std.Build,
+    comptime name: []const u8,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    imports: []const Import,
+) Import {
+    return .{ .name = name, .module = b.createModule(.{
+        .root_source_file = b.path(@field(source, name)),
+        .target = target,
+        .optimize = optimize,
+        .imports = imports,
+    }) };
+}
+
 /// The modules that perform no input or output, built for one target.
-const Pure = struct {
-    protocol: *std.Build.Module,
-    effects: *std.Build.Module,
-    kernel: *std.Build.Module,
-    extensions: *std.Build.Module,
+fn pure(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) [4]Import {
+    const protocol = module(b, "protocol", target, optimize, &.{});
+    const effects = module(b, "effects", target, optimize, &.{protocol});
+    const kernel = module(b, "kernel", target, optimize, &.{ protocol, effects });
+    const extensions = module(b, "extensions", target, optimize, &.{effects});
 
-    fn create(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) Pure {
-        const protocol = b.createModule(.{
-            .root_source_file = b.path(source.protocol),
-            .target = target,
-            .optimize = optimize,
-        });
-
-        const effects = b.createModule(.{
-            .root_source_file = b.path(source.effects),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "protocol", .module = protocol },
-            },
-        });
-
-        const kernel = b.createModule(.{
-            .root_source_file = b.path(source.kernel),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "protocol", .module = protocol },
-                .{ .name = "effects", .module = effects },
-            },
-        });
-
-        const extensions = b.createModule(.{
-            .root_source_file = b.path(source.extensions),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "effects", .module = effects },
-            },
-        });
-
-        return .{
-            .protocol = protocol,
-            .effects = effects,
-            .kernel = kernel,
-            .extensions = extensions,
-        };
-    }
-
-    fn imports(pure: Pure) [4]std.Build.Module.Import {
-        return .{
-            .{ .name = "protocol", .module = pure.protocol },
-            .{ .name = "effects", .module = pure.effects },
-            .{ .name = "kernel", .module = pure.kernel },
-            .{ .name = "extensions", .module = pure.extensions },
-        };
-    }
-};
+    return .{ protocol, effects, kernel, extensions };
+}
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -94,37 +62,18 @@ pub fn build(b: *std.Build) void {
     // optimization mode, so that it takes those of its importer.
     _ = b.addModule("protocol", .{ .root_source_file = b.path(source.protocol) });
 
-    const native: Pure = .create(b, target, optimize);
-
-    const runtime = b.createModule(.{
-        .root_source_file = b.path(source.runtime),
-        .target = target,
-        .optimize = optimize,
-        .imports = &native.imports(),
-    });
-
-    const cli = b.addExecutable(.{
-        .name = "arxile",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path(source.cli),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "protocol", .module = native.protocol },
-                .{ .name = "runtime", .module = runtime },
-            },
-        }),
-    });
+    const native = pure(b, target, optimize);
+    const protocol, _, _, _ = native;
+    const runtime = module(b, "runtime", target, optimize, &native);
+    const client = module(b, "cli", target, optimize, &.{ protocol, runtime });
+    const cli = b.addExecutable(.{ .name = "arxile", .root_module = client.module });
 
     b.installArtifact(cli);
 
     const test_step = b.step("test", "Run the tests, the scenarios, and the checks of purity, documents, and format");
     const check_step = b.step("check", "Compile everything without running or installing it");
 
-    const tested = native.imports() ++ [_]std.Build.Module.Import{
-        .{ .name = "runtime", .module = runtime },
-        .{ .name = "cli", .module = cli.root_module },
-    };
+    const tested = native ++ [_]Import{ runtime, client };
 
     for (tested) |entry| {
         const tests = b.addTest(.{ .name = entry.name, .root_module = entry.module, .filters = filters });
@@ -144,19 +93,11 @@ pub fn build(b: *std.Build) void {
 
     // The documents lie outside every module, so the check is handed them
     // by name.
-    const docs = b.addObject(.{
-        .name = "docs",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path(source.docs),
-            .target = target,
-            .optimize = .debug,
-            .imports = &tested,
-        }),
-    });
+    const docs = b.addObject(.{ .name = "docs", .root_module = module(b, "docs", target, .debug, &tested).module });
 
-    docs.root_module.addAnonymousImport("readme.md", .{ .root_source_file = b.path("docs/readme.md") });
-    docs.root_module.addAnonymousImport("cli.md", .{ .root_source_file = b.path("docs/cli.md") });
-    docs.root_module.addAnonymousImport("requests.md", .{ .root_source_file = b.path("docs/requests.md") });
+    for ([_][]const u8{ "cli.md", "readme.md", "requests.md" }) |name| {
+        docs.root_module.addAnonymousImport(name, .{ .root_source_file = b.path(b.pathJoin(&.{ "docs", name })) });
+    }
 
     test_step.dependOn(&docs.step);
     check_step.dependOn(&docs.step);
@@ -176,14 +117,7 @@ const scenarios_path = "tests/scenarios";
 fn addScenarios(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Build.Step, cli: *std.Build.Step.Compile) void {
     const io = b.graph.io;
 
-    const limit = b.addExecutable(.{
-        .name = "limit",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path(source.limit),
-            .target = b.graph.host,
-            .optimize = .debug,
-        }),
-    });
+    const limit = b.addExecutable(.{ .name = "limit", .root_module = module(b, "limit", b.graph.host, .debug, &.{}).module });
 
     check_step.dependOn(&limit.step);
 
@@ -225,31 +159,15 @@ fn addPurityCheck(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Bu
 
     // An optimizer could drop a call to the host before anyone sees it.
     const optimize: std.lang.Optimize = .debug;
-    const bare: Pure = .create(b, bare_target, optimize);
-
-    const linked = b.addExecutable(.{
-        .name = "purity",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path(source.purity),
-            .target = bare_target,
-            .optimize = optimize,
-            .imports = &bare.imports(),
-        }),
-    });
+    const bare = pure(b, bare_target, optimize);
+    const linked = b.addExecutable(.{ .name = "purity", .root_module = module(b, "purity", bare_target, optimize, &bare).module });
 
     // The module has no entry point: its one export keeps the functions of
     // the modules in it.
     linked.entry = .disabled;
     linked.rdynamic = true;
 
-    const imports = b.addExecutable(.{
-        .name = "imports",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path(source.imports),
-            .target = b.graph.host,
-            .optimize = .debug,
-        }),
-    });
+    const imports = b.addExecutable(.{ .name = "imports", .root_module = module(b, "imports", b.graph.host, .debug, &.{}).module });
 
     const run = b.addRunArtifact(imports);
 

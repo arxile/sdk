@@ -70,7 +70,7 @@ pub fn parse(arena: Allocator, text: []const u8) ParseError![]const Answer {
 
         for (source, steps) |step, *parsed| {
             parsed.* = switch (step) {
-                .send => |value| .{ .chunk = try line(arena, value) },
+                .send => |value| .{ .chunk = try arena.print("{f}\n", .{std.json.fmt(value, .{})}) },
                 .text => |bytes| .{ .chunk = bytes },
                 .hold => .hold,
                 .fail => |category| .{ .fail = category },
@@ -82,10 +82,6 @@ pub fn parse(arena: Allocator, text: []const u8) ParseError![]const Answer {
     }
 
     return answers;
-}
-
-fn line(arena: Allocator, value: std.json.Value) Allocator.Error![]const u8 {
-    return arena.print("{f}\n", .{std.json.fmt(value, .{})});
 }
 
 pub const Scripted = struct {

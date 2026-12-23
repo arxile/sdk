@@ -3,7 +3,6 @@
 //! The transport: what carries a call to a provider and its answer back.
 //! A host chooses one at its start.
 
-const std = @import("std");
 const effects = @import("effects");
 const protocol = @import("protocol");
 
@@ -75,7 +74,3 @@ pub const Transport = union(enum) {
         };
     }
 };
-
-test {
-    std.testing.refAllDecls(@This());
-}

@@ -135,6 +135,7 @@ fn shapeOfRecords() []const u8 {
     return text;
 }
 
+const seed = protocol.wire.check.seed;
 const testing = std.testing;
 
 const tree: TreeId = .{ .bytes = @splat(0x11) };
@@ -370,11 +371,11 @@ test "a failed allocation while a log is read leaves nothing" {
 
 test "arbitrary bytes are read as a tree or refused" {
     try testing.fuzz({}, fuzzRead, .{ .corpus = &.{
-        log_zig.seed(kept),
-        log_zig.seed(kept[0 .. kept.len - 9]),
-        log_zig.seed(kept_second),
-        log_zig.seed(current),
-        log_zig.seed(opening ++ created),
+        seed(kept),
+        seed(kept[0 .. kept.len - 9]),
+        seed(kept_second),
+        seed(current),
+        seed(opening ++ created),
     } });
 }
 

@@ -160,21 +160,17 @@ pub const Without = struct {
         try writer.writeAll(comptime form.opening());
 
         while (try lines.next()) |line| {
-            if (try holds(&scratch, line, without.removed)) continue;
+            _ = scratch.reset(.{ .retain_with_limit = log_zig.retained_len });
+
+            const head = try Head.read(scratch.allocator(), line);
+
+            if (head.label.id.eql(without.removed)) continue;
 
             try writer.writeAll(line);
             try writer.writeByte('\n');
         }
     }
 };
-
-fn holds(scratch: *std.heap.ArenaAllocator, line: []const u8, version: VersionId) ReadError!bool {
-    _ = scratch.reset(.{ .retain_with_limit = log_zig.retained_len });
-
-    const head = try Head.read(scratch.allocator(), line);
-
-    return head.label.id.eql(version);
-}
 
 /// A version of the current form, a line to each kind of body. Files hold
 /// it, so when a type of the protocol changes it, the form gets a new
@@ -352,7 +348,7 @@ test "a log that no core wrote is damaged, and one of a newer core is newer" {
 }
 
 test "arbitrary bytes are read as a definition or refused" {
-    try testing.fuzz({}, fuzzRead, .{ .corpus = &.{ log_zig.seed(kept), log_zig.seed(opening ++ first) } });
+    try testing.fuzz({}, fuzzRead, .{ .corpus = &.{ protocol.wire.check.seed(kept), protocol.wire.check.seed(opening ++ first) } });
 }
 
 fn fuzzRead(_: void, smith: *testing.Smith) !void {

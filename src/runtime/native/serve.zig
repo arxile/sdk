@@ -94,7 +94,7 @@ const Feed = struct {
                 error.StreamTooLong => {
                     skipLine(reader) catch return feed.end(.failed);
 
-                    try feed.post(.{ .unread = .{ .connection = feed.connection, .why = .too_long } });
+                    try feed.post(.{ .unread = .{ .connection = feed.connection, .code = .invalid_request } });
 
                     continue;
                 },
@@ -110,7 +110,7 @@ const Feed = struct {
 
             // The reader takes its buffer back for the next line.
             const bytes = feed.inbox.gpa.dupe(u8, line) catch {
-                try feed.post(.{ .unread = .{ .connection = feed.connection, .why = .no_memory } });
+                try feed.post(.{ .unread = .{ .connection = feed.connection, .code = .failed } });
 
                 continue;
             };
