@@ -31,7 +31,7 @@ Without `--endpoint` the client calls nobody, and a generation is answered from 
 - A file is lines of JSON. The first names the format and its version. Each of the others holds one version of a definition, or the changes that one step made to a tree, in the form of the events that told of them. A line is on the disk before any client hears of its changes.
 - A version that is removed leaves its file, which is written anew without it.
 - A file of an earlier version of its format is read as it is. The next change that goes into it gives it the current version, which an earlier build refuses as `newer`.
-- A last line that was not written to its end is cut off when the file is next read. A file that is damaged in another place is refused as `damaged`, one of a later version as `newer`, and neither is changed.
+- A last line that was not written to its end is cut off when the file is next read. A file that is damaged in another place is refused as `damaged`, one of a later version as `newer`, and neither is changed. What is damaged inside the body of a version is found when that version is read, and the definition takes changes until then.
 
 ## A provider
 
