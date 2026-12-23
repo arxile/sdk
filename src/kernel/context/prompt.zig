@@ -15,9 +15,10 @@ const window = @import("window.zig");
 
 const Allocator = std.mem.Allocator;
 const DefinitionId = protocol.id.DefinitionId;
-const Rendered = definition.Rendered;
+const Moment = protocol.model.Moment;
 const Placed = definition.Placed;
 const Prompt = definition.Prompt;
+const Rendered = definition.Rendered;
 const Role = definition.Role;
 const Scope = macro.Scope;
 const Way = Prompt.Text.Way;
@@ -53,8 +54,8 @@ pub const Given = struct {
     humans: []const []const u8,
     /// What the head and the tail are rendered in. The seed of the first
     /// is that of what is chosen once.
-    head: macro.Moment,
-    tail: macro.Moment,
+    head: Moment,
+    tail: Moment,
     /// How deep a text may stand among the messages; a deeper one stands
     /// there.
     depth: u32,

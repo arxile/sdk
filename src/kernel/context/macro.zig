@@ -12,6 +12,7 @@ const protocol = @import("protocol");
 const Allocator = std.mem.Allocator;
 const Card = protocol.definition.Card;
 const DefinitionId = protocol.id.DefinitionId;
+const Moment = protocol.model.Moment;
 const epoch = std.time.epoch;
 
 pub const Error = error{
@@ -110,15 +111,6 @@ const max_marks: usize = 1 << 16;
 /// The dice of one throw.
 const max_dice: u32 = 1000;
 
-/// When a text is rendered, and what decides its chances.
-pub const Moment = struct {
-    /// Milliseconds since the Unix epoch.
-    time: i64,
-    /// The minutes that the local time is ahead of UTC.
-    offset: i32,
-    seed: u32,
-};
-
 /// Where a text lies, by which its chances are its own.
 pub const Place = struct {
     definition: DefinitionId,
@@ -156,6 +148,8 @@ pub const Members = struct {
 
 /// What the macros of a text stand for.
 pub const Scope = struct {
+    /// When the text is rendered, and what decides its chances. The time is
+    /// that of UTC where the offset is null.
     moment: Moment,
     /// The seed of what is chosen once and stays.
     settled: u32,
@@ -746,7 +740,8 @@ const Local = struct {
     const Token = enum { A, D, DD, H, HH, M, MM, MMM, MMMM, YY, YYYY, a, ddd, dddd, h, hh, m, mm, s, ss };
 
     fn of(moment: Moment) Local {
-        const shifted = moment.time +| @as(i64, moment.offset) * std.time.ms_per_min;
+        const ahead: i64 = moment.offset orelse 0;
+        const shifted = moment.time +| ahead * std.time.ms_per_min;
         const seconds: epoch.EpochSeconds = .{ .secs = @intCast(@divTrunc(std.math.clamp(shifted, 0, last), std.time.ms_per_s)) };
 
         const day = seconds.getEpochDay();
@@ -941,12 +936,13 @@ test "a time is told in the hour of its place, in the ways of SillyTavern" {
         .{ "{{datetimeformat}} {{time::UTC+2}}", "{{datetimeformat}} {{time::UTC+2}}" },
     });
 
-    const cases = [_]struct { i64, i32, []const u8 }{
+    const cases = [_]struct { i64, ?i32, []const u8 }{
         .{ 0, 0, "Thursday, January 1, 1970 12:00 AM" },
         .{ 0, -60, "Thursday, January 1, 1970 12:00 AM" },
         .{ 951_782_400_000, 0, "Tuesday, February 29, 2000 12:00 AM" },
         .{ 951_782_400_000, -1, "Monday, February 28, 2000 11:59 PM" },
         .{ 951_825_600_000, 0, "Tuesday, February 29, 2000 12:00 PM" },
+        .{ 951_825_600_000, null, "Tuesday, February 29, 2000 12:00 PM" },
         .{ std.math.minInt(i64), std.math.minInt(i32), "Thursday, January 1, 1970 12:00 AM" },
         .{ std.math.maxInt(i64), std.math.maxInt(i32), "Friday, December 31, 9999 11:59 PM" },
     };

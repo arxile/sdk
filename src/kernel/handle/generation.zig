@@ -88,7 +88,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
             .tail = assembled.tail_cost,
             .lean = assembled.lean,
         },
-        .moment = .{ .time = step.moment.time, .offset = step.moment.offset, .seed = step.moment.seed },
+        .moment = step.moment,
     };
 
     try kernel.generations.ensureUnusedCapacity(kernel.gpa, 1);

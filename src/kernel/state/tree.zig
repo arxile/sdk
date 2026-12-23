@@ -16,7 +16,6 @@ const Allocator = std.mem.Allocator;
 const ChatId = protocol.id.ChatId;
 const DefinitionId = protocol.id.DefinitionId;
 const GenerationId = protocol.id.GenerationId;
-const Moment = @import("../context/macro.zig").Moment;
 const NodeId = protocol.id.NodeId;
 const ParticipantId = protocol.id.ParticipantId;
 const TreeId = protocol.id.TreeId;
@@ -124,10 +123,10 @@ pub const Tree = struct {
 
     /// The moment that the head of every request is written in. Nothing of
     /// it changes while the tree lives.
-    pub fn beginning(tree: *const Tree) Moment {
+    pub fn beginning(tree: *const Tree) model.Moment {
         return .{
             .time = tree.node(tree.root).created,
-            .offset = tree.offset orelse 0,
+            .offset = tree.offset,
             // An id ends with bits of chance.
             .seed = std.mem.readInt(u32, tree.id.bytes[12..16], .little),
         };
