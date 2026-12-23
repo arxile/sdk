@@ -11,7 +11,6 @@ const kernel = @import("kernel.zig");
 pub const Answer = kernel.Answer;
 pub const Change = kernel.Change;
 pub const ConnectionId = kernel.ConnectionId;
-pub const Delivery = kernel.Delivery;
 pub const Input = kernel.Input;
 pub const Kernel = kernel.Kernel;
 pub const Limits = kernel.Limits;
@@ -25,12 +24,6 @@ pub const entropy_len = @import("ids.zig").entropy_len;
 test {
     std.testing.refAllDecls(@This());
 
-    _ = @import("context/macro.zig");
-    _ = @import("context/names.zig");
-    _ = @import("context/prompt.zig");
-    _ = @import("context/window.zig");
-    _ = @import("ids.zig");
-    _ = @import("state/tree.zig");
     _ = @import("test/allocation.zig");
     _ = @import("test/handle/binding.zig");
     _ = @import("test/handle/definition.zig");

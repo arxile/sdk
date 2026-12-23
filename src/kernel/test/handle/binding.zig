@@ -145,13 +145,8 @@ test "a binding that a chat cannot take is refused and leaves the state as it wa
         errdefer std.debug.print("case {d}\n", .{index});
 
         const connection, const command, const expected = case;
-        const before = bench.kernel.fingerprint();
-        const output = try bench.send(connection, command);
 
-        try testing.expectEqualDeep(expected, output.answer.?.refused);
-        try testing.expectEqual(0, output.deliveries.len);
-        try testing.expectEqual(0, output.records.len);
-        try testing.expectEqual(before, bench.kernel.fingerprint());
+        try testing.expectEqualDeep(expected, try bench.refusal(connection, command));
     }
 
     // The binding that is replaced makes room for the one that comes.
@@ -219,10 +214,7 @@ test "a generation is refused while a version that it takes is gone, and asks fo
         _ = try bench.reply(operator, .{ .@"definition.delete" = .{ .definition = reference.definition, .version = reference.version } });
 
         for ([_]Command{ scene.start(scene.root, scene.bo), scene.preview(scene.bo) }) |command| {
-            const before = bench.kernel.fingerprint();
-
             try testing.expectEqualDeep(unbound, try bench.refusal(operator, command));
-            try testing.expectEqual(before, bench.kernel.fingerprint());
         }
 
         // The definition goes, and the storage would find none.

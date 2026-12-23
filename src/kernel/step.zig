@@ -12,6 +12,7 @@ const effects = @import("effects");
 const protocol = @import("protocol");
 
 const Definition = @import("state/definition.zig").Definition;
+const Generation = @import("state/generation.zig").Generation;
 const binding = @import("handle/binding.zig");
 const definition = @import("handle/definition.zig");
 const generation = @import("handle/generation.zig");
@@ -35,17 +36,14 @@ const Reply = protocol.command.Reply;
 const Role = protocol.model.Role;
 const Tree = tree_zig.Tree;
 
-/// Why a command is refused, each a code of the protocol.
-pub const Refusal = error{ Busy, Conflict, Forbidden, Full, InvalidParams, NotFound, Unbound };
+/// Why a command is refused, each a code of the protocol that says all.
+const Refusal = error{ Busy, Forbidden, Full, InvalidParams, NotFound, Unbound };
 
-/// Beside a refusal, the want of memory fails the step, and one that does
-/// not know the versions of a definition or what some of them hold is done
-/// again once it does.
+/// Beside a refusal, the want of memory fails the step.
 pub const HandleError = Refusal || Allocator.Error || error{
-    /// `refused` tells why, its code included.
-    Refused,
-    Unknown,
-    Unread,
+    /// `answer` holds the answer: a refusal that tells more than its code,
+    /// or what the kernel has to be told before it takes the command.
+    Answered,
 };
 
 pub const Located = struct {
@@ -89,20 +87,6 @@ pub const Composed = struct {
     }
 };
 
-/// Text added to one part of a generation, as the kernel knows it. Where a
-/// receiver finds the part depends on what the receiver sees, so a delta
-/// becomes a body of the protocol for each receiver and not before.
-pub const Delta = struct {
-    generation: protocol.id.GenerationId,
-    speaker: protocol.id.ParticipantId,
-    /// The index of the part among all the parts of the node.
-    part: u32,
-    /// The index of the part among the open parts; null for a hidden
-    /// part, which the speaker and the operators alone see.
-    open: ?u32,
-    text: []const u8,
-};
-
 pub const Step = struct {
     kernel: *Kernel,
     arena: Allocator,
@@ -112,13 +96,6 @@ pub const Step = struct {
     /// The bodies that the command was given again with.
     read: ?[]const Input.Read = null,
     answer: ?Answer = null,
-    /// What a refusal tells beside its code, set by who refuses. The code
-    /// is that of the error that ends the step, but for `Refused`.
-    refused: Failure = .{ .code = .failed },
-    /// The definition that `Unknown` speaks of, set with it.
-    unknown: ?Answer.Unknown = null,
-    /// The versions that `Unread` speaks of, set with it.
-    unread: []const Reference = &.{},
     /// The changes composed for the tree this step touches. The tree
     /// counts them at `commit`.
     emitted: u64 = 0,
@@ -135,10 +112,6 @@ pub const Step = struct {
             .ids = .init(input.now, input.entropy),
             .moment = .{ .time = input.now, .offset = input.offset, .seed = ids.seedOf(input.entropy) },
             .carrier = input.carrier,
-            .read = switch (input.what) {
-                .command => |sent| sent.read,
-                .opened, .closed, .effect, .dropped => null,
-            },
         };
     }
 
@@ -153,23 +126,20 @@ pub const Step = struct {
         };
     }
 
-    pub fn run(step: *Step, connection: ConnectionId, command: Command) Allocator.Error!Answer {
-        return step.dispatch(connection, command) catch |err| switch (err) {
+    pub fn run(step: *Step, sent: Input.Sent) Allocator.Error!Answer {
+        step.read = sent.read;
+
+        return step.dispatch(sent.connection, sent.command) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
-            error.Refused => .{ .refused = step.refused },
-            error.Unknown => .{ .unknown = step.unknown.? },
-            error.Unread => {
-                // A command that is given again and again would never end.
-                std.debug.assert(step.read == null and step.unread.len != 0);
-
-                return .{ .unread = step.unread };
-            },
-            else => |refusal| {
-                step.refused.code = code(refusal);
-
-                return .{ .refused = step.refused };
-            },
+            error.Answered => step.answer.?,
+            else => |refusal| .{ .refused = .{ .code = code(refusal) } },
         };
+    }
+
+    pub fn refuse(step: *Step, refused: Failure) error{Answered} {
+        step.answer = .{ .refused = refused };
+
+        return error.Answered;
     }
 
     fn dispatch(step: *Step, connection: ConnectionId, command: Command) HandleError!Answer {
@@ -244,18 +214,18 @@ pub const Step = struct {
     /// Finds what is known of a definition. Where nothing is, the step ends
     /// and the command is given again with it, or refused with `absent`
     /// when the storage has no such definition.
-    pub fn definitionOf(step: *Step, id: protocol.id.DefinitionId, absent: Failure) error{Unknown}!*Definition {
+    pub fn definitionOf(step: *Step, id: protocol.id.DefinitionId, absent: Failure) error{Answered}!*Definition {
         return step.kernel.definitions.getPtr(id) orelse {
-            step.unknown = .{ .definition = id, .absent = absent };
+            step.answer = .{ .unknown = .{ .definition = id, .absent = absent } };
 
-            return error.Unknown;
+            return error.Answered;
         };
     }
 
     /// Finds what the versions of `references` hold, each in its place.
     /// Where the command was not given them yet, the step ends and the
     /// command is given again with all of them.
-    pub fn bodiesOf(step: *Step, references: []const Reference) (error{Unread} || Allocator.Error)![]const Input.Read.Found {
+    pub fn bodiesOf(step: *Step, references: []const Reference) (error{Answered} || Allocator.Error)![]const Input.Read.Found {
         const read = step.read orelse {
             if (references.len == 0) return &.{};
 
@@ -264,9 +234,9 @@ pub const Step = struct {
 
             for (references) |reference| try distinct.put(step.arena, reference, {});
 
-            step.unread = distinct.keys();
+            step.answer = .{ .unread = distinct.keys() };
 
-            return error.Unread;
+            return error.Answered;
         };
 
         const found = try step.arena.alloc(Input.Read.Found, references.len);
@@ -282,14 +252,9 @@ pub const Step = struct {
 
     /// Refuses a change of a chat that is generating, or whose head is not
     /// the one the client expects.
-    pub fn expectIdle(step: *Step, chat: *const Tree.Chat, expect: protocol.id.NodeId) error{ Busy, Conflict }!void {
+    pub fn expectIdle(step: *Step, chat: *const Tree.Chat, expect: protocol.id.NodeId) error{ Answered, Busy }!void {
         if (chat.state != .idle) return error.Busy;
-
-        if (!chat.head.eql(expect)) {
-            step.refused.head = chat.head;
-
-            return error.Conflict;
-        }
+        if (!chat.head.eql(expect)) return step.refuse(.{ .code = .conflict, .head = chat.head });
     }
 
     /// Composes a node at the head of a chat: its copy of the draft, room
@@ -362,34 +327,39 @@ pub const Step = struct {
         if (changes) step.emitted += 1;
     }
 
-    /// Composes a delta of a generation in `tree` for every connection
-    /// that may see its part. It changes nothing, so it takes no number
-    /// and goes under that of the last change.
-    pub fn emitDelta(step: *Step, tree: *const Tree, delta: Delta) Allocator.Error!void {
-        const seq: u64 = tree.seq + step.emitted;
+    /// Composes a delta of `running` for every connection that may see its
+    /// part. It changes nothing, so it takes no number and goes under that
+    /// of the last change.
+    pub fn emitDelta(step: *Step, running: *const Generation, delta: effects.Item.Delta) Allocator.Error!void {
+        const tree = running.tree;
 
-        const visibility: protocol.model.Visibility = if (delta.open == null)
-            .{ .only = try step.arena.dupe(protocol.id.ParticipantId, &.{delta.speaker}) }
+        const visibility: protocol.model.Visibility = if (delta.hidden)
+            .{ .only = try step.arena.dupe(protocol.id.ParticipantId, &.{running.speaker}) }
         else
             .all;
+
+        var open_before: u32 = 0;
+
+        for (running.parts.items[0..delta.part]) |part| open_before += @intFromBool(!part.hidden);
 
         for (step.kernel.connections.keys(), step.kernel.connections.values()) |connection, state| {
             if (!receives(tree, state)) continue;
 
             const sees_hidden = switch (state.role) {
                 .operator => true,
-                .participant => |id| id.eql(delta.speaker),
+                .participant => |id| id.eql(running.speaker),
             };
 
-            // A receiver that sees the hidden parts counts every part.
-            // Another counts the open ones, as it will find them in the
-            // node, and hears nothing of a hidden part.
-            const part = if (sees_hidden) delta.part else delta.open orelse continue;
+            if (delta.hidden and !sees_hidden) continue;
+
+            // A receiver that sees no hidden part counts the open ones, as
+            // it will find them in the node.
+            const part = if (sees_hidden) delta.part else open_before;
 
             try step.deliveries.append(step.arena, .{
                 .connection = connection,
-                .event = .{ .tree = tree.id, .seq = seq, .body = .{ .@"generation.delta" = .{
-                    .generation = delta.generation,
+                .event = .{ .tree = tree.id, .seq = tree.seq + step.emitted, .body = .{ .@"generation.delta" = .{
+                    .generation = running.id,
                     .part = part,
                     .visibility = visibility,
                     .text = delta.text,
@@ -502,10 +472,9 @@ fn sender(name: protocol.command.Name) Sender {
 }
 
 /// How a client is told of a refusal.
-pub fn code(refusal: Refusal) protocol.failure.Code {
+fn code(refusal: Refusal) protocol.failure.Code {
     return switch (refusal) {
         error.Busy => .busy,
-        error.Conflict => .conflict,
         error.Forbidden => .forbidden,
         error.Full => .full,
         error.InvalidParams => .invalid_params,

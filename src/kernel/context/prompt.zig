@@ -24,27 +24,12 @@ const Scope = macro.Scope;
 const Way = Prompt.Text.Way;
 const definition = protocol.definition;
 
-pub fn Held(comptime T: type) type {
-    return struct {
-        definition: DefinitionId,
-        body: *const T,
-    };
-}
-
 /// The definitions of a generation. One that the speaker is not bound to is
 /// null.
 pub const Sources = struct {
-    card: ?Held(definition.Card) = null,
-    parameters: ?Held(definition.Parameters) = null,
-    prompt: ?Held(Prompt) = null,
-    personas: []const Persona = &.{},
-
-    pub const Persona = struct {
-        definition: DefinitionId,
-        /// The human whose it is.
-        user: []const u8,
-        body: *const definition.Persona,
-    };
+    members: macro.Members = .{},
+    parameters: ?macro.Held(definition.Parameters) = null,
+    prompt: ?macro.Held(Prompt) = null,
 };
 
 pub const Given = struct {
@@ -67,21 +52,25 @@ const Piece = struct {
     role: Role,
     text: []const u8,
     stay: Stay,
-    /// Where it stands in the tail. The head is in its order already.
-    depth: u32 = 0,
-    /// Behind what stands at this depth by its own word.
-    behind: bool = false,
-    order: i64 = 0,
+    spot: Spot,
 
     /// How long it is in the requests of a path.
     const Stay = enum { always, until_cut };
 
     fn before(_: void, a: Piece, b: Piece) bool {
-        if (a.depth != b.depth) return a.depth > b.depth;
-        if (a.behind != b.behind) return b.behind;
+        if (a.spot.depth != b.spot.depth) return a.spot.depth > b.spot.depth;
+        if (a.spot.behind != b.spot.behind) return b.spot.behind;
 
-        return a.order < b.order;
+        return a.spot.order < b.spot.order;
     }
+};
+
+/// Where a text stands in the tail. The head is in its order already.
+const Spot = struct {
+    depth: u32 = 0,
+    /// Behind what stands at this depth by its own word.
+    behind: bool = false,
+    order: i64 = 0,
 };
 
 pub const Composition = struct {
@@ -89,56 +78,48 @@ pub const Composition = struct {
     tail: []const Piece = &.{},
     phrases: Prompt.Phrases = .{},
     parameters: definition.Parameters = .{},
+    /// What leaves at the first cut has left.
+    lean: bool = false,
 
-    /// The same without what leaves at the first cut.
-    pub fn lean(composition: Composition, arena: Allocator) Allocator.Error!Composition {
-        var made = composition;
-
-        made.head = try staying(arena, composition.head);
-        made.tail = try staying(arena, composition.tail);
-
-        return made;
+    fn holds(composition: Composition, piece: Piece) bool {
+        return !composition.lean or piece.stay == .always;
     }
 
-    fn staying(arena: Allocator, pieces: []const Piece) Allocator.Error![]const Piece {
-        var list: std.ArrayList(Piece) = .empty;
+    pub fn headOf(composition: Composition, arena: Allocator) Allocator.Error![]const Rendered {
+        var list: std.ArrayList(Rendered) = .empty;
 
-        for (pieces) |piece| {
-            if (piece.stay == .always) try list.append(arena, piece);
+        for (composition.head) |piece| {
+            if (composition.holds(piece)) try list.append(arena, .{ .role = piece.role, .text = piece.text });
         }
 
         return list.items;
     }
 
-    pub fn headOf(composition: Composition, arena: Allocator) Allocator.Error![]const Rendered {
-        const list = try arena.alloc(Rendered, composition.head.len);
-
-        for (composition.head, list) |piece, *text| text.* = .{ .role = piece.role, .text = piece.text };
-
-        return list;
-    }
-
     pub fn tailOf(composition: Composition, arena: Allocator) Allocator.Error![]const Placed {
-        const list = try arena.alloc(Placed, composition.tail.len);
+        var list: std.ArrayList(Placed) = .empty;
 
-        for (composition.tail, list) |piece, *text| text.* = .{ .depth = piece.depth, .role = piece.role, .text = piece.text };
+        for (composition.tail) |piece| {
+            if (composition.holds(piece)) try list.append(arena, .{ .depth = piece.spot.depth, .role = piece.role, .text = piece.text });
+        }
 
-        return list;
+        return list.items;
     }
 
     /// What the texts take, by the measure of a format.
     pub fn beside(composition: Composition, measure: effects.format.Measure) window.Beside {
         return .{
-            .head = zone(composition.head, measure),
-            .tail = zone(composition.tail, measure),
+            .head = composition.zone(composition.head, measure),
+            .tail = composition.zone(composition.tail, measure),
             .added = measure.added(composition.phrases),
         };
     }
 
-    fn zone(pieces: []const Piece, measure: effects.format.Measure) window.Zone {
+    fn zone(composition: Composition, pieces: []const Piece, measure: effects.format.Measure) window.Zone {
         var made: window.Zone = .{};
 
         for (pieces) |piece| {
+            if (!composition.holds(piece)) continue;
+
             const cost = measure.text(piece.text);
 
             made.tokens += cost.tokens;
@@ -165,18 +146,7 @@ const standard: []const Prompt.Part = &.{
 /// Composes what stands beside the history. It lives in `arena` and in the
 /// bodies.
 pub fn compose(arena: Allocator, given: Given) macro.Error!Composition {
-    const personas = try arena.alloc(macro.Members.Persona, given.sources.personas.len);
-
-    for (given.sources.personas, personas) |persona, *said| {
-        said.* = .{ .definition = persona.definition, .user = persona.user, .text = persona.body.description orelse "" };
-    }
-
-    const members: macro.Members = .{
-        .card = if (given.sources.card) |card| .{ .definition = card.definition, .card = card.body } else null,
-        .personas = personas,
-    };
-
-    var composer: Composer = .{ .arena = arena, .given = given, .members = &members, .left = given.len };
+    var composer: Composer = .{ .arena = arena, .given = given, .left = given.len };
 
     try composer.parts(if (given.sources.prompt) |prompt| prompt.body.parts else standard);
 
@@ -188,18 +158,10 @@ pub fn compose(arena: Allocator, given: Given) macro.Error!Composition {
     };
 }
 
-/// Where a text goes.
-const Spot = union(enum) {
-    head,
-    /// After the last message.
-    behind,
-    among: struct { depth: u32, order: i64 },
-};
-
+/// Renders the texts and puts each at its spot, which is null for the head.
 const Composer = struct {
     arena: Allocator,
     given: Given,
-    members: *const macro.Members,
     /// The bytes that the texts still may take.
     left: usize,
     head: std.ArrayList(Piece) = .empty,
@@ -215,14 +177,14 @@ const Composer = struct {
             .slot => {},
         };
 
-        if (!asked.contains(.before)) try c.instruct(.head, .system, .before, "");
+        if (!asked.contains(.before)) try c.instruct(null, .system, .before, "");
 
         for (list, 0..) |*part, number| {
             if (!part.enabled) continue;
 
-            const spot: Spot = if (part.depth) |depth|
-                .{ .among = .{ .depth = depth, .order = part.order orelse 0 } }
-            else if (filled.contains(.history)) .behind else .head;
+            const spot: ?Spot = if (part.depth) |depth|
+                .{ .depth = depth, .order = part.order orelse 0 }
+            else if (filled.contains(.history)) .{ .behind = true } else null;
 
             switch (part.what) {
                 .text => |text| {
@@ -253,11 +215,11 @@ const Composer = struct {
             }
         }
 
-        if (c.given.sources.card) |card| {
+        if (c.given.sources.members.card) |card| {
             if (card.body.note) |note| {
-                const said = try c.render(c.told(.behind, card.definition, "note"), note.text);
+                const spot: Spot = .{ .depth = note.depth };
 
-                try c.put(.{ .among = .{ .depth = note.depth, .order = 0 } }, note.role, said, .always);
+                try c.put(spot, note.role, try c.render(c.told(spot, card.definition, "note"), note.text), .always);
             }
         }
 
@@ -271,29 +233,29 @@ const Composer = struct {
     fn close(c: *Composer) macro.Error!void {
         var end = c.tail.items.len;
 
-        while (end != 0 and c.tail.items[end - 1].depth == 0 and c.tail.items[end - 1].role == .assistant) end -= 1;
+        while (end != 0 and c.tail.items[end - 1].spot.depth == 0 and c.tail.items[end - 1].role == .assistant) end -= 1;
 
         const count = c.tail.items.len;
 
-        try c.instruct(.behind, .system, .after, "");
+        try c.instruct(.{ .behind = true }, .system, .after, "");
 
         std.mem.rotate(Piece, c.tail.items[end..], count - end);
     }
 
-    fn fill(c: *Composer, spot: Spot, slot: Prompt.Slot) macro.Error!void {
-        const card = c.given.sources.card;
+    fn fill(c: *Composer, spot: ?Spot, slot: Prompt.Slot) macro.Error!void {
+        const card = c.given.sources.members.card;
 
         switch (slot) {
             // The history stands between the head and the tail, and lore has
             // nothing to say yet.
             .history, .lore_after, .lore_before => {},
-            .persona => for (c.members.personas) |persona| {
+            .persona => for (c.given.sources.members.personas) |persona| {
                 var scope = c.told(spot, persona.definition, "description");
 
                 scope.names.user = persona.user;
 
                 // Several humans may have one persona.
-                try c.put(spot, .system, try macro.renderAgain(c.arena, scope, persona.text, &c.left), .always);
+                try c.put(spot, .system, try macro.renderAgain(c.arena, scope, persona.body.description orelse continue, &c.left), .always);
             },
             .examples => if (card) |held| for (held.body.examples, 0..) |*example, number| {
                 const scope = c.told(spot, held.definition, try c.element(&example.id, number));
@@ -310,10 +272,10 @@ const Composer = struct {
 
     /// Writes an instruction of the card, where it has one, in the place of
     /// `original`.
-    fn instruct(c: *Composer, spot: Spot, role: Role, way: Way, original: []const u8) macro.Error!void {
+    fn instruct(c: *Composer, spot: ?Spot, role: Role, way: Way, original: []const u8) macro.Error!void {
         const text = c.instruction(way) orelse return;
 
-        var scope = c.told(spot, c.given.sources.card.?.definition, @tagName(way));
+        var scope = c.told(spot, c.given.sources.members.card.?.definition, @tagName(way));
 
         scope.original = original;
 
@@ -322,7 +284,7 @@ const Composer = struct {
 
     /// Null for one that the card leaves blank as well.
     fn instruction(c: *const Composer, way: Way) ?[]const u8 {
-        const card = c.given.sources.card orelse return null;
+        const card = c.given.sources.members.card orelse return null;
 
         const text = switch (way) {
             .after => card.body.instructions.after,
@@ -338,37 +300,33 @@ const Composer = struct {
     }
 
     /// Adds what a text came to, unless it is blank.
-    fn put(c: *Composer, spot: Spot, role: Role, said: []const u8, stay: Piece.Stay) Allocator.Error!void {
+    fn put(c: *Composer, spot: ?Spot, role: Role, said: []const u8, stay: Piece.Stay) Allocator.Error!void {
         if (protocol.model.blank(said)) return;
 
-        switch (spot) {
-            .head => try c.head.append(c.arena, .{ .role = role, .text = said, .stay = stay }),
-            .behind => try c.tail.append(c.arena, .{ .role = role, .text = said, .stay = stay, .behind = true }),
-            .among => |place| try c.tail.append(c.arena, .{
-                .role = role,
-                .text = said,
-                .stay = stay,
-                .depth = @min(place.depth, c.given.depth),
-                .order = place.order,
-            }),
-        }
+        const list = if (spot == null) &c.head else &c.tail;
+
+        var bounded = spot orelse Spot{};
+
+        bounded.depth = @min(bounded.depth, c.given.depth);
+
+        try list.append(c.arena, .{ .role = role, .text = said, .stay = stay, .spot = bounded });
     }
 
-    /// The scope of a text that a card or a persona holds at `place`.
-    fn told(c: *const Composer, spot: Spot, held: DefinitionId, place: []const u8) Scope {
+    /// The scope of a text that a card or a persona holds as `member`.
+    fn told(c: *const Composer, spot: ?Spot, held: DefinitionId, member: []const u8) Scope {
         return .{
-            .moment = if (spot == .head) c.given.head else c.given.tail,
+            .moment = if (spot == null) c.given.head else c.given.tail,
             .settled = c.given.head.seed,
-            .place = .{ .definition = held, .element = place },
+            .place = .{ .definition = held, .element = member },
             .names = c.given.names,
         };
     }
 
     /// The scope of a text of a prompt, which may name what the others say.
-    fn naming(c: *const Composer, spot: Spot, held: DefinitionId, place: []const u8) Scope {
-        var scope = c.told(spot, held, place);
+    fn naming(c: *const Composer, spot: ?Spot, held: DefinitionId, member: []const u8) Scope {
+        var scope = c.told(spot, held, member);
 
-        scope.members = c.members;
+        scope.members = &c.given.sources.members;
 
         return scope;
     }
@@ -386,7 +344,7 @@ const Composer = struct {
 
         inline for (@typeInfo(Prompt.Phrases).@"struct".field_names) |name| {
             if (@field(prompt.body.phrases, name)) |phrase| {
-                const said = try c.render(c.naming(.behind, prompt.definition, name), phrase);
+                const said = try c.render(c.naming(.{}, prompt.definition, name), phrase);
 
                 if (!protocol.model.blank(said)) @field(made, name) = said;
             }
@@ -405,7 +363,7 @@ const Composer = struct {
         var stops: std.array_hash_map.String(void) = .empty;
 
         for (held.body.stop, 0..) |stop, number| {
-            var scope = c.naming(.behind, held.definition, try c.arena.print("{d}", .{number}));
+            var scope = c.naming(.{}, held.definition, try c.arena.print("{d}", .{number}));
 
             for (humans) |human| {
                 scope.names.user = human;
@@ -485,7 +443,7 @@ fn filling(comptime slot: Prompt.Slot) Prompt.Part {
 fn with(card: ?*const definition.Card, prompt: ?*const Prompt) Given {
     var given = scene;
 
-    if (card) |body| given.sources.card = .{ .definition = bo, .body = body };
+    if (card) |body| given.sources.members.card = .{ .definition = bo, .body = body };
     if (prompt) |body| given.sources.prompt = .{ .definition = arrangement, .body = body };
 
     return given;
@@ -507,7 +465,7 @@ test "without a prompt a request has every slot in its place, and no other words
     const early: definition.Persona = .{ .description = "{{user}} is early." };
     const none: definition.Persona = .{};
 
-    given.sources.personas = &.{
+    given.sources.members.personas = &.{
         .{ .definition = .{ .bytes = @splat(1) }, .user = "Ann", .body = &early },
         .{ .definition = .{ .bytes = @splat(2) }, .user = "Dan", .body = &early },
         .{ .definition = .{ .bytes = @splat(3) }, .user = "Eve", .body = &none },
@@ -754,16 +712,18 @@ test "the examples count for themselves, and are gone from a request that has no
 
     try testing.expectEqual(3, (try composition.headOf(arena)).len);
 
-    const lean = try (try composition.lean(arena)).headOf(arena);
-
-    try testing.expectEqual(1, lean.len);
-    try testing.expectEqualStrings("Bo is tall.", lean[0].text);
-
     // They leave the tail as well.
     const deep = try bench.composed(with(&tall, &.{ .parts = &.{ low, filling(.history) } }));
 
     try testing.expectEqual(2, (try deep.tailOf(arena)).len);
-    try testing.expectEqual(0, (try deep.lean(arena)).tail.len);
+
+    var lean = [_]Composition{ composition, deep };
+
+    for (&lean) |*made| made.lean = true;
+
+    try testing.expectEqualDeep(&[_]Rendered{.{ .role = .system, .text = "Bo is tall." }}, try lean[0].headOf(arena));
+    try testing.expectEqualDeep(beside.lean(), lean[0].beside(measure));
+    try testing.expectEqual(0, (try lean[1].tailOf(arena)).len);
     try testing.expectEqual(window.Zone{}, (try bench.composed(scene)).beside(measure).head);
 }
 
@@ -802,7 +762,7 @@ test "texts that come to more than a request may hold are too long, whatever bec
     const mute: definition.Persona = .{ .description = "{{// a word}}" };
 
     given = scene;
-    given.sources.personas = &.{ .{ .definition = bo, .user = "Ann", .body = &mute }, .{ .definition = bo, .user = "Dan", .body = &mute } };
+    given.sources.members.personas = &.{ .{ .definition = bo, .user = "Ann", .body = &mute }, .{ .definition = bo, .user = "Dan", .body = &mute } };
     given.len = 2 * mute.description.?.len;
 
     _ = try bench.composed(given);

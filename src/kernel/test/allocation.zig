@@ -146,16 +146,16 @@ const Rig = struct {
     }
 
     /// Binds `speaker` to the book, the card, the prompt, the parameters,
-    /// and `budget`, and returns the number of the change.
-    fn bind(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId, expect: ?u64, budget: protocol.model.Budget) !u64 {
-        const output = try rig.ask(operator, .{ .@"chat.bind" = .{
+    /// and `budget`.
+    fn bind(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId, budget: protocol.model.Budget) !void {
+        const held = rig.kernel.trees.values()[0].chats.get(chat).?.bindings.get(speaker);
+
+        _ = try rig.command(operator, .{ .@"chat.bind" = .{
             .chat = chat,
             .participant = speaker,
-            .expect = expect,
+            .expect = if (held) |bound| bound.value.seq else null,
             .binding = .{ .character = .{ .card = card, .lorebooks = &.{book}, .prompt = prompt, .parameters = parameters, .budget = budget } },
         } });
-
-        return output.records[0].seq;
     }
 
     /// Starts a generation of `speaker` at the head of `chat`.
@@ -215,7 +215,7 @@ fn scenario(sweep: Sweep) !usize {
         try rig.kernel.know(reference.definition, kind, &.{.{ .id = reference.version, .parent = null, .created = 1, .name = "Rain" }});
     }
 
-    const wide = try rig.bind(chat, bo, null, scenes.roomy);
+    try rig.bind(chat, bo, scenes.roomy);
 
     // Bo greets by the name on its card, which has to be read for that.
     _ = try rig.command(operator, .{ .@"node.append" = .{
@@ -246,7 +246,8 @@ fn scenario(sweep: Sweep) !usize {
 
     // A window that holds the two short nodes at the head and neither of
     // the long ones before them, so the request is cut.
-    const short = try rig.bind(chat, bo, wide, .{ .window = long.len, .reserve = 16 });
+    try rig.bind(chat, bo, .{ .window = long.len, .reserve = 16 });
+
     const cut = try rig.start(chat, bo);
 
     try testing.expectEqual(2, cut.effects[0].generate.transcript.len);
@@ -263,12 +264,13 @@ fn scenario(sweep: Sweep) !usize {
     try testing.expectEqual(2, previewed.entered);
 
     // A window that does not hold the node at the head.
-    const none = try rig.bind(chat, bo, short, .{ .window = 2, .reserve = 1 });
+    try rig.bind(chat, bo, .{ .window = 2, .reserve = 1 });
+
     const overflowed = try rig.start(chat, bo);
 
     try testing.expectEqual(0, overflowed.effects.len);
 
-    _ = try rig.bind(chat, bo, none, scenes.roomy);
+    try rig.bind(chat, bo, scenes.roomy);
 
     _ = try rig.command(operator, .{ .@"chat.move" = .{ .chat = chat, .expect = rig.head, .to = created.root } });
     _ = try rig.settle(.{ .closed = ann_side });

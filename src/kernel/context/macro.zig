@@ -112,21 +112,23 @@ pub const Names = struct {
     others: []const u8,
 };
 
+pub fn Held(comptime T: type) type {
+    return struct {
+        definition: DefinitionId,
+        body: *const T,
+    };
+}
+
 /// What the definitions of a generation say.
 pub const Members = struct {
-    card: ?Held = null,
+    card: ?Held(Card) = null,
     personas: []const Persona = &.{},
-
-    pub const Held = struct {
-        definition: DefinitionId,
-        card: *const Card,
-    };
 
     pub const Persona = struct {
         definition: DefinitionId,
         /// The human whose it is.
         user: []const u8,
-        text: []const u8,
+        body: *const protocol.definition.Persona,
     };
 };
 
@@ -382,7 +384,7 @@ const Rendering = struct {
 
                 if (number != 0) try r.put("\n");
 
-                try r.join(try renderAgain(r.arena, inner, persona.text, r.left));
+                try r.join(try renderAgain(r.arena, inner, persona.body.description orelse "", r.left));
             },
 
             .pick => try r.option(argument, scope.settled, mark.number, depth),
@@ -446,7 +448,7 @@ const Rendering = struct {
     fn member(r: *Rendering, comptime name: []const u8) Error!bool {
         const members = r.scope.members orelse return false;
         const held = members.card orelse return true;
-        const text = @field(held.card, name) orelse return true;
+        const text = @field(held.body, name) orelse return true;
 
         try r.join(try renderAgain(r.arena, r.scope.within(held.definition, name), text, r.left));
 
@@ -1068,10 +1070,10 @@ test "a text of a prompt names what the definitions say, and theirs cannot name 
     const card: Card = .{ .description = "\n{{char}} knows {{user}}. {{description}}", .scenario = "Rain." };
 
     const members: Members = .{
-        .card = .{ .definition = .{ .bytes = @splat(0xca) }, .card = &card },
+        .card = .{ .definition = .{ .bytes = @splat(0xca) }, .body = &card },
         .personas = &.{
-            .{ .definition = .{ .bytes = @splat(1) }, .user = "Ann", .text = "{{user}} is early." },
-            .{ .definition = .{ .bytes = @splat(2) }, .user = "Dan", .text = "{{user}} is late, says {{char}}." },
+            .{ .definition = .{ .bytes = @splat(1) }, .user = "Ann", .body = &.{ .description = "{{user}} is early." } },
+            .{ .definition = .{ .bytes = @splat(2) }, .user = "Dan", .body = &.{ .description = "{{user}} is late, says {{char}}." } },
         },
     };
 
@@ -1090,7 +1092,7 @@ test "a text of a prompt names what the definitions say, and theirs cannot name 
 
     // What is read of them counts, though nothing comes of it.
     const mute: Card = .{ .description = "{{// a word}}" };
-    const silent: Members = .{ .card = .{ .definition = .{ .bytes = @splat(0xca) }, .card = &mute } };
+    const silent: Members = .{ .card = .{ .definition = .{ .bytes = @splat(0xca) }, .body = &mute } };
 
     scope.members = &silent;
 
@@ -1218,9 +1220,9 @@ fn repeated(arena: Allocator, text: []const u8, times: usize) Allocator.Error![]
 
 test "arbitrary text is rendered into text, the same each time, or is too long" {
     try testing.fuzz({}, fuzzRender, .{ .corpus = &.{
-        seedOf("{{char}} {{random:a,{{user}}\\,b}} {{roll:2d6+1}} {{pick::a::b}}"),
-        seedOf("{{// {{x}} }}{{reverse:{{time}}}}\\{\\{{{trim}}\n{{datetimeformat [a] YYYY dd}}"),
-        seedOf("{{{{{{description}}{{persona}}}}{{original}}"),
+        protocol.wire.check.seed("{{char}} {{random:a,{{user}}\\,b}} {{roll:2d6+1}} {{pick::a::b}}"),
+        protocol.wire.check.seed("{{// {{x}} }}{{reverse:{{time}}}}\\{\\{{{trim}}\n{{datetimeformat [a] YYYY dd}}"),
+        protocol.wire.check.seed("{{{{{{description}}{{persona}}}}{{original}}"),
     } });
 }
 
@@ -1235,7 +1237,7 @@ fn fuzzRender(_: void, smith: *testing.Smith) !void {
     if (!std.unicode.utf8ValidateSlice(text)) return;
 
     const card: Card = .{ .description = text };
-    const members: Members = .{ .card = .{ .definition = .{ .bytes = @splat(0xca) }, .card = &card } };
+    const members: Members = .{ .card = .{ .definition = .{ .bytes = @splat(0xca) }, .body = &card } };
 
     var scope = scene;
 
@@ -1249,11 +1251,4 @@ fn fuzzRender(_: void, smith: *testing.Smith) !void {
 
     try testing.expect(std.unicode.utf8ValidateSlice(said));
     try testing.expectEqualStrings(said, try bench.say(scope, text));
-}
-
-/// An input for `fuzzRender`, which takes a slice: the length, then the bytes.
-fn seedOf(comptime text: []const u8) []const u8 {
-    const len = comptime std.mem.toBytes(std.mem.nativeToLittle(u32, text.len));
-
-    return comptime len ++ text;
 }

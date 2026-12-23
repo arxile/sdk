@@ -61,9 +61,11 @@ fn talk(scene: Scene, bench: *Bench) !struct { [4]NodeId, [4]Answered } {
     var said: [4]NodeId = undefined;
     var answered: [4]Answered = undefined;
 
+    try scene.allow(bench, scene.bo, tight);
+
     inline for ("abcd", &said, &answered) |tag, *line, *reply| {
         line.* = try scene.annSays(bench, filled(tag, 20));
-        reply.* = try scene.answer(bench, scene.bo, tight, ten);
+        reply.* = try scene.speak(bench, scene.bo, ten, &.{});
     }
 
     return .{ said, answered };
@@ -114,7 +116,7 @@ test "the requests of a session grow until a cut and grow again from it" {
     // The next request begins where the cut left the window.
     _ = try scene.annSays(&bench, filled('e', 20));
 
-    const next = try scene.answer(&bench, scene.bo, tight, ten);
+    const next = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expectEqual(5, next.turns);
     try testing.expectEqual('c', next.opens[0]);
@@ -131,19 +133,15 @@ test "a chat moved back takes the window that its own path records" {
 
     _ = try scene.annSays(&bench, filled('e', 20));
 
-    const fifth = try scene.answer(&bench, scene.bo, tight, ten);
+    _ = try scene.speak(&bench, scene.bo, ten, &.{});
 
     // A branch at Bo's fourth answer begins where that answer's window
     // did. From the root it would hold a hundred and thirty and be cut.
-    _ = try bench.reply(operator, .{ .@"chat.move" = .{
-        .chat = scene.chat,
-        .expect = fifth.node,
-        .to = answered[3].node,
-    } });
+    try scene.move(&bench, answered[3].node);
 
     _ = try scene.annSays(&bench, filled('y', 20));
 
-    const forked = try scene.answer(&bench, scene.bo, tight, ten);
+    const forked = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expectEqual(5, forked.turns);
     try testing.expectEqual('c', forked.opens[0]);
@@ -151,15 +149,11 @@ test "a chat moved back takes the window that its own path records" {
 
     // At Bo's second answer nothing was cut yet, and the path from there
     // knows nothing of the cut that came later on the other branch.
-    _ = try bench.reply(operator, .{ .@"chat.move" = .{
-        .chat = scene.chat,
-        .expect = forked.node,
-        .to = answered[1].node,
-    } });
+    try scene.move(&bench, answered[1].node);
 
     _ = try scene.annSays(&bench, filled('x', 20));
 
-    const branched = try scene.answer(&bench, scene.bo, tight, ten);
+    const branched = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expectEqual(5, branched.turns);
     try testing.expectEqual('a', branched.opens[0]);
@@ -197,7 +191,7 @@ test "a copy of a generated node is passed over for its window" {
     // The search goes on past the copy to Bo's fourth answer, whose window
     // began at Ann's third line. A window read off the copy would hold two
     // turns, and one from the root would be cut.
-    const next = try scene.answer(&bench, scene.bo, tight, "Hm.");
+    const next = try scene.speak(&bench, scene.bo, "Hm.", &.{});
 
     try testing.expectEqual(6, next.turns);
     try testing.expectEqual('c', next.opens[0]);
@@ -213,14 +207,14 @@ test "a window begins where the last request of its own speaker did" {
     const said, _ = try talk(scene, &bench);
 
     // Cy has made no request on this path, so hers holds all of it.
-    const for_cy = try scene.answer(&bench, scene.cy, roomy, ten);
+    const for_cy = try scene.speak(&bench, scene.cy, ten, &.{});
 
     try testing.expectEqual(8, for_cy.turns);
     try testing.expectEqual(said[0], for_cy.provenance.first.?);
 
     // Cy's answer is the nearest generated node, and Bo's window still
     // begins where his own last request did.
-    const for_bo = try scene.answer(&bench, scene.bo, tight, ten);
+    const for_bo = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expectEqual(5, for_bo.turns);
     try testing.expectEqual('c', for_bo.opens[0]);
@@ -234,18 +228,20 @@ test "the input a provider reported stands for the estimates in the next total" 
 
     const scene = try Scene.set(&bench);
 
+    try scene.allow(&bench, scene.bo, tight);
+
     _ = try scene.annSays(&bench, filled('a', 20));
 
     // The provider took thirty where the estimate was twenty. What it
     // says a second time is dropped.
-    const one = try scene.answerReporting(&bench, scene.bo, tight, ten, &.{ 30, 99 });
+    const one = try scene.speak(&bench, scene.bo, ten, &.{ 30, 99 });
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 20, .reported = 30 }, one.provenance.input.?);
 
     const second = try scene.annSays(&bench, filled('b', 20));
 
     // Thirty for what the first request held, and thirty estimated since.
-    const two = try scene.answerReporting(&bench, scene.bo, tight, ten, &.{75});
+    const two = try scene.speak(&bench, scene.bo, ten, &.{75});
 
     try testing.expectEqual(3, two.turns);
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 60, .reported = 75 }, two.provenance.input.?);
@@ -255,7 +251,7 @@ test "the input a provider reported stands for the estimates in the next total" 
     // The estimates alone give eighty, which is within the limit. The
     // seventy-five reported make it a hundred and five, so the request is
     // cut, and what is left is counted in estimates again.
-    const three = try scene.answer(&bench, scene.bo, tight, ten);
+    const three = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expectEqual(3, three.turns);
     try testing.expectEqual('b', three.opens[0]);
@@ -284,14 +280,14 @@ test "a reported input counts for the next request while the same format and mod
 
         _ = try scene.annSays(&bench, filled('a', 20));
 
-        const answered = try scene.answerReporting(&bench, scene.bo, roomy, ten, &.{30});
+        const answered = try scene.speak(&bench, scene.bo, ten, &.{30});
 
         _ = try scene.annSays(&bench, filled('b', 20));
 
         bench.kernel.trees.get(scene.tree).?.nodes.getPtr(answered.node).?.provenance.?.carrier = remembered;
         bench.carrier.named = named;
 
-        const next = try scene.answer(&bench, scene.bo, roomy, ten);
+        const next = try scene.speak(&bench, scene.bo, ten, &.{});
 
         try testing.expectEqual(expected, next.provenance.input.?.estimate);
         try testing.expectEqualDeep(named, next.provenance.carrier.?);
@@ -308,11 +304,13 @@ test "a reported input is counted from its node past what the speaker does not s
     // the place of the answer on the path is not its place in what Bo sees.
     const aside: []const model.Part = &.{.{ .visibility = .{ .only = &.{scene.ann} }, .content = .{ .text = "An aside." } }};
 
+    try scene.allow(&bench, scene.bo, tight);
+
     const hello = try scene.annSays(&bench, filled('a', 20));
 
     _ = try bench.reply(operator, .{ .@"node.append" = .{ .chat = scene.chat, .expect = hello, .author = scene.ann, .parts = aside } });
 
-    const answered = try scene.answerReporting(&bench, scene.bo, tight, ten, &.{30});
+    const answered = try scene.speak(&bench, scene.bo, ten, &.{30});
 
     try testing.expectEqual(1, answered.turns);
 
@@ -321,7 +319,7 @@ test "a reported input is counted from its node past what the speaker does not s
 
     // Thirty reported for Ann's first line, ten for the answer, and twenty
     // for her second line.
-    const next = try scene.answer(&bench, scene.bo, tight, ten);
+    const next = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expectEqual(3, next.turns);
     try testing.expectEqual(60, next.provenance.input.?.estimate);
@@ -361,7 +359,7 @@ test "a preview names what a generation then sends and changes nothing" {
     // The reply lies in the arena that the next step takes back.
     const entered = previewed.entered;
     const total = previewed.total;
-    const sent = try scene.answer(&bench, scene.bo, tight, ten);
+    const sent = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expectEqual(entered, sent.turns);
     try testing.expectEqual(total, sent.provenance.input.?.estimate);
@@ -460,7 +458,7 @@ test "what a format adds to a request is counted, and alone can be more than the
     try testing.expectEqual(25, whole.total);
     try testing.expect(whole.estimated);
 
-    const sent = try scene.answer(&bench, scene.bo, roomy, ten);
+    const sent = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expectEqual(25, sent.provenance.input.?.estimate);
 }
@@ -479,7 +477,9 @@ test "a speaker that sees no node of the path is called with an empty history" {
     } });
 
     // A reserve one below the window leaves a rest, and nothing fills it.
-    const alone = try scene.answer(&bench, scene.cy, .{ .window = 8, .reserve = 7 }, "Anyone?");
+    try scene.allow(&bench, scene.cy, .{ .window = 8, .reserve = 7 });
+
+    const alone = try scene.speak(&bench, scene.cy, "Anyone?", &.{});
 
     try testing.expectEqual(0, alone.turns);
     try testing.expectEqual(null, alone.provenance.first);
@@ -487,7 +487,9 @@ test "a speaker that sees no node of the path is called with an empty history" {
 
     // A request that held no node recorded none, and the next one begins
     // at the first node its speaker sees.
-    const next = try scene.answer(&bench, scene.cy, roomy, "Hello?");
+    try scene.allow(&bench, scene.cy, roomy);
+
+    const next = try scene.speak(&bench, scene.cy, "Hello?", &.{});
 
     try testing.expectEqual(1, next.turns);
     try testing.expectEqualStrings("Anyone?", next.opens);
@@ -500,13 +502,13 @@ test "a node costs each speaker what that speaker sees of it" {
 
     const scene = try Scene.set(&bench);
     const spoken = try scene.boGreets(&bench);
-    const for_cy = try scene.answer(&bench, scene.cy, roomy, "Morning.");
+    const for_cy = try scene.speak(&bench, scene.cy, "Morning.", &.{});
 
     try testing.expectEqual(13, for_cy.provenance.input.?.estimate);
 
-    _ = try bench.reply(operator, .{ .@"chat.move" = .{ .chat = scene.chat, .expect = for_cy.node, .to = spoken } });
+    try scene.move(&bench, spoken);
 
-    const for_bo = try scene.answer(&bench, scene.bo, roomy, "Well.");
+    const for_bo = try scene.speak(&bench, scene.bo, "Well.", &.{});
 
     try testing.expectEqual(26, for_bo.provenance.input.?.estimate);
 }
@@ -655,7 +657,7 @@ test "a head stays the same on every path of its tree, while the tail is written
 
     for (0..4) |round| {
         // The third goes back to where the first began.
-        if (round == 2) _ = try bench.reply(operator, .{ .@"chat.move" = .{ .chat = scene.chat, .expect = try bench.head(scene), .to = first } });
+        if (round == 2) try scene.move(&bench, first);
 
         bench.now += 26 * std.time.ms_per_hour;
         bench.offset -= 60;
@@ -759,7 +761,7 @@ test "the examples of a card leave at the first cut and stay out of what follows
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 40, .reported = null, .head = 10, .lean = true }, four.provenance.input.?);
 
-    _ = try bench.reply(operator, .{ .@"chat.move" = .{ .chat = scene.chat, .expect = try bench.head(scene), .to = first } });
+    try scene.move(&bench, first);
 
     const again = (try bench.reply(operator, scene.preview(scene.bo))).@"generation.preview";
 

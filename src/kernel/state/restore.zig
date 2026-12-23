@@ -133,7 +133,7 @@ pub const Restore = struct {
         try tree.participants.ensureTotalCapacity(gpa, data.participants.len);
 
         for (data.participants) |participant| {
-            if (!isText(participant.name) or tree.participants.contains(participant.id)) return error.Damaged;
+            if (!tree_zig.isText(participant.name) or tree.participants.contains(participant.id)) return error.Damaged;
 
             tree.participants.putAssumeCapacityNoClobber(participant.id, .{
                 .id = participant.id,
@@ -147,7 +147,7 @@ pub const Restore = struct {
 
     /// `seq` is the number of the change that brought the chat.
     fn addChat(tree: *Tree, chat: model.Chat, seq: u64) Error!void {
-        if (!isText(chat.name) or !tree.nodes.contains(chat.head)) return error.Damaged;
+        if (!tree_zig.isText(chat.name) or !tree.nodes.contains(chat.head)) return error.Damaged;
 
         const name = try tree.arena.allocator().dupe(u8, chat.name);
         const added = try tree.chats.getOrPutValue(tree.gpa, chat.id, .{ .id = chat.id, .name = name, .head = chat.head });
@@ -256,28 +256,7 @@ pub const Restore = struct {
         const author = node.author orelse return false;
 
         if (tree.nodes.contains(node.id) or !tree.nodes.contains(parent)) return false;
-        if (!tree.participants.contains(author) or node.parts.len == 0) return false;
-
-        var seen = false;
-
-        for (node.parts) |part| {
-            switch (part.content) {
-                .text => |text| if (!isText(text)) return false,
-            }
-
-            switch (part.visibility) {
-                .all => {},
-                .only => |allowed| {
-                    if (allowed.len == 0) return false;
-
-                    for (allowed) |id| {
-                        if (!tree.participants.contains(id)) return false;
-                    }
-                },
-            }
-
-            seen = seen or tree_zig.sees(author, part.visibility);
-        }
+        if (!tree.participants.contains(author) or !tree_zig.soundParts(tree, node.parts)) return false;
 
         switch (node.origin) {
             .plain => {},
@@ -286,11 +265,8 @@ pub const Restore = struct {
 
         // The assembly of a request counts on a generated node being seen
         // by the participant that spoke it.
-        return node.provenance == null or seen;
+        return node.provenance == null or for (node.parts) |part| {
+            if (tree_zig.sees(author, part.visibility)) break true;
+        } else false;
     }
 };
-
-/// A name and the text of a part hold characters, at least one.
-fn isText(bytes: []const u8) bool {
-    return bytes.len != 0 and std.unicode.utf8ValidateSlice(bytes);
-}

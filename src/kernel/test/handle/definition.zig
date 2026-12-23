@@ -67,13 +67,11 @@ test "a definition gets versions, and an author who saw an older one is refused"
     try testing.expectEqual(first.version, again.change.?.added.version.parent.?);
 
     // The same command once more, as after a lost result.
-    const before = bench.kernel.fingerprint();
     const late = try bench.refusal(operator, after(first));
 
     try testing.expectEqual(.conflict, late.code);
     try testing.expectEqual(second.version, late.version.?);
     try testing.expectEqual(null, late.head);
-    try testing.expectEqual(before, bench.kernel.fingerprint());
 }
 
 test "an element without an id is given one, and one that has an id keeps it" {
@@ -136,17 +134,12 @@ test "a body that means nothing or passes a bound is refused and leaves the stat
         .{ .card = .{ .greetings = &.{.{ .text = "a" }}, .lorebook = .{ .entries = &.{.{ .content = "a", .greeting = own }} } } },
     };
 
-    const before = bench.kernel.fingerprint();
-
     for (bodies, 0..) |body, index| {
         errdefer std.debug.print("case {d}\n", .{index});
 
-        const refused = try bench.send(operator, .{ .@"definition.put" = .{ .name = "x", .body = body } });
+        const refused = try bench.refusal(operator, .{ .@"definition.put" = .{ .name = "x", .body = body } });
 
-        try testing.expectEqual(.invalid_params, refused.answer.?.refused.code);
-        try testing.expectEqual(null, refused.change);
-        try testing.expectEqual(0, refused.announcements.len);
-        try testing.expectEqual(before, bench.kernel.fingerprint());
+        try testing.expectEqual(.invalid_params, refused.code);
     }
 
     // At the bound a body is taken.
@@ -172,12 +165,7 @@ test "a version is bounded by what it takes when it is written" {
 
     bench.kernel.limits.definition_len = @intCast(len - 1);
 
-    const before = bench.kernel.fingerprint();
-    const refused = try bench.send(operator, sparse);
-
-    try testing.expectEqual(.invalid_params, refused.answer.?.refused.code);
-    try testing.expectEqual(null, refused.change);
-    try testing.expectEqual(before, bench.kernel.fingerprint());
+    try testing.expectEqual(.invalid_params, (try bench.refusal(operator, sparse)).code);
 
     bench.kernel.limits.definition_len = @intCast(len);
 

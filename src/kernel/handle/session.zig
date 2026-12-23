@@ -87,30 +87,28 @@ pub fn drop(step: *Step, id: protocol.id.TreeId) Allocator.Error!void {
     const kernel = step.kernel;
     const tree = kernel.trees.get(id) orelse return;
 
-    for (kernel.generations.values()) |running| {
-        if (running.tree != tree) continue;
+    for (tree.chats.values()) |chat| switch (chat.state) {
+        .idle => {},
+        .generating => |generation| {
+            try step.requests.append(step.arena, .{ .cancel = .{ .generation = generation } });
+            try step.emit(tree, .@"generation.failed", .{
+                .generation = generation,
+                .category = .internal,
+                .node = null,
+                .message = null,
+            });
+        },
+    };
 
-        try step.requests.append(step.arena, .{ .cancel = .{ .generation = running.id } });
-        try step.emit(tree, .@"generation.failed", .{
-            .generation = running.id,
-            .category = .internal,
-            .node = null,
-            .message = null,
-        });
+    for (tree.chats.values()) |chat| {
+        switch (chat.state) {
+            .idle => {},
+            .generating => |generation| kernel.generations.fetchOrderedRemove(generation).?.value.destroy(kernel.gpa),
+        }
+
+        _ = kernel.chats.orderedRemove(chat.id);
     }
 
-    // From the last to the first, so that a removal moves none that is
-    // still to be looked at.
-    var backward = std.mem.reverseIterator(kernel.generations.values());
-
-    while (backward.next()) |running| {
-        if (running.tree != tree) continue;
-
-        kernel.generations.orderedRemoveAt(backward.index);
-        running.destroy(kernel.gpa);
-    }
-
-    for (tree.chats.keys()) |chat| _ = kernel.chats.orderedRemove(chat);
     for (tree.participants.keys()) |participant| _ = kernel.participants.orderedRemove(participant);
 
     _ = kernel.trees.orderedRemove(id);
@@ -256,38 +254,29 @@ fn unwritten(err: macro.Error) HandleError {
 }
 
 pub fn validName(limits: Limits, name: []const u8) bool {
-    return name.len != 0 and name.len <= limits.name_len and std.unicode.utf8ValidateSlice(name);
+    return name.len <= limits.name_len and tree_zig.isText(name);
 }
 
 /// The bytes of text in `parts`, or null when the parts are not what a
 /// node may hold.
 fn measure(limits: Limits, tree: *const Tree, parts: []const model.Part) ?usize {
-    if (parts.len == 0 or parts.len > limits.parts) return null;
+    if (parts.len > limits.parts or !tree_zig.soundParts(tree, parts)) return null;
 
     var size: usize = 0;
 
     for (parts) |part| {
-        switch (part.content) {
-            .text => |text| {
-                // An empty part says nothing and cannot be told from a mistake.
-                if (text.len == 0 or text.len > limits.text_len) return null;
-                if (!std.unicode.utf8ValidateSlice(text)) return null;
+        const len = switch (part.content) {
+            .text => |text| text.len,
+        };
 
-                size += text.len;
-            },
-        }
+        const seeing = switch (part.visibility) {
+            .all => 0,
+            .only => |allowed| allowed.len,
+        };
 
-        switch (part.visibility) {
-            .all => {},
-            // A part that nobody may see is a mistake as well.
-            .only => |allowed| {
-                if (allowed.len == 0 or allowed.len > limits.participants) return null;
+        if (len > limits.text_len or seeing > limits.participants) return null;
 
-                for (allowed) |id| {
-                    if (!tree.participants.contains(id)) return null;
-                }
-            },
-        }
+        size += len;
     }
 
     return size;

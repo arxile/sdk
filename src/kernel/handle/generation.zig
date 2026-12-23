@@ -47,7 +47,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
     if (tree.nodes.count() >= kernel.limits.nodes or tree.size >= kernel.limits.tree_len) return error.Full;
 
     const equipment = try binding.equip(step, located, params.as);
-    const assembled = try assemble(step, tree, located.chat.head, params.as, equipment);
+    const assembled = try assemble(step, located, params.as, equipment);
     const id = step.fresh(protocol.id.GenerationId, kernel.generations);
 
     try step.emit(tree, .@"generation.started", .{
@@ -79,16 +79,13 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
         .tree = tree,
         .chat = params.chat,
         .speaker = params.as,
-        .carrier = step.carrier.named,
-        .first = assembled.first,
-        .input = .{
-            .estimate = assembled.window.total,
-            .reported = null,
-            .head = assembled.head_cost,
-            .tail = assembled.tail_cost,
-            .lean = assembled.lean,
+        .made = .{
+            .assembler = window_zig.version,
+            .first = assembled.first,
+            .input = assembled.input,
+            .carrier = step.carrier.named,
+            .moment = step.moment,
         },
-        .moment = step.moment,
     };
 
     try kernel.generations.ensureUnusedCapacity(kernel.gpa, 1);
@@ -116,7 +113,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
 pub fn preview(step: *Step, role: Role, params: Command.GenerationPreview) HandleError!Reply.GenerationPreview {
     const located = try speakable(step, role, params.chat, params.as);
     const equipment = try binding.equip(step, located, params.as);
-    const assembled = try assemble(step, located.tree, located.chat.head, params.as, equipment);
+    const assembled = try assemble(step, located, params.as, equipment);
 
     return .{
         .first = assembled.first,
@@ -163,9 +160,11 @@ pub fn report(step: *Step, result: effects.Result) Allocator.Error!void {
 
     switch (result.item) {
         .delta => |delta| try receive(step, running, delta),
-        // A provider that says it again says nothing new.
-        .input => |tokens| if (running.input.reported == null) {
-            running.input.reported = tokens;
+        .input => |tokens| {
+            const input = &running.made.input.?;
+
+            // A provider that says it again says nothing new.
+            if (input.reported == null) input.reported = tokens;
         },
         .finished => try finish(step, running, .finished),
         .truncated => try finish(step, running, .truncated),
@@ -195,15 +194,6 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
         return finish(step, running, .{ .failed = .invalid_response });
     }
 
-    // A receiver that does not see the hidden parts counts only the open
-    // ones, as it will find them in the node. They are counted before the
-    // list makes room, since it may move and leave `parts` behind.
-    var open_before: u32 = 0;
-
-    for (parts[0..delta.part]) |part| {
-        if (!part.hidden) open_before += 1;
-    }
-
     // The text of a part that opens.
     var first: std.ArrayList(u8) = .empty;
     errdefer first.deinit(gpa);
@@ -215,13 +205,7 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
         try running.parts.items[delta.part].text.ensureUnusedCapacity(gpa, delta.text.len);
     }
 
-    try step.emitDelta(running.tree, .{
-        .generation = running.id,
-        .speaker = running.speaker,
-        .part = delta.part,
-        .open = if (delta.hidden) null else open_before,
-        .text = delta.text,
-    });
+    try step.emitDelta(running, delta);
 
     if (opens) {
         running.parts.appendAssumeCapacity(.{ .hidden = delta.hidden, .text = first });
@@ -243,21 +227,17 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
     const tree = running.tree;
     const chat = tree.chats.getPtr(running.chat).?;
 
+    var made = running.made;
+
+    // A chat that generates takes no other binding, so these are the ones
+    // the generation began with.
+    made.bindings = try binding.taken(step.arena, chat, running.speaker);
+
     const added: ?step_zig.Composed = if (running.size != 0) try step.compose(.{ .tree = tree, .chat = chat }, .{
         .author = running.speaker,
         .parts = try borrow(step.arena, running),
         .incomplete = outcome != .finished,
-        .provenance = .{
-            .assembler = window_zig.version,
-            .resumes = running.resumes,
-            .first = running.first,
-            .input = running.input,
-            .carrier = running.carrier,
-            // A chat that generates takes no other binding, so these are
-            // the ones the generation began with.
-            .bindings = try binding.taken(step.arena, chat, running.speaker),
-            .moment = running.moment,
-        },
+        .provenance = made,
     }) else null;
     errdefer if (added) |composed| composed.discard();
 
@@ -336,31 +316,28 @@ const Assembled = struct {
     /// The node of the first turn; null when no turn enters.
     first: ?NodeId,
     window: window_zig.Window,
-    /// What the head and the tail were estimated at.
-    head_cost: u64,
-    tail_cost: u64,
-    /// What leaves at the first cut has left, now or before.
-    lean: bool,
+    /// What the node of a generation says that this request took.
+    input: model.Provenance.Input,
 };
 
-/// A request by `speaker` at `head`. The walk goes back to where the last
-/// request of the speaker on this path began, so a request continues the
-/// one before it; the root and the nodes of which the speaker sees nothing
-/// are left out.
+/// A request by `speaker` at the head of a chat. The walk goes back to where
+/// the last request of the speaker on this path began, so a request
+/// continues the one before it; the root and the nodes of which the speaker
+/// sees nothing are left out.
 fn assemble(
     step: *Step,
-    tree: *const Tree,
-    head: NodeId,
+    located: step_zig.Located,
     speaker: ParticipantId,
     equipment: binding.Equipment,
 ) Allocator.Error!Assembled {
+    const tree = located.tree;
     const labels = try labelsOf(step.arena, tree, speaker);
 
     var seen: std.MultiArrayList(Seen) = .empty;
     // The last request of the speaker, and how many nodes the speaker sees
     // from the head down to the node of that request, itself included.
     var last: ?struct { made: model.Provenance, since: usize } = null;
-    var at: ?NodeId = head;
+    var at: ?NodeId = located.chat.head;
 
     while (at) |id| {
         const node = tree.node(id);
@@ -432,7 +409,9 @@ fn assemble(
 
     if (compose(step, tree, speaker, equipment.sources)) |made| {
         composition = made;
-        beside = made.beside(step.carrier.measure);
+        // What left once stays out.
+        composition.lean = if (input) |counted| counted.lean else false;
+        beside = composition.beside(step.carrier.measure);
     } else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // It takes more than any window has, whatever the last request took.
@@ -442,16 +421,10 @@ fn assemble(
         },
     }
 
-    // What left once stays out.
-    const left = if (input) |counted| counted.lean else false;
-
-    if (left) beside = beside.lean();
-
     const window = window_zig.assemble(costs, earlier, equipment.budget, step.kernel.limits.margin, beside);
-    const lean = left or window.lean;
 
-    if (lean) {
-        composition = try composition.lean(step.arena);
+    if (window.lean) {
+        composition.lean = true;
         beside = beside.lean();
     }
 
@@ -463,9 +436,13 @@ fn assemble(
         .parameters = composition.parameters,
         .first = if (window.start < turns.len) turns[window.start].node else null,
         .window = window,
-        .head_cost = beside.head.tokens,
-        .tail_cost = beside.tail.tokens,
-        .lean = lean,
+        .input = .{
+            .estimate = window.total,
+            .reported = null,
+            .head = beside.head.tokens,
+            .tail = beside.tail.tokens,
+            .lean = composition.lean,
+        },
     };
 }
 
@@ -498,7 +475,7 @@ fn compose(
     var nicknames: std.ArrayList(names_zig.Nickname) = .empty;
     var humans: std.ArrayList([]const u8) = .empty;
 
-    if (sources.card) |card| {
+    if (sources.members.card) |card| {
         if (binding.nicknameOf(limits, card.body.*)) |name| try nicknames.append(step.arena, .{ .participant = speaker, .name = name });
     }
 

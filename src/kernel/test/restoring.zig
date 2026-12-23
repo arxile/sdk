@@ -70,9 +70,9 @@ fn play(bench: *Bench, scene: Scene) !void {
     _ = try bench.report(resumed, delta(0, .open, "so it rains."));
     _ = try bench.report(resumed, .finished);
 
-    _ = try bench.reply(operator, .{ .@"chat.move" = .{ .chat = scene.chat, .expect = try bench.head(scene), .to = hello } });
+    try scene.move(bench, hello);
     _ = try scene.annSays(bench, "Anyone?");
-    _ = try bench.reply(operator, .{ .@"chat.move" = .{ .chat = scene.chat, .expect = try bench.head(scene), .to = hello } });
+    try scene.move(bench, hello);
 }
 
 test "a tree read back is the tree that was written" {
@@ -100,12 +100,7 @@ test "a tree read back is the tree that was written" {
     again.now = bench.now;
     again.tick = bench.tick;
 
-    for ([_]*Bench{ &bench, &again }) |each| {
-        const generation = try scene.generate(each, scene.bo);
-
-        _ = try each.report(generation, delta(0, .open, "Good evening."));
-        _ = try each.report(generation, .finished);
-    }
+    for ([_]*Bench{ &bench, &again }) |each| _ = try scene.speak(each, scene.bo, "Good evening.", &.{});
 
     try testing.expectEqual(bench.kernel.fingerprint(), again.kernel.fingerprint());
 }
@@ -139,6 +134,7 @@ test "a failure among the allocations of a restore leaves nothing of the tree" {
 const tree_id: TreeId = .{ .bytes = @splat(0x10) };
 const root_id: NodeId = .{ .bytes = @splat(0x20) };
 const node_id: NodeId = .{ .bytes = @splat(0x21) };
+const reply_id: NodeId = .{ .bytes = @splat(0x22) };
 const chat_id: ChatId = .{ .bytes = @splat(0x30) };
 const ann: ParticipantId = .{ .bytes = @splat(0x40) };
 const bo: ParticipantId = .{ .bytes = @splat(0x41) };
@@ -174,63 +170,50 @@ const both: []const model.Participant = &.{
     .{ .id = bo, .kind = .character, .name = "Bo" },
 };
 
-const created: Body = .{ .@"tree.created" = .{ .participants = both, .root = root } };
-const chatted: Body = .{ .@"chat.created" = .{ .chat = .{ .id = chat_id, .name = "main", .head = root_id } } };
-const added: Body = .{ .@"node.added" = .{ .node = said } };
-const bound: Body = .{ .@"chat.bound" = .{ .chat = chat_id, .participant = ann, .binding = .{ .human = .{} } } };
+const main_chat: model.Chat = .{ .id = chat_id, .name = "main", .head = root_id };
+
+/// How a generation of Bo makes a node.
+const made: model.Provenance = .{ .assembler = 1, .first = root_id, .input = null };
+
+const created: Body = rooted(.{});
+const chatted: Body = chatOf(.{});
+const added: Body = otherwise(.{});
+const bound: Body = binding(ann, .{ .human = .{} });
 const moved: Body = .{ .@"chat.moved" = .{ .chat = chat_id, .head = node_id } };
 
-/// `said` with other values in the fields that `changes` names.
-fn otherwise(comptime changes: anytype) Body {
-    var node = said;
+/// `value` with other values in the fields that `changes` names.
+fn with(value: anytype, changes: anytype) @TypeOf(value) {
+    var other = value;
 
-    inline for (@typeInfo(@TypeOf(changes)).@"struct".field_names) |name| @field(node, name) = @field(changes, name);
+    inline for (@typeInfo(@TypeOf(changes)).@"struct".field_names) |name| @field(other, name) = @field(changes, name);
 
-    return .{ .@"node.added" = .{ .node = node } };
+    return other;
 }
 
-/// `said` as a generation of Bo adds it, with `changes` in how it was made.
-fn by(comptime changes: anytype) Body {
-    var node = said;
-
-    node.provenance = .{ .assembler = 1, .first = root_id, .input = null };
-
-    inline for (@typeInfo(@TypeOf(changes)).@"struct".field_names) |name| @field(node.provenance.?, name) = @field(changes, name);
-
-    return .{ .@"node.added" = .{ .node = node } };
-}
-
-/// A reply of Bo that goes on in the one of `node`, and lies under it.
-fn resuming(node: NodeId) Body {
-    var reply = said;
-
-    reply.id = .{ .bytes = @splat(0x22) };
-    reply.parent = node;
-    reply.provenance = .{ .assembler = 1, .resumes = node, .first = root_id, .input = null };
-
-    return .{ .@"node.added" = .{ .node = reply } };
-}
-
-/// `root` with other values in the fields that `changes` names.
-fn rooted(comptime changes: anytype) Body {
-    var node = root;
-
-    inline for (@typeInfo(@TypeOf(changes)).@"struct".field_names) |name| @field(node, name) = @field(changes, name);
-
-    return .{ .@"tree.created" = .{ .participants = both, .root = node } };
+fn rooted(changes: anytype) Body {
+    return .{ .@"tree.created" = .{ .participants = both, .root = with(root, changes) } };
 }
 
 fn peopled(participants: []const model.Participant) Body {
     return .{ .@"tree.created" = .{ .participants = participants, .root = root } };
 }
 
-fn chatNamed(name: []const u8) Body {
-    return .{ .@"chat.created" = .{ .chat = .{ .id = chat_id, .name = name, .head = root_id } } };
+fn chatOf(changes: anytype) Body {
+    return .{ .@"chat.created" = .{ .chat = with(main_chat, changes) } };
 }
 
-/// The chat as one that begins with `bindings`.
-fn chatWith(bindings: ?[]const model.Bound) Body {
-    return .{ .@"chat.created" = .{ .chat = .{ .id = chat_id, .name = "main", .head = root_id, .bindings = bindings } } };
+fn otherwise(changes: anytype) Body {
+    return .{ .@"node.added" = .{ .node = with(said, changes) } };
+}
+
+/// `said` as a generation of Bo adds it, with `changes` in how it was made.
+fn by(changes: anytype) Body {
+    return otherwise(.{ .provenance = with(made, changes) });
+}
+
+/// A reply of Bo that goes on in the one of `node`, and lies under it.
+fn resuming(node: NodeId) Body {
+    return otherwise(.{ .id = reply_id, .parent = node, .provenance = with(made, .{ .resumes = node }) });
 }
 
 fn binding(participant: ?ParticipantId, set: ?model.Binding) Body {
@@ -257,7 +240,6 @@ test "records that no kernel wrote are refused and leave the state as it was" {
     defer bench.deinit();
 
     const before = bench.kernel.fingerprint();
-    const made: model.Provenance = .{ .assembler = 1, .first = root_id, .input = null };
 
     const cases = [_][]const Body{
         // The tree itself.
@@ -280,20 +262,20 @@ test "records that no kernel wrote are refused and leave the state as it was" {
 
         // Its chats.
         &.{ created, chatted, chatted },
-        &.{ created, chatNamed("") },
-        &.{ created, chatNamed("\xff") },
-        &.{ created, .{ .@"chat.created" = .{ .chat = .{ .id = chat_id, .name = "main", .head = strange_node } } } },
+        &.{ created, chatOf(.{ .name = "" }) },
+        &.{ created, chatOf(.{ .name = "\xff" }) },
+        &.{ created, chatOf(.{ .head = strange_node }) },
         &.{ created, chatted, moved },
         &.{ created, chatted, added, .{ .@"chat.moved" = .{ .chat = strange_chat, .head = node_id } } },
 
         // What its participants are bound to. The chat is the second record.
-        &.{ created, chatWith(null) },
-        &.{ created, chatWith(&.{.{ .participant = stranger, .seq = 1, .binding = .{ .human = .{} } }}) },
-        &.{ created, chatWith(&.{.{ .participant = ann, .seq = 3, .binding = .{ .human = .{} } }}) },
-        &.{ created, chatWith(&.{
+        &.{ created, chatOf(.{ .bindings = null }) },
+        &.{ created, chatOf(.{ .bindings = &[_]model.Bound{.{ .participant = stranger, .seq = 1, .binding = .{ .human = .{} } }} }) },
+        &.{ created, chatOf(.{ .bindings = &[_]model.Bound{.{ .participant = ann, .seq = 3, .binding = .{ .human = .{} } }} }) },
+        &.{ created, chatOf(.{ .bindings = &[_]model.Bound{
             .{ .participant = ann, .seq = 1, .binding = .{ .human = .{} } },
             .{ .participant = ann, .seq = 2, .binding = .{ .human = .{} } },
-        }) },
+        } }) },
         &.{ created, chatted, binding(null, .{ .human = .{} }) },
         &.{ created, chatted, binding(ann, null) },
         &.{ created, chatted, binding(stranger, .{ .human = .{} }) },
@@ -364,7 +346,7 @@ test "records that no kernel wrote are refused and leave the state as it was" {
     _ = try bench.feed(.{ .dropped = tree_id });
     try restoreBodies(&bench.kernel, &.{ created, chatted, otherwise(.{ .incomplete = true }), resuming(node_id) });
     _ = try bench.feed(.{ .dropped = tree_id });
-    try restoreBodies(&bench.kernel, &.{ created, chatWith(&.{.{ .participant = ann, .seq = 2, .binding = .{ .human = .{} } }}), added, moved, bound });
+    try restoreBodies(&bench.kernel, &.{ created, chatOf(.{ .bindings = &[_]model.Bound{.{ .participant = ann, .seq = 2, .binding = .{ .human = .{} } }} }), added, moved, bound });
     try testing.expectEqual(1, bench.kernel.trees.count());
 }
 
@@ -399,12 +381,8 @@ test "a tree that brings the ids of an open one is refused" {
     const before = bench.kernel.fingerprint();
     const twin: TreeId = .{ .bytes = @splat(0x11) };
 
-    const strangers: Body = .{ .@"tree.created" = .{
-        .participants = &.{.{ .id = stranger, .kind = .human, .name = "Dee" }},
-        .root = root,
-    } };
-
-    const elsewhere: Body = .{ .@"chat.created" = .{ .chat = .{ .id = strange_chat, .name = "main", .head = root_id } } };
+    const strangers = peopled(&.{.{ .id = stranger, .kind = .human, .name = "Dee" }});
+    const elsewhere = chatOf(.{ .id = strange_chat });
 
     // The first shares a chat with the open tree, the second a participant.
     for ([_][2]Body{ .{ strangers, chatted }, .{ created, elsewhere } }) |bodies| {

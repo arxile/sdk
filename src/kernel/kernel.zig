@@ -257,7 +257,7 @@ pub const Kernel = struct {
                 .stage = .greeting,
             }),
             .closed => |connection| _ = kernel.connections.orderedRemove(connection),
-            .command => |sent| work.answer = try work.run(sent.connection, sent.command),
+            .command => |sent| work.answer = try work.run(sent),
             .effect => |result| try generation.report(&work, result),
             .dropped => |tree| try session.drop(&work, tree),
         }
@@ -316,7 +316,7 @@ pub const Kernel = struct {
         const reply = running.tree.nodes.get(node) orelse return;
         const author = reply.author orelse return;
 
-        if (reply.incomplete and author.eql(running.speaker)) running.resumes = node;
+        if (reply.incomplete and author.eql(running.speaker)) running.made.resumes = node;
     }
 
     /// A hash of the whole state, by which a test tells that a step

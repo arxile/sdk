@@ -40,11 +40,7 @@ test "the same inputs give the same state and the same ids" {
 
     for ([_]*Bench{ &one, &two }, [_]Scene{ scene_one, scene_two }) |bench, scene| {
         _ = try scene.annSays(bench, "Hello.");
-
-        const generation = try scene.generate(bench, scene.bo);
-
-        _ = try bench.report(generation, delta(0, .open, "Hi."));
-        _ = try bench.report(generation, .finished);
+        _ = try scene.speak(bench, scene.bo, "Hi.", &.{});
     }
 
     try testing.expectEqual(scene_two.tree, scene_one.tree);
@@ -179,14 +175,8 @@ test "a refused command leaves the state as it was" {
 
     for (cases) |case| {
         const connection, const command, const code = case;
-        const before = bench.kernel.fingerprint();
-        const output = try bench.send(connection, command);
 
-        try testing.expectEqual(code, output.answer.?.refused.code);
-        try testing.expectEqual(0, output.deliveries.len);
-        try testing.expectEqual(0, output.records.len);
-        try testing.expectEqual(0, output.effects.len);
-        try testing.expectEqual(before, bench.kernel.fingerprint());
+        try testing.expectEqual(code, (try bench.refusal(connection, command)).code);
     }
 }
 
@@ -445,7 +435,6 @@ test "a message is bounded by what it says once its macros are replaced, and say
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const before = bench.kernel.fingerprint();
 
     const refused = [_]Command{
         scene.say(scene.root, scene.ann, "{{// nobody reads this}}"),
@@ -459,7 +448,6 @@ test "a message is bounded by what it says once its macros are replaced, and say
         errdefer std.debug.print("case {d}\n", .{number});
 
         try testing.expectEqual(.invalid_params, (try bench.refusal(ann_side, command)).code);
-        try testing.expectEqual(before, bench.kernel.fingerprint());
     }
 
     // A tree is full by what is said as well.

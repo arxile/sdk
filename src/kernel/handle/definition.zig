@@ -13,6 +13,7 @@ const step_zig = @import("../step.zig");
 const Command = protocol.command.Command;
 const DefinitionId = protocol.id.DefinitionId;
 const HandleError = step_zig.HandleError;
+const Label = protocol.definition.Label;
 const Reply = protocol.command.Reply;
 const Step = step_zig.Step;
 const Version = protocol.definition.Version;
@@ -30,12 +31,7 @@ pub fn put(step: *Step, params: Command.DefinitionPut) HandleError!Reply.Definit
         const latest = definition.latest();
         const expected = params.expect orelse return error.InvalidParams;
 
-        if (!latest.eql(expected)) {
-            step.refused.version = latest;
-
-            return error.Conflict;
-        }
-
+        if (!latest.eql(expected)) return step.refuse(.{ .code = .conflict, .version = latest });
         if (definition.kind != params.body) return error.InvalidParams;
         if (definition.versions.count() >= limits.versions) return error.Full;
     } else if (params.expect != null) return error.InvalidParams;
@@ -60,22 +56,16 @@ pub fn put(step: *Step, params: Command.DefinitionPut) HandleError!Reply.Definit
 
     if (protocol.wire.lengthOf(version) > limits.definition_len) return error.InvalidParams;
 
+    const label: Label = .{ .id = version.id, .parent = version.parent, .created = version.created, .name = version.name };
+
     step.change = .{ .added = .{ .definition = id, .version = version } };
 
-    try step.notify(.{ .@"definition.added" = .{
-        .definition = id,
-        .kind = body,
-        .version = .{ .id = version.id, .parent = version.parent, .created = version.created, .name = version.name },
-    } });
+    try step.notify(.{ .@"definition.added" = .{ .definition = id, .kind = body, .version = label } });
 
     if (known) |definition| {
         try definition.versions.put(kernel.gpa, version.id, {});
     } else {
-        var made: Definition = .{ .kind = body };
-        errdefer made.deinit(kernel.gpa);
-
-        try made.versions.put(kernel.gpa, version.id, {});
-        try kernel.definitions.put(kernel.gpa, id, made);
+        try kernel.know(id, body, &.{label});
     }
 
     return .{ .definition = id, .version = version.id };

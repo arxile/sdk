@@ -16,6 +16,7 @@ const HandleError = step_zig.HandleError;
 const Input = kernel_zig.Input;
 const Kind = protocol.definition.Kind;
 const Limits = kernel_zig.Limits;
+const Members = @import("../context/macro.zig").Members;
 const Nickname = @import("../context/names.zig").Nickname;
 const ParticipantId = protocol.id.ParticipantId;
 const Reply = protocol.command.Reply;
@@ -41,11 +42,7 @@ pub fn bind(step: *Step, role: Role, params: Command.ChatBind) HandleError!Reply
     else
         .{ null, 0 };
 
-    if (seq != params.expect) {
-        step.refused.seq = seq;
-
-        return error.Conflict;
-    }
+    if (seq != params.expect) return step.refuse(.{ .code = .conflict, .seq = seq });
 
     const wanted = tree_zig.references(params.binding);
 
@@ -57,7 +54,7 @@ pub fn bind(step: *Step, role: Role, params: Command.ChatBind) HandleError!Reply
     // and is only kept from growing.
     if (wanted > freed and held_now - freed + wanted > step.kernel.limits.references) return error.Full;
 
-    for (try names(step.arena, params.binding)) |name| try expectKept(step, name, error.NotFound);
+    for (try names(step.arena, params.binding)) |name| try expectKept(step, name, .not_found);
 
     try chat.bindings.ensureUnusedCapacity(gpa, 1);
 
@@ -113,7 +110,7 @@ pub fn equip(step: *Step, located: step_zig.Located, speaker: ParticipantId) Han
         const user = located.tree.participants.get(bound.participant).?.name;
 
         for (try names(step.arena, bound.binding)) |name| {
-            try expectKept(step, name, error.Unbound);
+            try expectKept(step, name, .unbound);
 
             if (name.kind != .lorebook) try asked.append(step.arena, .{ .kind = name.kind, .reference = name.reference, .user = user });
         }
@@ -122,14 +119,14 @@ pub fn equip(step: *Step, located: step_zig.Located, speaker: ParticipantId) Han
     const references = asked.items(.reference);
 
     var sources: Sources = .{};
-    var personas: std.ArrayList(Sources.Persona) = .empty;
+    var personas: std.ArrayList(Members.Persona) = .empty;
 
     for (asked.items(.kind), references, asked.items(.user), try step.bodiesOf(references)) |kind, reference, user, found| {
         const body = try expectBody(step, .{ .kind = kind, .reference = reference }, found);
         const definition = reference.definition;
 
         switch (kind) {
-            .card => sources.card = .{ .definition = definition, .body = &body.card },
+            .card => sources.members.card = .{ .definition = definition, .body = &body.card },
             .lorebook => unreachable,
             .parameters => sources.parameters = .{ .definition = definition, .body = &body.parameters },
             .persona => try personas.append(step.arena, .{ .definition = definition, .user = user, .body = &body.persona }),
@@ -137,7 +134,7 @@ pub fn equip(step: *Step, located: step_zig.Located, speaker: ParticipantId) Han
         }
     }
 
-    sources.personas = personas.items;
+    sources.members.personas = personas.items;
 
     return .{ .budget = own.value.binding.character.budget, .sources = sources };
 }
@@ -148,16 +145,10 @@ pub fn equip(step: *Step, located: step_zig.Located, speaker: ParticipantId) Han
 fn expectBody(step: *Step, name: Name, found: Input.Read.Found) HandleError!*const protocol.definition.Body {
     switch (found) {
         .body => |body| if (body.* == name.kind) return body,
-        .lost => |code| if (code != .not_found) {
-            step.refused = .{ .code = code, .needs = name.reference };
-
-            return error.Refused;
-        },
+        .lost => |code| if (code != .not_found) return step.refuse(.{ .code = code, .needs = name.reference }),
     }
 
-    step.refused.needs = name.reference;
-
-    return error.Unbound;
+    return step.refuse(.{ .code = .unbound, .needs = name.reference });
 }
 
 /// What the characters of a chat are called by their cards. One without a
@@ -230,24 +221,17 @@ fn names(arena: Allocator, binding: model.Binding) Allocator.Error![]const Name 
     return list.items;
 }
 
-/// Refuses with `refusal` a version that cannot be had.
-fn expectKept(step: *Step, name: Name, refusal: step_zig.Refusal) HandleError!void {
-    const reference = name.reference;
-
-    const definition = try step.definitionOf(reference.definition, .{
-        .code = step_zig.code(refusal),
-        .needs = reference,
-    });
-
+/// Refuses with `code` a version that cannot be had.
+fn expectKept(step: *Step, name: Name, code: protocol.failure.Code) HandleError!void {
+    const lacks: protocol.failure.Failure = .{ .code = code, .needs = name.reference };
+    const definition = try step.definitionOf(name.reference.definition, lacks);
     const fits = definition.kind == name.kind;
 
-    if (fits and definition.versions.contains(reference.version)) return;
+    if (fits and definition.versions.contains(name.reference.version)) return;
 
     // Whoever binds a book in the place of a card made a mistake. A
     // generation did not choose what it is bound to, and lacks a card.
-    if (!fits and refusal == error.NotFound) return error.InvalidParams;
+    if (!fits and code == .not_found) return error.InvalidParams;
 
-    step.refused.needs = reference;
-
-    return refusal;
+    return step.refuse(lacks);
 }

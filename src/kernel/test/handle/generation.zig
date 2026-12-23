@@ -16,7 +16,6 @@ const delta = scenes.delta;
 const first = scenes.first;
 const operator = scenes.operator;
 const received = scenes.received;
-const roomy = scenes.roomy;
 const testing = std.testing;
 
 test "a streamed generation reaches each receiver as it may see it" {
@@ -257,7 +256,7 @@ test "a node names the reply that its request ended with, and the next request p
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const whole = (try scene.answer(&bench, scene.bo, roomy, "Hello.")).node;
+    const whole = (try scene.speak(&bench, scene.bo, "Hello.", &.{})).node;
     const other = try scene.generate(&bench, scene.cy);
 
     _ = try bench.report(other, delta(0, .open, "Goo"));

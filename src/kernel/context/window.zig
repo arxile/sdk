@@ -129,33 +129,26 @@ fn cut(costs: []const Cost, budget: Budget, held: u64, beside: Beside) Window {
     // What the format adds counts against the share of the history.
     var history: u64 = beside.added.tokens;
     var estimated = !beside.added.exact or (head.tokens != 0 and !head.exact) or (tail.tokens != 0 and !tail.exact);
+    var window: Window = undefined;
 
-    var window: Window = .{
-        .start = 0,
-        .lean = true,
-        .total = around +| history,
-        .estimated = estimated,
-        .limit = rest - if (estimated) held else 0,
-    };
+    // From no node to those before the last, toward the root. The last stays
+    // whatever it costs, and the first stays out unless it is the last,
+    // because the start moves forward. The sum grows and the limit does not,
+    // so the walk ends at the first node that does not fit.
+    for (0..costs.len + 1) |entered| {
+        const start = costs.len - entered;
 
-    // From the last node toward the root. The last stays whatever it costs,
-    // and the first stays out unless it is the last, because the start
-    // moves forward. The sum grows and the limit does not, so the walk ends
-    // at the first node that does not fit.
-    for (0..costs.len) |passed| {
-        const at = costs.len - 1 - passed;
+        if (entered != 0) {
+            history += costs[start].tokens;
+            estimated = estimated or !costs[start].exact;
+        }
 
-        if (at == 0 and passed != 0) break;
-
-        history += costs[at].tokens;
-        estimated = estimated or !costs[at].exact;
-
-        const total = around +| history;
         const limit: u64 = rest - if (estimated) held else 0;
+        const longer: Window = .{ .start = start, .lean = true, .total = around +| history, .estimated = estimated, .limit = limit };
 
-        if (passed != 0 and (history > kept or total > limit)) break;
+        if (entered > 1 and (start == 0 or history > kept or longer.overflows())) break;
 
-        window = .{ .start = at, .lean = true, .total = total, .estimated = estimated, .limit = limit };
+        window = longer;
     }
 
     return window;

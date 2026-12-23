@@ -242,6 +242,35 @@ pub fn soundBinding(gpa: Allocator, kind: model.Participant.Kind, binding: model
     return true;
 }
 
+/// Whether a name or the text of a part says something: characters, and at
+/// least one of them.
+pub fn isText(bytes: []const u8) bool {
+    return bytes.len != 0 and std.unicode.utf8ValidateSlice(bytes);
+}
+
+/// Whether a node of `tree` can hold `parts`. One that says nothing and one
+/// that nobody may see cannot be told from a mistake.
+pub fn soundParts(tree: *const Tree, parts: []const model.Part) bool {
+    for (parts) |part| {
+        switch (part.content) {
+            .text => |text| if (!isText(text)) return false,
+        }
+
+        switch (part.visibility) {
+            .all => {},
+            .only => |allowed| {
+                if (allowed.len == 0) return false;
+
+                for (allowed) |id| {
+                    if (!tree.participants.contains(id)) return false;
+                }
+            },
+        }
+    }
+
+    return parts.len != 0;
+}
+
 /// Whether the names of `carrier` are text. A log that held others could
 /// not be read back.
 pub fn soundCarrier(carrier: model.Carrier) bool {

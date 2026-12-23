@@ -188,13 +188,21 @@ pub const Bench = struct {
         };
     }
 
+    /// Why a command is refused, which leaves the state as it was and tells
+    /// nobody of anything.
     pub fn refusal(bench: *Bench, connection: ConnectionId, command: Command) !Failure {
+        const before = bench.kernel.fingerprint();
         const output = try bench.send(connection, command);
 
-        return switch (output.answer.?) {
-            .reply, .lookup, .unknown, .unread => error.TestUnexpectedResult,
+        const refused = switch (output.answer.?) {
+            .reply, .lookup, .unknown, .unread => return error.TestUnexpectedResult,
             .refused => |refused| refused,
         };
+
+        try testing.expectEqualDeep(Output{ .answer = output.answer }, output);
+        try testing.expectEqual(before, bench.kernel.fingerprint());
+
+        return refused;
     }
 
     pub fn connect(bench: *Bench, connection: ConnectionId, role: model.Role) !void {
@@ -295,13 +303,9 @@ pub const Scene = struct {
         return error.TestUnexpectedResult;
     }
 
-    /// Gives `character` another budget, unless it is the one it has.
+    /// Binds `character` to `budget` alone.
     pub fn allow(scene: Scene, bench: *Bench, character: ParticipantId, budget: model.Budget) !void {
-        const held = try scene.bound(bench, character);
-
-        if (std.meta.eql(held.binding.character.budget, budget)) return;
-
-        _ = try bench.reply(operator, scene.bind(character, held.seq, .{ .character = .{ .budget = budget } }));
+        try scene.rebind(bench, character, .{ .character = .{ .budget = budget } });
     }
 
     /// The text is known at compile time, so that the part it makes lives
@@ -335,6 +339,10 @@ pub const Scene = struct {
         const said = try bench.reply(ann_side, scene.say(try bench.head(scene), scene.ann, text));
 
         return said.@"node.append".node;
+    }
+
+    pub fn move(scene: Scene, bench: *Bench, to: NodeId) !void {
+        _ = try bench.reply(operator, .{ .@"chat.move" = .{ .chat = scene.chat, .expect = try bench.head(scene), .to = to } });
     }
 
     pub fn start(scene: Scene, expect: NodeId, as: ParticipantId) Command {
@@ -372,25 +380,6 @@ pub const Scene = struct {
         const node = (try first(done, operator, .@"node.added")).node;
 
         return .{ .turns = turns, .opens = opens, .node = node.id, .provenance = node.provenance.? };
-    }
-
-    /// As `speak`, under `budget`.
-    pub fn answerReporting(
-        scene: Scene,
-        bench: *Bench,
-        as: ParticipantId,
-        budget: model.Budget,
-        comptime text: []const u8,
-        reports: []const u64,
-    ) !Answered {
-        try scene.allow(bench, as, budget);
-
-        return scene.speak(bench, as, text, reports);
-    }
-
-    /// As `answerReporting`, with a provider that does not say what it took.
-    pub fn answer(scene: Scene, bench: *Bench, as: ParticipantId, budget: model.Budget, comptime text: []const u8) !Answered {
-        return scene.answerReporting(bench, as, budget, text, &.{});
     }
 };
 
