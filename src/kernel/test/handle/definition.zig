@@ -6,7 +6,7 @@
 const std = @import("std");
 const protocol = @import("protocol");
 
-const scenes = @import("scenes.zig");
+const scenes = @import("../scenes.zig");
 
 const Bench = scenes.Bench;
 const Body = protocol.definition.Body;

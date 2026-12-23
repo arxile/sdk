@@ -20,6 +20,7 @@ const ParticipantId = protocol.id.ParticipantId;
 const Scene = scenes.Scene;
 const TreeId = protocol.id.TreeId;
 const ann_side = scenes.ann_side;
+const book = scenes.book;
 const cy_side = scenes.cy_side;
 const delta = scenes.delta;
 const model = protocol.model;
@@ -42,14 +43,11 @@ fn restoreInto(kernel: *kernel_zig.Kernel, id: TreeId, steps: []const []const Ev
 /// branch, a binding in the place of another, and a head that does not lie
 /// on the last node.
 fn play(bench: *Bench, scene: Scene) !void {
-    const book: model.Reference = .{ .definition = .{ .bytes = @splat(1) }, .version = .{ .bytes = @splat(2) } };
-
-    try bench.kernel.know(book.definition, .lorebook, &.{.{ .id = book.version, .parent = null, .created = 1, .name = "Rain" }});
+    try bench.know(.lorebook, book);
 
     _ = try bench.reply(operator, scene.bind(scene.ann, null, .{ .human = .{ .lorebooks = &.{book} } }));
-    _ = try bench.reply(operator, scene.bind(scene.bo, (try scene.bound(bench, scene.bo)).seq, .{
-        .character = .{ .lorebooks = &.{book}, .budget = scenes.roomy },
-    }));
+
+    try scene.rebind(bench, scene.bo, .{ .character = .{ .lorebooks = &.{book}, .budget = scenes.roomy } });
 
     const hello = try scene.annSays(bench, "Hello.");
     const finished = try scene.generate(bench, scene.bo);
@@ -94,9 +92,7 @@ test "a tree read back is the tree that was written" {
     try restoreInto(&again.kernel, scene.tree, bench.stored.items);
 
     // What the state knows of a definition is no part of a tree.
-    for (bench.kernel.definitions.keys()) |id| {
-        try again.kernel.know(id, .lorebook, &.{.{ .id = .{ .bytes = @splat(2) }, .parent = null, .created = 1, .name = "Rain" }});
-    }
+    try again.know(.lorebook, book);
 
     try testing.expectEqual(bench.kernel.fingerprint(), again.kernel.fingerprint());
 

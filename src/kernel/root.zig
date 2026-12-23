@@ -32,8 +32,10 @@ test {
     _ = @import("ids.zig");
     _ = @import("state/tree.zig");
     _ = @import("test/allocation.zig");
-    _ = @import("test/binding.zig");
-    _ = @import("test/defining.zig");
+    _ = @import("test/handle/binding.zig");
+    _ = @import("test/handle/definition.zig");
+    _ = @import("test/handle/generation.zig");
+    _ = @import("test/handle/request.zig");
+    _ = @import("test/handle/session.zig");
     _ = @import("test/restoring.zig");
-    _ = @import("test/scenes.zig");
 }

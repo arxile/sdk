@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! A step that fails leaves the state as it was. The test places a failure
-//! at every allocation of every step in turn, first among the allocations
-//! of the step and then among those of the state.
+//! A step that fails leaves the state as it was, and nothing behind in the
+//! arena of its tree. A failure is placed at every allocation of every step
+//! in turn, first among the allocations of the step and then among those of
+//! the state.
 
 const std = @import("std");
 const effects = @import("effects");
@@ -10,6 +11,7 @@ const protocol = @import("protocol");
 
 const kernel_zig = @import("../kernel.zig");
 const scenes = @import("scenes.zig");
+const step_zig = @import("../step.zig");
 
 const Command = protocol.command.Command;
 const ConnectionId = kernel_zig.ConnectionId;
@@ -18,7 +20,11 @@ const Input = kernel_zig.Input;
 const NodeId = protocol.id.NodeId;
 const Output = kernel_zig.Output;
 const ann_side = scenes.ann_side;
+const book = scenes.book;
+const card = scenes.card;
 const operator = scenes.operator;
+const parameters = scenes.parameters;
+const prompt = scenes.prompt;
 const testing = std.testing;
 
 const never: usize = std.math.maxInt(usize);
@@ -30,12 +36,7 @@ const Sweep = enum { none, step, state };
 /// an arena.
 const long: [1 << 16]u8 = @splat('a');
 
-/// What Bo is bound to, and what of it a generation reads.
-const book = named(1);
-const card = named(2);
-const parameters = named(3);
-const prompt = named(4);
-
+/// What a generation reads of what Bo is bound to.
 const bodies = [_]Input.Read{
     .{ .reference = card, .found = .{ .body = &.{ .card = .{
         .nickname = "Bobby",
@@ -56,10 +57,6 @@ const bodies = [_]Input.Read{
         .phrases = .{ .next = "Again, {{char}}." },
     } } } },
 };
-
-fn named(comptime byte: u8) protocol.model.Reference {
-    return .{ .definition = .{ .bytes = @splat(byte) }, .version = .{ .bytes = @splat(0x10 + byte) } };
-}
 
 const Rig = struct {
     /// The kernel allocates its state from this one.
@@ -314,4 +311,38 @@ test "a step that fails leaves the state as it was, and nothing behind in the ar
     // those of the state.
     try testing.expectEqual(untroubled, try scenario(.step));
     try testing.expectEqual(untroubled, try scenario(.state));
+}
+
+test "a composed node that is discarded leaves the arena of its tree where it was" {
+    var bench: scenes.Bench = .init();
+    defer bench.deinit();
+
+    const scene = try scenes.Scene.set(&bench);
+
+    var work: step_zig.Step = .init(&bench.kernel, bench.arena.allocator(), .{
+        .now = bench.now,
+        .offset = bench.offset,
+        .entropy = @splat(0),
+        .carrier = scenes.carrier,
+        .what = .{ .dropped = scene.tree },
+    });
+
+    const located = try work.locate(.operator, scene.chat);
+
+    const draft: step_zig.Draft = .{
+        .author = scene.ann,
+        .parts = &.{.{ .visibility = .all, .content = .{ .text = "Hello." } }},
+        .incomplete = false,
+    };
+
+    const discarded = try work.compose(located, draft);
+
+    discarded.discard();
+
+    const next = try work.compose(located, draft);
+    defer next.discard();
+
+    // The next copy lies where the discarded one lay, so nothing of it
+    // stayed behind.
+    try testing.expectEqual(discarded.block.ptr, next.block.ptr);
 }
