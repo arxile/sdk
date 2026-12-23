@@ -563,7 +563,7 @@ test "what has a depth stands by it, by its order, and by its place in the promp
 
     const card: definition.Card = .{
         .description = "Tall.",
-        .note = .{ .text = "A note of {{char}}.", .depth = 2, .role = .user },
+        .note = .{ .text = "A note of {{char}} at {{isotime}}.", .depth = 2, .role = .user },
         .instructions = .{ .after = "Last." },
     };
 
@@ -602,7 +602,7 @@ test "what has a depth stands by it, by its order, and by its place in the promp
         "8s eight",
         "2s two, sooner",
         "2s two",
-        "2u A note of Bo.",
+        "2u A note of Bo at 15:00.",
         "2s two, later",
         "1s Tall.",
         "0s none",
@@ -619,17 +619,32 @@ test "the head is written in the moment of the tree, and the tail in that of the
 
     const arena = bench.arena.allocator();
     const dice = "{{isotime}} {{roll:1000000}} {{pick:1,2,3,4,5,6,7,8,9}}{{pick:1,2,3,4,5,6,7,8,9}}{{pick:1,2,3,4,5,6,7,8,9}}";
-    const card: definition.Card = .{ .description = dice };
-    const prompt: Prompt = .{ .parts = &.{ filling(.description), saying(dice), filling(.history), saying("[{{description}}]") } };
+    const card: definition.Card = .{ .description = dice, .examples = &.{.{ .text = dice }} };
+    const persona: definition.Persona = .{ .description = dice };
 
-    const given = with(&card, &prompt);
+    const prompt: Prompt = .{ .parts = &.{
+        filling(.description),
+        saying(dice),
+        filling(.examples),
+        filling(.persona),
+        saying("{{persona}}"),
+        filling(.history),
+        saying("[{{description}}]"),
+    } };
+
+    var given = with(&card, &prompt);
+
+    given.sources.members.personas = &.{.{ .definition = choices, .user = "Ann", .body = &persona }};
+
     const first = try bench.composed(given);
 
     try testing.expectStringStartsWith(first.head[0].text, "12:00 ");
     try testing.expectStringStartsWith(first.tail[0].text, "[15:00 ");
 
-    // The same text in another place has chances of its own.
+    // The same text in another place has chances of its own, and a persona
+    // the same by its slot and by its macro.
     try testing.expect(!std.mem.eql(u8, first.head[0].text, first.head[1].text));
+    try testing.expectEqualStrings(first.head[3].text, first.head[4].text);
 
     var later = given;
 
@@ -654,7 +669,7 @@ test "the phrases are rendered, and a stop is written for each human and once" {
     defer bench.deinit();
 
     const prompt: Prompt = .{ .phrases = .{ .begin = "Begin, {{char}}, at {{isotime}}.", .@"continue" = " {{// nothing}}" } };
-    const parameters: definition.Parameters = .{ .temperature = 700, .stop = &.{ "\n{{user}}:", "\n\n", "{{// nothing}}", "\nAnn:", " " } };
+    const parameters: definition.Parameters = .{ .temperature = 700, .stop = &.{ "\n{{user}}:", "\n\n", "{{// nothing}}", "\nAnn:", " ", "{{isotime}}" } };
 
     var given = with(&tall, &prompt);
 
@@ -666,7 +681,7 @@ test "the phrases are rendered, and a stop is written for each human and once" {
 
     try testing.expectEqualDeep(Prompt.Phrases{ .begin = "Begin, Bo, at 15:00." }, composition.phrases);
     try testing.expectEqualDeep(
-        definition.Parameters{ .temperature = 700, .stop = &.{ "\nAnn:", "\nDan:", "\n\n", " " } },
+        definition.Parameters{ .temperature = 700, .stop = &.{ "\nAnn:", "\nDan:", "\n\n", " ", "15:00" } },
         composition.parameters,
     );
 

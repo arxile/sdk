@@ -256,8 +256,10 @@ test "a client that takes no more is closed, and the others go on" {
 test "the text before an answer that runs on without an item is kept" {
     const runaway: [64]u8 = @splat('x');
 
+    // The stream goes on, so it is not its end that ends the answer.
     const script = [_]transport.Answer{&.{
         .{ .chunk = "{\"delta\":{\"part\":0,\"hidden\":false,\"text\":\"Hi\"}}\n" ++ runaway },
+        .hold,
     }};
 
     var bench: Bench = .init(.{ .options = .{ .pending_len = 32, .limits = .{ .generated_len = 16 } }, .script = &script });

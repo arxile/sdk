@@ -16,9 +16,10 @@ pub const entropy_len: usize = Cipher.key_length;
 /// The seed of the chances of a step. It comes from a keystream of its own,
 /// so that the ids of a step are the same whether it is asked for or not.
 pub fn seedOf(entropy: [entropy_len]u8) u32 {
-    const nonce: [Cipher.nonce_length]u8 = "chances".* ++ @as([Cipher.nonce_length - "chances".len]u8, @splat(0));
-
+    var nonce: [Cipher.nonce_length]u8 = @splat(0);
     var bytes: [4]u8 = undefined;
+
+    nonce[0.."chances".len].* = "chances".*;
 
     Cipher.stream(&bytes, 0, entropy, nonce);
 

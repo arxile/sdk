@@ -82,6 +82,10 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         };
     }
 
+    // The API takes a seed of 32 bits, and any part of a longer one tells it
+    // from another as well.
+    const seed: ?u32 = if (parameters.seed) |given| @truncate(given) else null;
+
     const body = try std.json.Stringify.valueAlloc(arena, Body{
         .systemInstruction = if (written.system) |system| .{ .parts = try arena.dupe(Body.Part, &.{.{ .text = system }}) } else null,
         .contents = contents,
@@ -92,9 +96,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
             .topK = parameters.top_k,
             .frequencyPenalty = fraction(parameters.frequency_penalty),
             .presencePenalty = fraction(parameters.presence_penalty),
-            // The API takes a seed of 32 bits, and any part of a longer one
-            // tells it from another as well.
-            .seed = if (parameters.seed) |seed| @bitCast(@as(u32, @truncate(seed))) else null,
+            .seed = if (seed) |bits| @bitCast(bits) else null,
             .stopSequences = if (parameters.stop.len == 0) null else parameters.stop,
         },
     }, .{ .emit_null_optional_fields = false });

@@ -85,7 +85,7 @@ const Head = struct {
     /// The name of the next member of an object, which has one.
     fn member(arena: Allocator, scanner: *std.json.Scanner) std.json.ParseError(std.json.Scanner)![]const u8 {
         return switch (try scanner.nextAlloc(arena, .alloc_if_needed)) {
-            .string, .allocated_string => |name| name,
+            .allocated_string, .string => |name| name,
             else => error.UnexpectedToken,
         };
     }

@@ -421,7 +421,7 @@ test "what may leave does so at the first cut and not before, whatever the histo
 }
 
 test "a head of any size overflows and nothing else" {
-    const top: Zone = zone(std.math.maxInt(u64), 0);
+    const top = zone(std.math.maxInt(u64), 0);
     const window = assemble(&estimates(&.{ 10, 10 }), .{ .at = 1, .reported = 5 }, hundred, tenth, .{ .head = top, .tail = top, .added = ten.added });
 
     try testing.expect(window.overflows());

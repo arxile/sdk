@@ -4,8 +4,8 @@
 //! changes. A Unix keeps it in a file (RFC 8536), which lists the changes
 //! up to some year and gives those after it as a rule.
 
-const builtin = @import("builtin");
 const std = @import("std");
+const builtin = @import("builtin");
 
 const Allocator = std.mem.Allocator;
 const epoch = std.time.epoch;
@@ -14,8 +14,8 @@ pub const Zone = union(enum) {
     utc,
     file: std.Tz,
     /// Windows tells how far the local time is ahead now, and that is what
-    /// it is asked for.
-    windows,
+    /// it is asked for. No other system has it.
+    windows: if (builtin.os.tag == .windows) void else noreturn,
 
     /// The zone of the system, or UTC where it does not say. It lives in
     /// `arena`.
@@ -36,7 +36,7 @@ pub const Zone = union(enum) {
         return switch (zone) {
             .utc => 0,
             .file => |told| @divFloor(ofFile(told, @divFloor(time, std.time.ms_per_s)), std.time.s_per_min),
-            .windows => if (builtin.os.tag == .windows) ofWindows() else unreachable,
+            .windows => ofWindows(),
         };
     }
 };
@@ -108,8 +108,9 @@ fn ofFile(told: std.Tz, time: i64) i32 {
     return if (passed == 0) told.timetypes[0].offset else changes[passed - 1].timetype.offset;
 }
 
-/// The bias of the kernel, which every process can read, in units of a
-/// hundred nanoseconds that UTC is ahead of the local time.
+/// The minutes that the local time is ahead of UTC by the bias of the
+/// kernel, which every process can read: how far UTC is ahead of the local
+/// time, in units of a hundred nanoseconds.
 fn ofWindows() i32 {
     const bias: *const volatile std.os.windows.KSYSTEM_TIME = &std.os.windows.SharedUserData.TimeZoneBias;
 
@@ -141,26 +142,24 @@ const Rule = struct {
     /// The day of a month on which a time of the clock is reached: the
     /// first, second, third, or fourth of a weekday, or its last.
     const Day = struct {
-        month: u4,
+        month: epoch.Month,
         week: u3,
         weekday: u3,
         clock: i32 = 2 * std.time.s_per_hour,
 
         /// The seconds from the epoch to that time, were it in UTC.
         fn in(day: Day, year: epoch.Year) i64 {
-            const month: epoch.Month = @fromBackingInt(day.month);
-
             var days: i64 = 0;
 
             for (epoch.epoch_year..year) |passed| days += epoch.getDaysInYear(@intCast(passed));
-            for (1..day.month) |passed| days += epoch.getDaysInMonth(year, @fromBackingInt(@intCast(passed)));
+            for (std.enums.values(epoch.Month)[0 .. day.month.numeric() - 1]) |passed| days += epoch.getDaysInMonth(year, passed);
 
             // The epoch began on a Thursday.
             const first = @mod(days + 4, 7);
             const weeks: i64 = day.week - 1;
             const until = @mod(day.weekday - first, 7) + 7 * weeks;
 
-            days += if (until < epoch.getDaysInMonth(year, month)) until else until - 7;
+            days += if (until < epoch.getDaysInMonth(year, day.month)) until else until - 7;
 
             return days * std.time.s_per_day + day.clock;
         }
@@ -171,12 +170,12 @@ const Rule = struct {
     fn read(text: []const u8) ?Rule {
         var reader: Reader = .{ .rest = text };
 
-        if (!reader.name()) return null;
+        if (!reader.passedName()) return null;
 
         const standard = -(reader.clock() orelse return null);
 
         if (reader.rest.len == 0) return .{ .standard = standard };
-        if (!reader.name()) return null;
+        if (!reader.passedName()) return null;
 
         // Summer time is an hour ahead unless the rule says otherwise.
         const ahead = if (std.mem.startsWith(u8, reader.rest, ",")) standard + std.time.s_per_hour else -(reader.clock() orelse return null);
@@ -204,8 +203,9 @@ const Rule = struct {
     const Reader = struct {
         rest: []const u8,
 
-        /// Passes over a name: letters, or anything in angle brackets.
-        fn name(reader: *Reader) bool {
+        /// Passes over a name, which has three characters or more: letters,
+        /// or anything in angle brackets.
+        fn passedName(reader: *Reader) bool {
             const rest = reader.rest;
 
             const len = if (std.mem.startsWith(u8, rest, "<"))
@@ -242,13 +242,13 @@ const Rule = struct {
         fn day(reader: *Reader) ?Day {
             if (!reader.passed(',') or !reader.passed('M')) return null;
 
-            const month = reader.number() orelse return null;
+            const month = std.enums.fromInt(epoch.Month, reader.number() orelse return null) orelse return null;
             const week = if (reader.passed('.')) reader.number() orelse return null else return null;
             const weekday = if (reader.passed('.')) reader.number() orelse return null else return null;
 
-            if (month == 0 or month > 12 or week == 0 or week > 5 or weekday > 6) return null;
+            if (week == 0 or week > 5 or weekday > 6) return null;
 
-            var made: Day = .{ .month = @intCast(month), .week = @intCast(week), .weekday = @intCast(weekday) };
+            var made: Day = .{ .month = month, .week = @intCast(week), .weekday = @intCast(weekday) };
 
             if (reader.passed('/')) made.clock = reader.clock() orelse return null;
 
@@ -273,7 +273,7 @@ const Rule = struct {
 const testing = std.testing;
 
 test "a rule tells when the local time changes, on either side of the equator" {
-    const hour = std.time.s_per_hour;
+    const hour: i32 = std.time.s_per_hour;
 
     const cases = [_]struct { []const u8, i64, i32 }{
         // Berlin, to the second at which each change of 2026 falls.
@@ -355,7 +355,8 @@ test "a file is read when it is whole, whatever it counts" {
     const counts = "\x00\x00\x00\x01\x00\x00\x00\x04";
     const kind = "\x00\x00\x0e\x10\x00\x00" ++ "CET\x00";
     const footer = "\nCET-1CEST,M3.5.0,M10.5.0/3\n";
-    const block = "TZif2" ++ @as([15 + 4 * 4]u8, @splat(0)) ++ counts ++ kind;
+    const nothing: [15 + 4 * 4]u8 = @splat(0);
+    const block = "TZif2" ++ nothing ++ counts ++ kind;
     const file = block ++ block ++ footer;
     const zone: Zone = .{ .file = (try read(arena, file)).? };
 
@@ -376,7 +377,7 @@ test "a file is read when it is whole, whatever it counts" {
     }
 
     // Two leap seconds after the kind, and none in the first block.
-    const leaping = "TZif2" ++ @as([15 + 2 * 4]u8, @splat(0)) ++ "\x00\x00\x00\x02\x00\x00\x00\x00" ++ counts ++ kind;
+    const leaping = "TZif2" ++ nothing[0 .. 15 + 2 * 4] ++ "\x00\x00\x00\x02\x00\x00\x00\x00" ++ counts ++ kind;
     const first = "\x00\x00\x00\x00\x04\xb2\x58\x00\x00\x00\x00\x01";
     const later = "\x00\x00\x00\x00\x05\xa4\xec\x01";
 

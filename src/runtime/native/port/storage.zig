@@ -521,10 +521,17 @@ fn expectDefined(storage: *Storage) !void {
     try storage.change(removing(null));
     try testing.expectError(error.NotFound, storage.find(arena, persona, null));
     try testing.expectEqual(0, (try storage.definitions(arena)).definitions.len);
+
+    // A line may be longer than what its memory keeps for the next.
+    const long: [log_zig.retained_len + 1]u8 = @splat('a');
+
+    try storage.change(adding(older, &long));
+    try testing.expectEqualStrings(&long, (try storage.find(arena, persona, null)).version.body.persona.description.?);
+    try storage.change(removing(null));
 }
 
 test "a storage in memory keeps the versions of a definition" {
-    var storage: Storage = .{ .memory = .init(testing.allocator, 1 << 20) };
+    var storage: Storage = .{ .memory = .init(testing.allocator, 1 << 22) };
     defer storage.deinit();
 
     try expectDefined(&storage);

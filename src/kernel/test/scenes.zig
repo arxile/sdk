@@ -60,11 +60,11 @@ pub const carrier: Input.Carrier = .{
 pub const roomy: model.Budget = .{ .window = 1 << 20, .reserve = 1 << 10 };
 
 /// A definition of each kind, by the version that the tests bind to.
-pub const book = named(0x01);
-pub const card = named(0x02);
-pub const persona = named(0x03);
-pub const prompt = named(0x04);
-pub const parameters = named(0x05);
+pub const book: model.Reference = named(0x01);
+pub const card: model.Reference = named(0x02);
+pub const persona: model.Reference = named(0x03);
+pub const prompt: model.Reference = named(0x04);
+pub const parameters: model.Reference = named(0x05);
 
 fn named(comptime byte: u8) model.Reference {
     return .{ .definition = .{ .bytes = @splat(byte) }, .version = .{ .bytes = @splat(0x10 + byte) } };

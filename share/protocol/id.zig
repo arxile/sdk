@@ -65,7 +65,7 @@ pub fn Id(comptime id_kind: Kind) type {
             _ = options;
 
             return switch (try source.nextAlloc(allocator, .alloc_if_needed)) {
-                .string, .allocated_string => |text| fromText(text) catch error.UnexpectedToken,
+                .allocated_string, .string => |text| fromText(text) catch error.UnexpectedToken,
                 else => error.UnexpectedToken,
             };
         }

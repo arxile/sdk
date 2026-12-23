@@ -291,7 +291,7 @@ test "records that no kernel wrote are refused and leave the state as it was" {
         &.{ created, chatted, otherwise(.{ .parent = node_id }) },
         &.{ created, chatted, otherwise(.{ .author = null }) },
         &.{ created, chatted, otherwise(.{ .author = stranger }) },
-        &.{ created, chatted, otherwise(.{ .parts = @as([]const model.Part, &.{}) }) },
+        &.{ created, chatted, otherwise(.{ .parts = root.parts }) },
         &.{ created, chatted, otherwise(.{ .parts = comptime text("", .all) }) },
         &.{ created, chatted, otherwise(.{ .parts = comptime text("\xff", .all) }) },
         &.{ created, chatted, otherwise(.{ .parts = comptime text("For nobody.", .{ .only = &.{} }) }) },

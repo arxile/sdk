@@ -12,15 +12,15 @@ const Turn = effects.Request.Turn;
 
 /// Whose a message is, as the provider of the speaker sees it.
 pub const Role = enum {
-    speaker,
     other,
+    speaker,
     system,
 
     /// As an API names it that has a role for each.
     pub fn named(whose: Role) effects.Role {
         return switch (whose) {
-            .speaker => .assistant,
             .other => .user,
+            .speaker => .assistant,
             .system => .system,
         };
     }
@@ -1139,7 +1139,7 @@ test "whatever a request holds, each text is sent once, in order, and no reply i
         }
 
         // What begins a reply may be left out, and everything else is said.
-        const begins = for (0..tail.len) |back| {
+        const begins: usize = for (0..tail.len) |back| {
             const text = tail[tail.len - 1 - back];
 
             if (text.role != .assistant or text.depth != 0) break tail.len - back;

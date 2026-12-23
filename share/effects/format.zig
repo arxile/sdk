@@ -507,7 +507,7 @@ test "a frame that does not end costs the work of its bytes once, and stops at t
     var stream: Stream = .{};
     defer stream.deinit(testing.allocator);
 
-    const limit = 4096;
+    const limit: usize = 4096;
 
     Lines.scanned = 0;
     Lines.decoded = 0;

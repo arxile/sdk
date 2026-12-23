@@ -86,7 +86,7 @@ pub const Macro = enum {
 };
 
 /// How deep macros may lie in one another. One that lies deeper is text.
-const max_depth: usize = 16;
+const max_depth: u8 = 16;
 
 /// The openings of one text. Each takes memory that is many times its two
 /// bytes.
@@ -193,7 +193,7 @@ pub fn renderAgain(arena: Allocator, scope: Scope, text: []const u8, left: *usiz
 }
 
 /// Whether `text` has a macro that gives the name of a participant.
-pub fn names(arena: Allocator, text: []const u8) Error!bool {
+pub fn namesParticipant(arena: Allocator, text: []const u8) Error!bool {
     for (try find(arena, text)) |mark| {
         if (mark.macro) |macro| {
             if (macro.nature().names) return true;
@@ -207,42 +207,40 @@ fn spend(left: *usize, len: usize) error{TooLong}!void {
     left.* = std.math.sub(usize, left.*, len) catch return error.TooLong;
 }
 
-/// Two braces that open.
+/// Two braces that open, and the two that close them.
 const Mark = struct {
     open: u32,
-    /// Where the two that close it stand, or zero where none do and the
-    /// opening is text.
     close: u32 = 0,
-    /// The first mark after those that lie in this one.
-    after: u32 = 0,
+    /// How many marks lie in this one. They follow it.
+    within: u32 = 0,
     macro: ?Macro = null,
     /// How many macros before it are drawn. It stays when the text around
     /// them is corrected, and so does what was drawn.
     number: u32 = 0,
 
     /// The name of the macro, and where what it is given begins.
-    fn read(mark: Mark, text: []const u8) struct { []const u8, usize } {
+    fn read(mark: Mark, text: []const u8) struct { name: []const u8, from: usize } {
         const content = text[mark.open + 2 .. mark.close];
         const named = std.mem.trimStart(u8, content, &std.ascii.whitespace);
 
         // A comment needs nothing to part it from its name.
-        const len = if (std.mem.startsWith(u8, named, "//"))
+        const len: usize = if (std.mem.startsWith(u8, named, "//"))
             2
         else
             std.mem.findAny(u8, named, &std.ascii.whitespace ++ ":{") orelse named.len;
 
-        return .{ named[0..len], mark.close - named.len + len };
+        return .{ .name = named[0..len], .from = mark.close - named.len + len };
     }
 };
 
 /// Finds the marks of a text in the order in which they open. It goes over
-/// the text once, whatever is left open.
+/// the text once, whatever is left open, and that is text.
 fn find(arena: Allocator, text: []const u8) Error![]const Mark {
     const most: usize = @min(std.mem.count(u8, text, "{{"), max_marks);
 
     var marks: std.ArrayList(Mark) = try .initCapacity(arena, most);
     // Those that nothing closed yet.
-    var open: std.ArrayList(u32) = try .initCapacity(arena, most);
+    var open: std.ArrayList(usize) = try .initCapacity(arena, most);
     var at: usize = 0;
 
     while (std.mem.findAnyPos(u8, text, at, "\\{}")) |found| {
@@ -256,27 +254,27 @@ fn find(arena: Allocator, text: []const u8) Error![]const Mark {
             // Of more than two the last two open.
             if (marks.items.len == max_marks) return error.TooLong;
 
-            open.appendAssumeCapacity(@intCast(marks.items.len));
+            open.appendAssumeCapacity(marks.items.len);
             marks.appendAssumeCapacity(.{ .open = @intCast(found) });
 
             at = found + 2;
         } else if (std.mem.startsWith(u8, rest, "}}")) {
-            const mark = &marks.items[open.pop() orelse continue];
+            const index = open.pop() orelse continue;
+            const mark = &marks.items[index];
 
             mark.close = @intCast(found);
-            mark.after = @intCast(marks.items.len);
+            mark.within = @intCast(marks.items.len - index - 1);
 
             at = found + 2;
         }
     }
 
+    marks.orderedRemoveMany(open.items);
+
     var number: u32 = 0;
 
     for (marks.items) |*mark| {
-        if (mark.close == 0) continue;
-
-        const name, _ = mark.read(text);
-        const macro = Macro.by_name.get(name) orelse continue;
+        const macro = Macro.by_name.get(mark.read(text).name) orelse continue;
 
         mark.macro = macro;
         mark.number = number;
@@ -313,36 +311,30 @@ const Rendering = struct {
     /// The text is an option of a list that commas part.
     listed: bool = false,
 
-    fn span(r: *Rendering, stretch: Span, depth: usize) Error!void {
+    fn span(r: *Rendering, stretch: Span, depth: u8) Error!void {
         var at = stretch.from;
         var index = stretch.first;
 
         while (index < r.marks.len and r.marks[index].open < stretch.to) {
             const mark = r.marks[index];
 
-            if (mark.close == 0) {
-                index += 1;
-
-                continue;
-            }
-
             try r.literal(r.text[at..mark.open]);
             try r.macro(index, depth);
 
             at = mark.close + 2;
-            index = mark.after;
+            index += 1 + mark.within;
         }
 
         try r.literal(r.text[at..stretch.to]);
     }
 
-    fn macro(r: *Rendering, index: usize, depth: usize) Error!void {
+    fn macro(r: *Rendering, index: usize, depth: u8) Error!void {
         const mark = r.marks[index];
 
         if (depth == max_depth) return r.put(r.text[mark.open .. mark.close + 2]);
 
         if (mark.macro) |known| {
-            if (try r.replace(known, index, depth)) return;
+            if (try r.replace(known, index, depth) == .written) return;
         }
 
         try r.put("{{");
@@ -350,9 +342,12 @@ const Rendering = struct {
         try r.put("}}");
     }
 
-    /// Writes what a macro stands for. Returns false, with nothing written
-    /// and nothing in it replaced, where it is text.
-    fn replace(r: *Rendering, known: Macro, index: usize, depth: usize) Error!bool {
+    /// What became of a macro. One that means nothing where it stands is
+    /// text, and nothing is written of it and nothing in it replaced.
+    const Became = enum { text, written };
+
+    /// Writes what a macro stands for.
+    fn replace(r: *Rendering, known: Macro, index: usize, depth: u8) Error!Became {
         const scope = r.scope;
         const mark = r.marks[index];
         const argument = r.argumentOf(index);
@@ -360,8 +355,8 @@ const Rendering = struct {
 
         switch (known.nature().argument) {
             .either => {},
-            .none => if (!empty) return false,
-            .some => if (empty) return false,
+            .none => if (!empty) return .text,
+            .some => if (empty) return .text,
         }
 
         switch (known) {
@@ -376,8 +371,8 @@ const Rendering = struct {
             .chardescription, .description => return r.member("description"),
             .charpersonality, .personality => return r.member("personality"),
             .charscenario, .scenario => return r.member("scenario"),
-            .original => try r.put(scope.original orelse return false),
-            .persona => for ((scope.members orelse return false).personas, 0..) |persona, number| {
+            .original => try r.put(scope.original orelse return .text),
+            .persona => for ((scope.members orelse return .text).personas, 0..) |persona, number| {
                 var inner = scope.within(persona.definition, "description");
 
                 inner.names.user = persona.user;
@@ -399,7 +394,7 @@ const Rendering = struct {
                     try r.put(given);
                     try r.put(r.text[argument.to .. mark.close + 2]);
 
-                    return true;
+                    return .written;
                 };
 
                 try spend(r.left, dice.count);
@@ -440,28 +435,25 @@ const Rendering = struct {
             },
         }
 
-        return true;
+        return .written;
     }
 
     /// Writes what the card says in a member of that name, and nothing
     /// where it says nothing.
-    fn member(r: *Rendering, comptime name: []const u8) Error!bool {
-        const members = r.scope.members orelse return false;
-        const held = members.card orelse return true;
-        const text = @field(held.body, name) orelse return true;
+    fn member(r: *Rendering, comptime name: []const u8) Error!Became {
+        const members = r.scope.members orelse return .text;
+        const held = members.card orelse return .written;
+        const text = @field(held.body, name) orelse return .written;
 
         try r.join(try renderAgain(r.arena, r.scope.within(held.definition, name), text, r.left));
 
-        return true;
+        return .written;
     }
 
     /// What a macro is given, after one or two colons or a space.
     fn argumentOf(r: *const Rendering, index: usize) Span {
         const mark = r.marks[index];
-
-        _, const from = mark.read(r.text);
-
-        const given = std.mem.trimStart(u8, r.text[from..mark.close], &std.ascii.whitespace);
+        const given = std.mem.trimStart(u8, r.text[mark.read(r.text).from..mark.close], &std.ascii.whitespace);
         const bare = std.mem.cutPrefix(u8, given, "::") orelse std.mem.cutPrefix(u8, given, ":") orelse given;
 
         const whole: Span = .{ .from = mark.close - bare.len, .to = mark.close, .first = index + 1 };
@@ -471,7 +463,7 @@ const Rendering = struct {
 
     /// Writes one of the options of a list. Double colons part them, and
     /// commas where there are none.
-    fn option(r: *Rendering, list: Span, seed: u32, number: u32, depth: usize) Error!void {
+    fn option(r: *Rendering, list: Span, seed: u32, number: u32, depth: u8) Error!void {
         var options: Options = .{ .text = r.text, .marks = r.marks, .rest = list, .separator = "::" };
         var count = options.count();
 
@@ -493,7 +485,7 @@ const Rendering = struct {
     }
 
     /// The text of a stretch, apart from the rest.
-    fn apart(r: *const Rendering, stretch: Span, depth: usize) Error![]const u8 {
+    fn apart(r: *const Rendering, stretch: Span, depth: u8) Error![]const u8 {
         var inner = r.*;
 
         inner.out = .empty;
@@ -630,10 +622,8 @@ const Options = struct {
         var mark = taken.first;
 
         while (true) {
-            while (mark < marks.len and marks[mark].close == 0) mark += 1;
-
             const inner = mark < marks.len and marks[mark].open < taken.to;
-            const stop = if (inner) marks[mark].open else taken.to;
+            const stop: usize = if (inner) marks[mark].open else taken.to;
 
             while (std.mem.findPos(u8, text[0..stop], at, options.separator)) |found| {
                 at = found + options.separator.len;
@@ -654,7 +644,7 @@ const Options = struct {
             }
 
             at = marks[mark].close + 2;
-            mark = marks[mark].after;
+            mark += 1 + marks[mark].within;
         }
     }
 };
@@ -667,7 +657,7 @@ const Dice = struct {
 
     /// Reads `20`, `d20`, `2d6`, and `2d6+1`. Null for what is no throw.
     fn read(text: []const u8) ?Dice {
-        const count, const rest = if (std.mem.findAny(u8, text, "dD")) |at|
+        const count: u32, const rest: []const u8 = if (std.mem.findAny(u8, text, "dD")) |at|
             .{ if (at == 0) 1 else digits(text[0..at]) orelse return null, text[at + 1 ..] }
         else
             .{ 1, text };
@@ -697,9 +687,9 @@ const Dice = struct {
 
 /// A time as a calendar and a clock have it.
 const Local = struct {
-    year: u16,
-    /// From January and from Sunday, which are zero.
-    month: u8,
+    year: epoch.Year,
+    month: epoch.Month,
+    /// From Sunday, which is zero.
     weekday: u8,
     day: u8,
     hour: u8,
@@ -731,9 +721,9 @@ const Local = struct {
 
         return .{
             .year = in_year.year,
-            .month = in_month.month.numeric() - 1,
+            .month = in_month.month,
             // The epoch began on a Thursday.
-            .weekday = @intCast((day.day + 4) % weekdays.len),
+            .weekday = std.math.comptimeMod(day.day + 4, weekdays.len),
             .day = in_month.day_index + 1,
             .hour = in_day.getHoursIntoDay(),
             .minute = in_day.getMinutesIntoHour(),
@@ -755,10 +745,10 @@ const Local = struct {
             .HH => arena.print("{d:0>2}", .{local.hour}),
             .h => arena.print("{d}", .{half}),
             .hh => arena.print("{d:0>2}", .{half}),
-            .M => arena.print("{d}", .{local.month + 1}),
-            .MM => arena.print("{d:0>2}", .{local.month + 1}),
-            .MMM => months[local.month][0..3],
-            .MMMM => months[local.month],
+            .M => arena.print("{d}", .{local.month.numeric()}),
+            .MM => arena.print("{d:0>2}", .{local.month.numeric()}),
+            .MMM => months[local.month.numeric() - 1][0..3],
+            .MMMM => months[local.month.numeric() - 1],
             .m => arena.print("{d}", .{local.minute}),
             .mm => arena.print("{d:0>2}", .{local.minute}),
             .s => arena.print("{d}", .{local.second}),
@@ -1206,8 +1196,8 @@ test "a text is asked whether it names a participant" {
 
     const arena = bench.arena.allocator();
 
-    for ([_][]const u8{ "{{char}}", "a {{ USER }}", "{{random:{{Group}},b}}", "{{notChar}}{{" }) |text| try testing.expect(try names(arena, text));
-    for ([_][]const u8{ "", "char", "{{char", "{{charm}}", "{{time}}", "\\{\\{char\\}\\}" }) |text| try testing.expect(!try names(arena, text));
+    for ([_][]const u8{ "{{char}}", "a {{ USER }}", "{{random:{{Group}},b}}", "{{notChar}}{{" }) |text| try testing.expect(try namesParticipant(arena, text));
+    for ([_][]const u8{ "", "char", "{{char", "{{charm}}", "{{time}}", "\\{\\{char\\}\\}" }) |text| try testing.expect(!try namesParticipant(arena, text));
 }
 
 fn repeated(arena: Allocator, text: []const u8, times: usize) Allocator.Error![]const u8 {

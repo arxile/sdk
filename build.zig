@@ -45,6 +45,12 @@ fn pure(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Opti
     return .{ protocol, effects, kernel, extensions };
 }
 
+/// What the build is asked for by name, beside the client.
+const Steps = struct {
+    tests: *std.Build.Step,
+    check: *std.Build.Step,
+};
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
 
@@ -70,26 +76,28 @@ pub fn build(b: *std.Build) void {
 
     b.installArtifact(cli);
 
-    const test_step = b.step("test", "Run the tests, the scenarios, and the checks of purity, documents, and format");
-    const check_step = b.step("check", "Compile everything without running or installing it");
+    const steps: Steps = .{
+        .tests = b.step("test", "Run the tests, the scenarios, and the checks of purity, documents, and format"),
+        .check = b.step("check", "Compile everything without running or installing it"),
+    };
 
     const tested = native ++ [_]Import{ runtime, client };
 
     for (tested) |entry| {
         const tests = b.addTest(.{ .name = entry.name, .root_module = entry.module, .filters = filters });
 
-        test_step.dependOn(&b.addRunArtifact(tests).step);
-        check_step.dependOn(&tests.step);
+        steps.tests.dependOn(&b.addRunArtifact(tests).step);
+        steps.check.dependOn(&tests.step);
     }
 
-    check_step.dependOn(&cli.step);
+    steps.check.dependOn(&cli.step);
 
     const format = b.addFmt(.{
         .paths = b.pathList(&.{ "apps", "build.zig", "build.zig.zon", "share", "src", "tests" }),
         .check = true,
     });
 
-    test_step.dependOn(&format.step);
+    steps.tests.dependOn(&format.step);
 
     // The documents lie outside every module, so the check is handed them
     // by name.
@@ -99,11 +107,11 @@ pub fn build(b: *std.Build) void {
         docs.root_module.addAnonymousImport(name, .{ .root_source_file = b.path(b.pathJoin(&.{ "docs", name })) });
     }
 
-    test_step.dependOn(&docs.step);
-    check_step.dependOn(&docs.step);
+    steps.tests.dependOn(&docs.step);
+    steps.check.dependOn(&docs.step);
 
-    addPurityCheck(b, test_step, check_step);
-    addScenarios(b, test_step, check_step, cli);
+    addPurityCheck(b, steps);
+    addScenarios(b, steps, cli);
 }
 
 /// The sessions of the command-line client, a directory each: the script
@@ -114,12 +122,12 @@ const scenarios_path = "tests/scenarios";
 /// compares what it writes. A fixed time and seed make the run repeat byte
 /// for byte. The sessions are found and not listed, so the build is
 /// configured anew when one appears or goes.
-fn addScenarios(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Build.Step, cli: *std.Build.Step.Compile) void {
+fn addScenarios(b: *std.Build, steps: Steps, cli: *std.Build.Step.Compile) void {
     const io = b.graph.io;
 
     const limit = b.addExecutable(.{ .name = "limit", .root_module = module(b, "limit", b.graph.host, .debug, &.{}).module });
 
-    check_step.dependOn(&limit.step);
+    steps.check.dependOn(&limit.step);
 
     const sessions = b.path(scenarios_path);
 
@@ -145,7 +153,7 @@ fn addScenarios(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Buil
         run.addCheck(.{ .expect_stdout_snapshot = session.path(b, "output.jsonl") });
         run.expectExitCode(0);
 
-        test_step.dependOn(&run.step);
+        steps.tests.dependOn(&run.step);
     }
 }
 
@@ -154,7 +162,7 @@ fn addScenarios(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Buil
 /// host for anything. Code that constructs input or output, spawns a thread,
 /// or prints does not compile for the target; an external function, which
 /// does compile, becomes an import and is caught there.
-fn addPurityCheck(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Build.Step) void {
+fn addPurityCheck(b: *std.Build, steps: Steps) void {
     const bare_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
 
     // An optimizer could drop a call to the host before anyone sees it.
@@ -176,8 +184,8 @@ fn addPurityCheck(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Bu
 
     const imports_tests = b.addTest(.{ .name = "imports", .root_module = imports.root_module });
 
-    test_step.dependOn(&run.step);
-    test_step.dependOn(&b.addRunArtifact(imports_tests).step);
-    check_step.dependOn(&imports_tests.step);
-    check_step.dependOn(&linked.step);
+    steps.tests.dependOn(&run.step);
+    steps.tests.dependOn(&b.addRunArtifact(imports_tests).step);
+    steps.check.dependOn(&imports_tests.step);
+    steps.check.dependOn(&linked.step);
 }

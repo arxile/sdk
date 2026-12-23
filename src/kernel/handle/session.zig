@@ -214,7 +214,7 @@ fn rendered(step: *Step, role: Role, located: step_zig.Located, params: Command.
                 .text => |text| text,
             };
 
-            if (macro.names(arena, text) catch |err| return unwritten(err)) {
+            if (macro.namesParticipant(arena, text) catch |err| return unwritten(err)) {
                 called = try binding.nicknames(step, located.chat);
 
                 break;

@@ -154,7 +154,7 @@ fn expectBody(step: *Step, name: Name, found: Input.Read.Found) HandleError!*con
 /// What the characters of a chat are called by their cards. One without a
 /// nickname is left out, and so is one whose card cannot be had: a message
 /// that names it is not refused for that.
-pub fn nicknames(step: *Step, chat: *const Tree.Chat) HandleError![]const Nickname {
+pub fn nicknames(step: *Step, chat: *const Tree.Chat) (error{Answered} || Allocator.Error)![]const Nickname {
     var cards: std.MultiArrayList(struct { participant: ParticipantId, reference: model.Reference }) = .empty;
 
     for (chat.bindings.values()) |held| switch (held.value.binding) {
