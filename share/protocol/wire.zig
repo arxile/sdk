@@ -163,7 +163,9 @@ fn canonical(comptime T: type, value: std.json.Value) bool {
 
     switch (@typeInfo(T)) {
         .bool => return value == .bool,
-        .int => return value == .integer,
+        // The parser keeps an integer past the signed 64 bits as its digits,
+        // which a field without a sign may still hold.
+        .int => return value == .integer or value == .number_string,
         .@"enum" => return value == .string,
         .void => return value == .object and value.object.count() == 0,
         .optional => |info| return value == .null or canonical(info.child, value),
@@ -413,6 +415,26 @@ test "a value of another JSON type than its field is refused" {
     const request = try decode(arena.allocator(), create ++ "[{\"kind\":\"human\",\"name\":\"Ann\"}]}}", &diagnostics);
 
     try testing.expectEqualStrings("Ann", request.command.@"tree.create".participants[0].name);
+}
+
+test "an integer is taken over the whole range of its field, and no further" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const put = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"definition.put\",\"params\":{\"name\":\"a\",\"body\":{\"parameters\":{\"seed\":";
+    const close = "}}}}";
+
+    var diagnostics: Diagnostics = .{};
+
+    inline for (.{ 0, std.math.maxInt(i64), std.math.maxInt(i64) + 1, std.math.maxInt(u64) }) |seed_value| {
+        const request = try decode(arena.allocator(), std.fmt.comptimePrint("{s}{d}{s}", .{ put, seed_value, close }), &diagnostics);
+
+        try testing.expectEqual(seed_value, request.command.@"definition.put".body.parameters.seed.?);
+    }
+
+    for ([_][]const u8{ "18446744073709551616", "-1", "1e19", "1e999", "1e99999", "9223372036854775808.0" }) |digits| {
+        _ = try expectMalformed(error.InvalidParams, try std.mem.concat(arena.allocator(), u8, &.{ put, digits, close }));
+    }
 }
 
 test "a request that nests too deep or names a member twice is not a request" {
