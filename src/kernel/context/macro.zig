@@ -10,6 +10,7 @@ const std = @import("std");
 const protocol = @import("protocol");
 
 const Allocator = std.mem.Allocator;
+const Card = protocol.definition.Card;
 const DefinitionId = protocol.id.DefinitionId;
 const epoch = std.time.epoch;
 
@@ -30,6 +31,15 @@ pub const Macro = enum {
     groupnotmuted,
     notchar,
     user,
+
+    chardescription,
+    charpersonality,
+    charscenario,
+    description,
+    original,
+    persona,
+    personality,
+    scenario,
 
     pick,
     random,
@@ -126,6 +136,24 @@ pub const Names = struct {
     others: []const u8,
 };
 
+/// What the definitions of a generation say.
+pub const Members = struct {
+    card: ?Held = null,
+    personas: []const Persona = &.{},
+
+    pub const Held = struct {
+        definition: DefinitionId,
+        card: *const Card,
+    };
+
+    pub const Persona = struct {
+        definition: DefinitionId,
+        /// The human whose it is.
+        user: []const u8,
+        text: []const u8,
+    };
+};
+
 /// What the macros of a text stand for.
 pub const Scope = struct {
     moment: Moment,
@@ -133,11 +161,28 @@ pub const Scope = struct {
     settled: u32,
     place: Place,
     names: Names,
+    /// Null for a text that may not name what the definitions say: one of
+    /// their own, which could name itself, and a message, whose author must
+    /// not read them.
+    members: ?*const Members = null,
+    /// The text that this one stands in the place of, where it does.
+    original: ?[]const u8 = null,
+
+    /// The scope of a text that a definition holds at `element`.
+    pub fn within(scope: Scope, definition: DefinitionId, element: []const u8) Scope {
+        return .{
+            .moment = scope.moment,
+            .settled = scope.settled,
+            .place = .{ .definition = definition, .element = element },
+            .names = scope.names,
+        };
+    }
 };
 
 /// The text with its macros replaced, in `arena`, or `text` itself where it
 /// has none. `left` is how many bytes it may still take: those it comes to,
-/// those thrown away on the way, and one for each die.
+/// those thrown away on the way, those of the texts that it names, and one
+/// for each die.
 pub fn render(arena: Allocator, scope: Scope, text: []const u8, left: *usize) Error![]const u8 {
     if (std.mem.findAny(u8, text, "{}") == null) {
         try spend(left, text.len);
@@ -159,6 +204,14 @@ pub fn render(arena: Allocator, scope: Scope, text: []const u8, left: *usize) Er
     try rendering.span(.{ .from = 0, .to = text.len, .first = 0 }, 0);
 
     return out.items;
+}
+
+/// As `render`, for a text that another one names or that is written several
+/// times. What is read of it counts as well, since it may come to nothing.
+pub fn renderAgain(arena: Allocator, scope: Scope, text: []const u8, left: *usize) Error![]const u8 {
+    try spend(left, text.len);
+
+    return render(arena, scope, text, left);
 }
 
 /// Whether `text` has a macro that gives the name of a participant.
@@ -343,6 +396,20 @@ const Rendering = struct {
             .notchar => try r.put(scope.names.others),
             .user => try r.put(scope.names.user),
 
+            .chardescription, .description => return r.member("description"),
+            .charpersonality, .personality => return r.member("personality"),
+            .charscenario, .scenario => return r.member("scenario"),
+            .original => try r.put(scope.original orelse return false),
+            .persona => for ((scope.members orelse return false).personas, 0..) |persona, number| {
+                var inner = scope.within(persona.definition, "description");
+
+                inner.names.user = persona.user;
+
+                if (number != 0) try r.put("\n");
+
+                try r.join(try renderAgain(r.arena, inner, persona.text, r.left));
+            },
+
             .pick => try r.option(argument, scope.settled, mark.number, depth),
             .random => try r.option(argument, scope.moment.seed, mark.number, depth),
             .roll => {
@@ -395,6 +462,18 @@ const Rendering = struct {
                 r.trimming = true;
             },
         }
+
+        return true;
+    }
+
+    /// Writes what the card says in a member of that name, and nothing
+    /// where it says nothing.
+    fn member(r: *Rendering, comptime name: []const u8) Error!bool {
+        const members = r.scope.members orelse return false;
+        const held = members.card orelse return true;
+        const text = @field(held.card, name) orelse return true;
+
+        try r.join(try renderAgain(r.arena, r.scope.within(held.definition, name), text, r.left));
 
         return true;
     }
@@ -529,7 +608,11 @@ const Rendering = struct {
 
     fn put(r: *Rendering, bytes: []const u8) Error!void {
         try spend(r.left, bytes.len);
+        try r.join(bytes);
+    }
 
+    /// Adds what is counted already.
+    fn join(r: *Rendering, bytes: []const u8) Allocator.Error!void {
         const kept = if (r.trimming) std.mem.trimStart(u8, bytes, line_breaks) else bytes;
 
         if (kept.len == 0) return;
@@ -782,6 +865,9 @@ test "what is no macro stays as it is written, with the macros in it replaced" {
         .{ "}} {{char}} {{", "}} Bo {{" },
         .{ "Write {{ and {{user}} to open.", "Write {{ and Ann to open." },
         .{ "{\"a\":{\"b\":1}} {char} {{char}", "{\"a\":{\"b\":1}} {char} {{char}" },
+
+        // Only a text that may name them has them.
+        .{ "{{description}} {{persona}} {{original}}", "{{description}} {{persona}} {{original}}" },
     });
 }
 
@@ -998,6 +1084,52 @@ test "a throw is read in its forms, and what is none stays" {
     }
 }
 
+test "a text of a prompt names what the definitions say, and theirs cannot name themselves" {
+    var bench: Bench = .{};
+    defer bench.deinit();
+
+    const card: Card = .{ .description = "\n{{char}} knows {{user}}. {{description}}", .scenario = "Rain." };
+
+    const members: Members = .{
+        .card = .{ .definition = .{ .bytes = @splat(0xca) }, .card = &card },
+        .personas = &.{
+            .{ .definition = .{ .bytes = @splat(1) }, .user = "Ann", .text = "{{user}} is early." },
+            .{ .definition = .{ .bytes = @splat(2) }, .user = "Dan", .text = "{{user}} is late, says {{char}}." },
+        },
+    };
+
+    var scope = scene;
+
+    scope.members = &members;
+    scope.original = "{{char}}";
+
+    try bench.expect(scope, &.{
+        .{ "{{description}}|{{charDescription}}", "\nBo knows Ann. {{description}}|\nBo knows Ann. {{description}}" },
+        .{ "a\n{{trim}}{{description}}", "aBo knows Ann. {{description}}" },
+        .{ "[{{personality}}{{charPersonality}}] {{scenario}}{{charScenario}}", "[] Rain.Rain." },
+        .{ "{{persona}}", "Ann is early.\nDan is late, says Bo." },
+        .{ "{{original}}", "{{char}}" },
+    });
+
+    // What is read of them counts, though nothing comes of it.
+    const mute: Card = .{ .description = "{{// a word}}" };
+    const silent: Members = .{ .card = .{ .definition = .{ .bytes = @splat(0xca) }, .card = &mute } };
+
+    scope.members = &silent;
+
+    var left = 2 * mute.description.?.len;
+
+    try testing.expectEqualStrings("", try render(bench.arena.allocator(), scope, "{{description}}{{description}}", &left));
+    try testing.expectEqual(0, left);
+
+    // Without a card a member says nothing.
+    const none: Members = .{};
+
+    scope.members = &none;
+
+    try bench.expect(scope, &.{.{ "[{{description}}{{persona}}]", "[]" }});
+}
+
 test "a macro that lies too deep is text, and one less deep is not" {
     var bench: Bench = .{};
     defer bench.deinit();
@@ -1111,7 +1243,7 @@ test "arbitrary text is rendered into text, the same each time, or is too long" 
     try testing.fuzz({}, fuzzRender, .{ .corpus = &.{
         seedOf("{{char}} {{random:a,{{user}}\\,b}} {{roll:2d6+1}} {{pick::a::b}}"),
         seedOf("{{// {{x}} }}{{reverse:{{time}}}}\\{\\{{{trim}}\n{{datetimeformat [a] YYYY dd}}"),
-        seedOf("{{{{{{user}}{{group}}}}{{description}}"),
+        seedOf("{{{{{{description}}{{persona}}}}{{original}}"),
     } });
 }
 
@@ -1125,13 +1257,21 @@ fn fuzzRender(_: void, smith: *testing.Smith) !void {
 
     if (!std.unicode.utf8ValidateSlice(text)) return;
 
-    const said = bench.say(scene, text) catch |err| switch (err) {
+    const card: Card = .{ .description = text };
+    const members: Members = .{ .card = .{ .definition = .{ .bytes = @splat(0xca) }, .card = &card } };
+
+    var scope = scene;
+
+    scope.members = &members;
+    scope.original = text;
+
+    const said = bench.say(scope, text) catch |err| switch (err) {
         error.TooLong => return,
         error.OutOfMemory => return err,
     };
 
     try testing.expect(std.unicode.utf8ValidateSlice(said));
-    try testing.expectEqualStrings(said, try bench.say(scene, text));
+    try testing.expectEqualStrings(said, try bench.say(scope, text));
 }
 
 /// An input for `fuzzRender`, which takes a slice: the length, then the bytes.

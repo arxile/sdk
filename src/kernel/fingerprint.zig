@@ -47,7 +47,7 @@ pub fn fingerprint(kernel: *const Kernel) u64 {
 fn mixTree(hasher: *Wyhash, tree: *const Tree) void {
     inline for (comptime fields(Tree)) |field| switch (field) {
         .gpa, .arena => {},
-        .id, .root, .seq, .size => mix(hasher, @field(tree, @tagName(field))),
+        .id, .root, .offset, .seq, .size => mix(hasher, @field(tree, @tagName(field))),
         // Each value holds its key.
         .participants, .nodes => mix(hasher, @field(tree, @tagName(field)).values()),
         .chats => for (tree.chats.values()) |chat| mixChat(hasher, chat),
@@ -65,7 +65,7 @@ fn mixChat(hasher: *Wyhash, chat: Tree.Chat) void {
 fn mixGeneration(hasher: *Wyhash, running: *const Generation) void {
     inline for (comptime fields(Generation)) |field| switch (field) {
         .tree => mix(hasher, running.tree.id),
-        .id, .chat, .speaker, .carrier, .resumes, .first, .input, .size => mix(hasher, @field(running, @tagName(field))),
+        .id, .chat, .speaker, .carrier, .resumes, .first, .input, .moment, .size => mix(hasher, @field(running, @tagName(field))),
         .parts => for (running.parts.items) |part| {
             inline for (comptime fields(Generation.Building)) |member| switch (member) {
                 .hidden => mix(hasher, part.hidden),

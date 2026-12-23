@@ -17,7 +17,7 @@ const ReadError = log_zig.ReadError;
 const TreeId = protocol.id.TreeId;
 const TreeList = protocol.command.Reply.TreeList;
 
-const form: log_zig.Form = .{ .format = "arxile.tree", .version = 2 };
+const form: log_zig.Form = .{ .format = "arxile.tree", .version = 3 };
 
 /// The records of one step, as a storage writes them.
 pub const Step = struct {
@@ -108,11 +108,11 @@ fn parse(arena: Allocator, line: []const u8) ReadError![]const Event {
 /// older file.
 const written =
     \\{tree:tree id,seq:u64,body}
-    \\tree.created {participants:[{id:participant id,kind:human|character,name:text}],root:{id:node id,parent:?node id,author:?participant id,parts:[{visibility:<all|only:[participant id]>,content:<text:text>}],created:i64,origin:<plain|copy_of:node id|edit_of:node id>,incomplete:bool,provenance:?{assembler:u32,resumes:?node id,first:?node id,input:?{estimate:u64,reported:?u64},carrier:?{format:text,model:text},bindings:?[{participant:participant id,seq:u64,binding:<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}]}}}
+    \\tree.created {participants:[{id:participant id,kind:human|character,name:text}],root:{id:node id,parent:?node id,author:?participant id,parts:[{visibility:<all|only:[participant id]>,content:<text:text>}],created:i64,origin:<plain|copy_of:node id|edit_of:node id>,incomplete:bool,provenance:?{assembler:u32,resumes:?node id,first:?node id,input:?{estimate:u64,reported:?u64,head:u64,tail:u64,lean:bool},carrier:?{format:text,model:text},bindings:?[{participant:participant id,seq:u64,binding:<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}],moment:?{time:i64,offset:?i32,seed:u32}}},offset:?i32}
     \\chat.created {chat:{id:chat id,name:text,head:node id,bindings:?[{participant:participant id,seq:u64,binding:<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}]}}
     \\chat.moved {chat:chat id,head:node id}
     \\chat.bound {chat:chat id,participant:?participant id,binding:?<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}
-    \\node.added {node:{id:node id,parent:?node id,author:?participant id,parts:[{visibility:<all|only:[participant id]>,content:<text:text>}],created:i64,origin:<plain|copy_of:node id|edit_of:node id>,incomplete:bool,provenance:?{assembler:u32,resumes:?node id,first:?node id,input:?{estimate:u64,reported:?u64},carrier:?{format:text,model:text},bindings:?[{participant:participant id,seq:u64,binding:<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}]}}}
+    \\node.added {node:{id:node id,parent:?node id,author:?participant id,parts:[{visibility:<all|only:[participant id]>,content:<text:text>}],created:i64,origin:<plain|copy_of:node id|edit_of:node id>,incomplete:bool,provenance:?{assembler:u32,resumes:?node id,first:?node id,input:?{estimate:u64,reported:?u64,head:u64,tail:u64,lean:bool},carrier:?{format:text,model:text},bindings:?[{participant:participant id,seq:u64,binding:<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}],moment:?{time:i64,offset:?i32,seed:u32}}}}
 ;
 
 comptime {
@@ -146,39 +146,52 @@ const id_text = struct {
     const ann = "44444444-4444-4444-4444-444444444444";
 };
 
-const opening = "{\"format\":\"arxile.tree\",\"version\":2}\n";
+const opening = "{\"format\":\"arxile.tree\",\"version\":3}\n";
 
-/// A log of the first version, as its files are for good.
+/// A log of the first version and one of the second, as their files are for
+/// good.
 const kept = "{\"format\":\"arxile.tree\",\"version\":1}\n" ++ created ++ said;
+const kept_second = "{\"format\":\"arxile.tree\",\"version\":2}\n" ++
+    creation(.{ .chat = ",\"bindings\":[]" }) ++
+    saying(.{ .before = "\"resumes\":null,", .after = made }) ++
+    bound;
 
 /// A log of this version.
-const current = opening ++ creation(",\"bindings\":[]") ++
-    saying("\"resumes\":null,", ",\"carrier\":{\"format\":\"scripted\",\"model\":\"\"},\"bindings\":[{\"participant\":\"" ++ id_text.ann ++
-        "\",\"seq\":2,\"binding\":{\"human\":{\"persona\":null,\"lorebooks\":[]}}}]") ++
+const current = opening ++
+    creation(.{ .tree = ",\"offset\":120", .chat = ",\"bindings\":[]" }) ++
+    saying(.{
+        .before = "\"resumes\":null,",
+        .input = ",\"head\":4,\"tail\":5,\"lean\":true",
+        .after = made ++ ",\"moment\":{\"time\":7,\"offset\":-60,\"seed\":4294967295}",
+    }) ++
     bound;
 
 /// The steps as the first version wrote them.
-const created = creation("");
-const said = saying("", "");
+const created = creation(.{});
+const said = saying(.{});
 
-/// The step that creates the tree, with `more` after the other members of
-/// its chat.
-fn creation(comptime more: []const u8) []const u8 {
+/// What a provenance says of how its node was made, since the second.
+const made = ",\"carrier\":{\"format\":\"scripted\",\"model\":\"\"},\"bindings\":[{\"participant\":\"" ++ id_text.ann ++
+    "\",\"seq\":2,\"binding\":{\"human\":{\"persona\":null,\"lorebooks\":[]}}}]";
+
+/// The step that creates the tree, with what later versions put after the
+/// members that the tree and its chat had.
+fn creation(comptime more: struct { tree: []const u8 = "", chat: []const u8 = "" }) []const u8 {
     return "[{\"tree\":\"" ++ id_text.tree ++ "\",\"seq\":1,\"body\":{\"tree.created\":{\"participants\":[" ++
         "{\"id\":\"" ++ id_text.ann ++ "\",\"kind\":\"human\",\"name\":\"Ann\"}],\"root\":{\"id\":\"" ++ id_text.root ++
-        "\",\"parent\":null,\"author\":null,\"parts\":[],\"created\":1,\"origin\":{\"plain\":{}},\"incomplete\":false,\"provenance\":null}}}}," ++
+        "\",\"parent\":null,\"author\":null,\"parts\":[],\"created\":1,\"origin\":{\"plain\":{}},\"incomplete\":false,\"provenance\":null}" ++ more.tree ++ "}}}," ++
         "{\"tree\":\"" ++ id_text.tree ++ "\",\"seq\":2,\"body\":{\"chat.created\":{\"chat\":{\"id\":\"" ++ id_text.chat ++
-        "\",\"name\":\"main\",\"head\":\"" ++ id_text.root ++ "\"" ++ more ++ "}}}}]\n";
+        "\",\"name\":\"main\",\"head\":\"" ++ id_text.root ++ "\"" ++ more.chat ++ "}}}}]\n";
 }
 
-/// The step that adds a node, with what the second version put `before` and
-/// after the members that its provenance had.
-fn saying(comptime before: []const u8, comptime more: []const u8) []const u8 {
+/// The step that adds a node, with what later versions put before and after
+/// the members that its provenance had, and after those of its input.
+fn saying(comptime more: struct { before: []const u8 = "", input: []const u8 = "", after: []const u8 = "" }) []const u8 {
     return "[{\"tree\":\"" ++ id_text.tree ++ "\",\"seq\":3,\"body\":{\"node.added\":{\"node\":{\"id\":\"55555555-5555-5555-5555-555555555555\"," ++
         "\"parent\":\"" ++ id_text.root ++ "\",\"author\":\"" ++ id_text.ann ++
         "\",\"parts\":[{\"visibility\":{\"only\":[\"" ++ id_text.ann ++ "\"]},\"content\":{\"text\":\"One\\ntwo \\u0000 três.\"}}]," ++
         "\"created\":2,\"origin\":{\"plain\":{}},\"incomplete\":true," ++
-        "\"provenance\":{\"assembler\":1," ++ before ++ "\"first\":null,\"input\":{\"estimate\":3,\"reported\":null}" ++ more ++ "}}}}}," ++
+        "\"provenance\":{\"assembler\":1," ++ more.before ++ "\"first\":null,\"input\":{\"estimate\":3,\"reported\":null" ++ more.input ++ "}" ++ more.after ++ "}}}}}," ++
         "{\"tree\":\"" ++ id_text.tree ++ "\",\"seq\":4,\"body\":{\"chat.moved\":{\"chat\":\"" ++ id_text.chat ++
         "\",\"head\":\"55555555-5555-5555-5555-555555555555\"}}}]\n";
 }
@@ -235,21 +248,37 @@ test "a log is read, and written again byte for byte" {
     try testing.expectEqualStrings(current, again.written());
 }
 
-test "a log of the first version holds the tree that the same steps make now" {
-    var expected: Bench = .init(testing.allocator);
-    defer expected.kernel.deinit();
+test "a log of an older version holds the tree that the same steps make now" {
+    const start = comptime opening ++ creation(.{ .tree = ",\"offset\":null", .chat = ",\"bindings\":[]" });
+    const input = ",\"head\":0,\"tail\":0,\"lean\":false";
+    const unsaid = ",\"carrier\":null,\"bindings\":null,\"moment\":null";
 
-    // Such a log does not say what carried a request, nor what made it.
-    _ = try expected.read(comptime opening ++ creation(",\"bindings\":[]") ++ saying("\"resumes\":null,", ",\"carrier\":null,\"bindings\":null"));
+    // What a version did not say is null, or nothing.
+    const cases = comptime [_][2][]const u8{
+        .{ kept, start ++ saying(.{ .before = "\"resumes\":null,", .input = input, .after = unsaid }) },
+        .{ kept_second, start ++ saying(.{ .before = "\"resumes\":null,", .input = input, .after = made ++ ",\"moment\":null" }) ++ bound },
+    };
 
-    // The second was given its new first line, and the step that this was
-    // done for never came: it was refused, or the core stopped.
-    for ([_][]const u8{ kept, opening ++ created ++ said }) |older| {
-        var bench: Bench = .init(testing.allocator);
-        defer bench.kernel.deinit();
+    for (cases) |case| {
+        const older, const now = case;
 
-        try testing.expectEqual(older.len, try bench.read(older));
-        try testing.expectEqual(expected.kernel.fingerprint(), bench.kernel.fingerprint());
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+
+        var expected: Bench = .init(testing.allocator);
+        defer expected.kernel.deinit();
+
+        _ = try expected.read(now);
+
+        // The second was given its new first line, and the step that this
+        // was done for never came: it was refused, or the core stopped.
+        for ([_][]const u8{ older, try std.mem.concat(arena.allocator(), u8, &.{ opening, older[opening.len..] }) }) |log| {
+            var bench: Bench = .init(testing.allocator);
+            defer bench.kernel.deinit();
+
+            try testing.expectEqual(log.len, try bench.read(log));
+            try testing.expectEqual(expected.kernel.fingerprint(), bench.kernel.fingerprint());
+        }
     }
 }
 
@@ -286,7 +315,7 @@ test "a log that no core wrote is damaged, and one of a newer core is newer" {
         .{ error.Damaged, "{\"format\":\"another\",\"version\":1}\n" ++ created },
         .{ error.Damaged, "{\"format\":\"arxile.tree\"}\n" ++ created },
         .{ error.Damaged, "{\"format\":\"arxile.tree\",\"version\":1,\"more\":[1]}\n" ++ created },
-        .{ error.Newer, "{\"format\":\"arxile.tree\",\"version\":3,\"more\":[1]}\n[{\"unknown\":{}}]\n" },
+        .{ error.Newer, "{\"format\":\"arxile.tree\",\"version\":9,\"more\":[1]}\n[{\"unknown\":{}}]\n" },
         .{ error.Damaged, opening ++ created ++ "\n" ++ said },
         .{ error.Damaged, opening ++ created ++ "[]\n" },
         .{ error.Damaged, opening ++ created ++ "{}\n" },
@@ -343,6 +372,7 @@ test "arbitrary bytes are read as a tree or refused" {
     try testing.fuzz({}, fuzzRead, .{ .corpus = &.{
         log_zig.seed(kept),
         log_zig.seed(kept[0 .. kept.len - 9]),
+        log_zig.seed(kept_second),
         log_zig.seed(current),
         log_zig.seed(opening ++ created),
     } });

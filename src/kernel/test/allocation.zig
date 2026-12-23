@@ -30,12 +30,31 @@ const Sweep = enum { none, step, state };
 /// an arena.
 const long: [1 << 16]u8 = @splat('a');
 
-/// What Bo is bound to.
+/// What Bo is bound to, and what of it a generation reads.
 const book = named(1);
 const card = named(2);
+const parameters = named(3);
+const prompt = named(4);
 
 const bodies = [_]Input.Read{
-    .{ .reference = card, .found = .{ .body = &.{ .card = .{ .nickname = "Bobby" } } } },
+    .{ .reference = card, .found = .{ .body = &.{ .card = .{
+        .nickname = "Bobby",
+        .description = "{{char}} is tall.",
+        .examples = &.{.{ .text = "{{char}}: Hm." }},
+        .instructions = .{ .before = "First. {{original}}", .after = "Last." },
+        .note = .{ .text = "It rains.", .depth = 1 },
+    } } } },
+    .{ .reference = parameters, .found = .{ .body = &.{ .parameters = .{ .stop = &.{"\n{{user}}:"} } } } },
+    .{ .reference = prompt, .found = .{ .body = &.{ .prompt = .{
+        .parts = &.{
+            .{ .what = .{ .text = .{ .text = "At {{time}} {{reverse:{{random:a,b}}}}.", .gives_way = .before } } },
+            .{ .what = .{ .slot = .description } },
+            .{ .what = .{ .slot = .examples } },
+            .{ .what = .{ .slot = .history } },
+            .{ .what = .{ .text = .{ .text = "{{roll:6}} {{description}}" } }, .depth = 2 },
+        },
+        .phrases = .{ .next = "Again, {{char}}." },
+    } } } },
 };
 
 fn named(comptime byte: u8) protocol.model.Reference {
@@ -129,14 +148,14 @@ const Rig = struct {
         return if (output.answer.? == .unread) rig.settle(.{ .command = .{ .connection = connection, .command = sent, .read = &bodies } }) else output;
     }
 
-    /// Binds `speaker` to the book, the card, and `budget`, and returns the
-    /// number of the change.
+    /// Binds `speaker` to the book, the card, the prompt, the parameters,
+    /// and `budget`, and returns the number of the change.
     fn bind(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId, expect: ?u64, budget: protocol.model.Budget) !u64 {
         const output = try rig.ask(operator, .{ .@"chat.bind" = .{
             .chat = chat,
             .participant = speaker,
             .expect = expect,
-            .binding = .{ .character = .{ .card = card, .lorebooks = &.{book}, .budget = budget } },
+            .binding = .{ .character = .{ .card = card, .lorebooks = &.{book}, .prompt = prompt, .parameters = parameters, .budget = budget } },
         } });
 
         return output.records[0].seq;
@@ -193,7 +212,7 @@ fn scenario(sweep: Sweep) !usize {
     _ = try rig.command(operator, .{ .@"chat.read" = .{ .chat = chat, .limit = 10 } });
     _ = try rig.command(operator, .{ .@"tree.read" = .{ .tree = created.tree } });
 
-    for ([_]struct { protocol.definition.Kind, protocol.model.Reference }{ .{ .lorebook, book }, .{ .card, card } }) |one| {
+    for ([_]struct { protocol.definition.Kind, protocol.model.Reference }{ .{ .lorebook, book }, .{ .card, card }, .{ .parameters, parameters }, .{ .prompt, prompt } }) |one| {
         const kind, const reference = one;
 
         try rig.kernel.know(reference.definition, kind, &.{.{ .id = reference.version, .parent = null, .created = 1, .name = "Rain" }});
@@ -265,7 +284,7 @@ fn scenario(sweep: Sweep) !usize {
 
     try testing.expectEqual(0, rig.kernel.trees.count());
 
-    for ([_]protocol.model.Reference{ book, card }) |reference| rig.kernel.forget(reference.definition);
+    for ([_]protocol.model.Reference{ book, card, parameters, prompt }) |reference| rig.kernel.forget(reference.definition);
 
     // A definition with an element to name gets a second version, loses
     // the first, and goes.

@@ -243,7 +243,9 @@ pub const Reply = union(Name) {
     };
 
     /// The window of a history, in the nodes the speaker sees and in
-    /// tokens.
+    /// tokens, and what the request holds beside it. A generation has a
+    /// moment of its own, so what the tail says of the time and of chance
+    /// is a sample.
     pub const GenerationPreview = struct {
         /// The first node that enters; null when none does.
         first: ?id.NodeId,
@@ -252,18 +254,24 @@ pub const Reply = union(Name) {
         /// The nodes this assembly cuts from where the last request of the
         /// speaker began.
         cut: u64,
-        /// The tokens of the nodes that enter and the most the wire format
-        /// adds to a request.
+        /// The tokens of the head, of the nodes that enter, of the tail,
+        /// and the most the wire format adds to a request.
         total: u64,
         /// The total holds an estimate, and the limit is lower for it.
         estimated: bool,
         /// The most the total may be.
         limit: u64,
-        /// The last node, with what the wire format adds to a request, is
-        /// more than the limit, so a generation would end as
+        /// The last node, with all that the request holds beside the
+        /// history, is more than the limit, so a generation would end as
         /// `context_overflow`. The window then holds that node alone, or
-        /// none where no node enters and what the format adds is too much.
+        /// none where no node enters and the rest is too much.
         overflows: bool,
+        /// The texts before the history, in their order.
+        head: []const definition.Rendered,
+        /// The texts among the last messages and after them, from the
+        /// deepest. One in the role of the assistant that nothing follows
+        /// goes only to an endpoint that continues a reply it is given.
+        tail: []const definition.Placed,
     };
 
     pub const DefinitionPut = struct {

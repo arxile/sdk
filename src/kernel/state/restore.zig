@@ -124,7 +124,7 @@ pub const Restore = struct {
 
         if (!bare or data.participants.len == 0) return error.Damaged;
 
-        const tree: *Tree = try .create(gpa, restore.id, root.id, root.created);
+        const tree: *Tree = try .create(gpa, restore.id, root.id, root.created, data.offset);
 
         restore.tree = tree;
 

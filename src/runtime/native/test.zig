@@ -893,7 +893,7 @@ test "a tree that cannot be opened is refused by the reason" {
     var operator: Client = try .open(&bench, .operator);
 
     try trees.writeFile(io, .{ .sub_path = "12121212-1212-1212-1212-121212121212.jsonl", .data = "nonsense\n" });
-    try trees.writeFile(io, .{ .sub_path = "13131313-1313-1313-1313-131313131313.jsonl", .data = "{\"format\":\"arxile.tree\",\"version\":3}\n" });
+    try trees.writeFile(io, .{ .sub_path = "13131313-1313-1313-1313-131313131313.jsonl", .data = "{\"format\":\"arxile.tree\",\"version\":9}\n" });
 
     const cases = [_]struct { []const u8, []const u8 }{
         .{ "11111111-1111-1111-1111-111111111111", "not_found" },
@@ -1528,7 +1528,7 @@ test "a generation is carried to a provider over HTTP and back" {
     try testing.expect(std.mem.find(u8, lines, "\"id\":5,\"result\":{\"generation\":") != null);
     try testing.expect(std.mem.find(u8, lines, "\"text\":\"She is early.\"") != null);
     try testing.expect(std.mem.find(u8, lines, "\"text\":\"Good morning.\"") != null);
-    try testing.expect(std.mem.find(u8, lines, "\"input\":{\"estimate\":31,\"reported\":42}") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"input\":{\"estimate\":31,\"reported\":42,") != null);
     try testing.expect(std.mem.find(u8, lines, "\"method\":\"generation.finished\"") != null);
     try testing.expect(std.mem.find(u8, lines, "generation.failed") == null);
 
@@ -1558,4 +1558,109 @@ test "a message has the name on a card, which is kept in memory until it is remo
     _ = try result(try operator.call("definition.delete", .{ .definition = card.definition }));
 
     try testing.expectEqual(0, bodies.count());
+}
+
+test "the definitions of a chat reach the provider, and are read from the storage once" {
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const script = [_]transport.Answer{ &.{.{ .chunk = spoken("end_turn") }}, &.{.{ .chunk = spoken("end_turn") }} };
+
+    var bench: Bench = .init(.{
+        .storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") },
+        .script = &script,
+        .provider = messages,
+    });
+    defer bench.deinit();
+
+    const arena = bench.arena.allocator();
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const scene = try Scene.set(&operator);
+
+    var references: [4]Reference = undefined;
+
+    inline for (.{
+        .{ .card = .{ .nickname = "Bobby", .description = "{{char}} is tall." } },
+        .{ .persona = .{ .description = "{{user}} is early." } },
+        .{ .prompt = .{ .parts = .{
+            .{ .what = .{ .text = .{ .text = "Play {{char}}." } } },
+            .{ .what = .{ .slot = "description" } },
+            .{ .what = .{ .slot = "persona" } },
+            .{ .what = .{ .slot = "history" } },
+            .{ .what = .{ .text = .{ .text = "It rains." } }, .depth = 1 },
+        } } },
+        .{ .parameters = .{ .stop = .{"\n{{user}}:"} } },
+    }, &references) |body, *reference| reference.* = try .put(&operator, body);
+
+    const card, const persona, const prompt, const parameters = references;
+
+    _ = try result(try scene.bind(&operator, scene.ann, null, .{ .human = .{ .persona = persona } }));
+    _ = try result(try scene.bind(&operator, scene.bo, 3, .{ .character = .{ .card = card, .prompt = prompt, .parameters = parameters, .budget = roomy } }));
+
+    var head = scene.root;
+
+    for ([_]struct { []const u8, []const u8 }{ .{ scene.bo, "{{char}} nods at {{user}}." }, .{ scene.ann, "Hello, {{char}}." } }) |said| {
+        const author, const text = said;
+        const appended = try result(try operator.call("node.append", .{ .chat = scene.chat, .expect = head, .author = author, .parts = .{say(text)} }));
+
+        head = (try get(appended, &.{"node"})).string;
+    }
+
+    _, const seen = try scene.generate(&operator, head);
+
+    head = (try get((try events(arena, seen, .@"node.added"))[0], &.{ "node", "id" })).string;
+
+    const bodies = &bench.runtime.ports.transport.scripted.bodies;
+
+    const opening = "{\"model\":\"a-model\",\"max_tokens\":1024,\"stream\":true,\"system\":\"Play Bobby.\\n\\nBobby is tall.\\n\\nAnn is early.\",\"messages\":[" ++
+        "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Bobby nods at Ann.\"}]}," ++
+        "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"";
+
+    try testing.expectEqualStrings(
+        opening ++ "It rains.\"},{\"type\":\"text\",\"text\":\"Hello, Bobby.\"}]}],\"stop_sequences\":[\"\\nAnn:\"]}",
+        bodies.items[0],
+    );
+
+    // What was read stays, whatever becomes of the file.
+    const definitions = bench.runtime.ports.storage.files.dirs.get(.definitions);
+
+    for (references) |reference| {
+        try definitions.writeFile(io, .{ .sub_path = try std.mem.concat(arena, u8, &.{ reference.definition, ".jsonl" }), .data = "nonsense\n" });
+    }
+
+    _, const again = try scene.generate(&operator, head);
+
+    try testing.expectEqual(1, (try events(arena, again, .@"generation.finished")).len);
+
+    // The next request begins as this one did, up to where its tail stood,
+    // and has its own tail before the reply since.
+    try testing.expectStringStartsWith(bodies.items[1], opening ++ "Hello, Bobby.\"},{\"type\":\"text\",\"text\":\"It rains.\"}]},");
+
+    // A run after this one finds what the files hold by then.
+    bench.runtime.shelf.drop(try .fromText(card.definition), null);
+
+    head = (try get((try events(arena, again, .@"node.added"))[0], &.{ "node", "id" })).string;
+
+    try expectLacks(card.version, "damaged", try scene.start(&operator, head));
+}
+
+test "a generation whose definitions take more memory than the host gives them is refused as full" {
+    var bench: Bench = .init(.{ .options = .{ .bodies_len = 1 } });
+    defer bench.deinit();
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const scene = try Scene.set(&operator);
+    const card: Reference = try .put(&operator, .{ .card = .{ .nickname = "Bobby" } });
+
+    _ = try result(try scene.bind(&operator, scene.bo, 3, .{ .character = .{ .card = card, .budget = roomy } }));
+
+    try expectLacks(card.version, "full", try scene.start(&operator, scene.root));
+
+    // A message that names Bo is not refused for that.
+    try testing.expectEqualStrings("Hello, Bo.", try scene.greet(&operator, "Hello, {{char}}."));
 }

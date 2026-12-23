@@ -66,7 +66,8 @@ pub const About = struct {
 /// Whose turn a text is sent as.
 pub const Role = enum { assistant, system, user };
 
-/// A text that a request holds before its history.
+/// A text that a request holds before its history, with its macros
+/// replaced.
 pub const Rendered = struct {
     role: Role,
     text: []const u8,
@@ -261,7 +262,10 @@ pub const Lorebook = struct {
     };
 };
 
-/// What a request is made of, and in what order.
+/// What a request is made of, and in what order. The parts before the
+/// history stay the same from one request to the next, and the others are
+/// written anew by each. Without a prompt a request has every slot, and no
+/// text beside them.
 pub const Prompt = struct {
     parts: []const Part = &.{},
     phrases: Phrases = .{},
@@ -274,7 +278,7 @@ pub const Prompt = struct {
         /// Among the messages, with so many after it, and not where the
         /// list has it.
         depth: ?u32 = null,
-        /// The lower stands earlier at one depth.
+        /// The lower stands earlier at one depth. Unset it is zero.
         order: ?i64 = null,
     };
 
@@ -285,14 +289,21 @@ pub const Prompt = struct {
 
     pub const Text = struct {
         text: []const u8,
+        /// One of the assistant behind the history begins the reply, for a
+        /// provider that goes on in it.
         role: Role = .system,
-        /// Which instruction of a card stands in its place.
+        /// Which instruction of a card stands in its place. An instruction
+        /// stands once, in the first part that is on and gives way to it.
+        /// Where every part that does is off, it is in no request, and
+        /// where no part does, it stands before all parts or after them.
         gives_way: ?Way = null,
 
         pub const Way = enum { before, after };
     };
 
-    /// What another definition or the chat puts here.
+    /// What another definition or the chat puts here. One that stands twice
+    /// counts at its first place, and a prompt without the history has it
+    /// after all parts.
     pub const Slot = enum {
         description,
         examples,

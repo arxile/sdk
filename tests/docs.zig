@@ -11,6 +11,7 @@ const native = @import("runtime").native;
 const protocol = @import("protocol");
 
 const Flag = @import("cli").Flag;
+const Prompt = protocol.definition.Prompt;
 
 const names = std.meta.fieldNames;
 
@@ -36,6 +37,8 @@ comptime {
     for (names(native.Dialect)[1..]) |format| client.expect("\n| `" ++ format ++ "` |");
 
     for (names(kernel.Macro)) |macro| requests.expectMacro(macro);
+    for (names(Prompt.Slot)) |slot| requests.expect("`" ++ slot ++ "`");
+    for (names(Prompt.Phrases)) |phrase| requests.expect("`" ++ phrase ++ "`");
 }
 
 const Document = struct {

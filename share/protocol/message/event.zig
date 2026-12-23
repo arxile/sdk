@@ -44,6 +44,11 @@ pub const Body = union(Name) {
     pub const TreeCreated = struct {
         participants: []const model.Participant,
         root: model.Node,
+        /// The minutes that the local time of the host was ahead of UTC,
+        /// in which a request tells the time of the root. Null for a
+        /// receiver that is no operator, and where the core that made the
+        /// tree did not say.
+        offset: ?i32 = null,
     };
 
     pub const ChatCreated = struct {

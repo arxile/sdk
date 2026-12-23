@@ -7,8 +7,10 @@ const std = @import("std");
 const effects = @import("effects");
 const protocol = @import("protocol");
 
+const ids = @import("../ids.zig");
 const kernel_zig = @import("../kernel.zig");
 const step_zig = @import("../step.zig");
+const window_zig = @import("../context/window.zig");
 
 const Body = protocol.event.Body;
 const Command = protocol.command.Command;
@@ -344,6 +346,21 @@ pub const Scene = struct {
 
         return .{ .turns = turns, .opens = opens, .node = node.id, .provenance = node.provenance.? };
     }
+
+    /// Generates a reply at the head under the binding that `as` has, from
+    /// a provider that says what it took once for each of `reports`, and
+    /// returns how it was made.
+    pub fn speak(scene: Scene, bench: *Bench, as: ParticipantId, comptime text: []const u8, reports: []const u64) !model.Provenance {
+        const generation = try scene.generate(bench, as);
+
+        for (reports) |tokens| _ = try bench.report(generation, .{ .input = tokens });
+
+        _ = try bench.report(generation, delta(0, .open, text));
+
+        const done = try bench.report(generation, .finished);
+
+        return (try first(done, operator, .@"node.added")).node.provenance.?;
+    }
 };
 
 /// A finished generation: what its request held and what it added.
@@ -401,6 +418,34 @@ test "the same inputs give the same state and the same ids" {
     try testing.expectEqual(scene_two.tree, scene_one.tree);
     try testing.expectEqual(try two.head(scene_two), try one.head(scene_one));
     try testing.expectEqual(one.kernel.fingerprint(), two.kernel.fingerprint());
+}
+
+test "a participant hears of its tree as it is made, and not where the host is" {
+    const create: Command = .{ .@"tree.create" = .{ .participants = &.{.{ .kind = .human, .name = "Ann" }}, .chat = "main" } };
+
+    var earlier: Bench = .init();
+    defer earlier.deinit();
+
+    earlier.frozen = true;
+
+    try earlier.connect(operator, .operator);
+
+    // The same time and entropy make the same ids, so Ann is known before
+    // the second kernel has a tree for it.
+    const ann = (try earlier.reply(operator, create)).@"tree.create".participants[0];
+
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    bench.frozen = true;
+
+    try bench.connect(operator, .operator);
+    try bench.connect(ann_side, .{ .participant = ann });
+
+    const created = try bench.send(operator, create);
+
+    try testing.expectEqual(bench.offset, (try first(created, operator, .@"tree.created")).offset);
+    try testing.expectEqual(null, (try first(created, ann_side, .@"tree.created")).offset);
 }
 
 test "a participant writes as itself and reads its projection" {
@@ -1166,7 +1211,7 @@ test "the input a provider reported stands for the estimates in the next total" 
     try testing.expectEqual(3, three.turns);
     try testing.expectEqual('b', three.opens[0]);
     try testing.expectEqual(second, three.provenance.first.?);
-    try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 50, .reported = null }, three.provenance.input.?);
+    try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 50, .reported = null, .lean = true }, three.provenance.input.?);
 }
 
 test "a reported input counts for the next request while the same format and model carry it" {
@@ -1461,13 +1506,14 @@ test "what a provenance tells of its request reaches an operator and not another
 
     const said = try scene.annSays(&bench, "Hello.");
     const generation = try scene.generate(&bench, scene.bo);
+    const moment: model.Moment = .{ .time = bench.now, .offset = bench.offset, .seed = ids.seedOf(@splat(bench.tick)) };
 
     _ = try bench.report(generation, delta(0, .open, "Hi."));
 
     const done = try bench.report(generation, .finished);
 
     const whole: model.Provenance = .{
-        .assembler = 1,
+        .assembler = window_zig.version,
         .first = said,
         .input = .{ .estimate = 6, .reported = null },
         .carrier = carrier.named,
@@ -1476,9 +1522,10 @@ test "what a provenance tells of its request reaches an operator and not another
             .{ .participant = scene.bo, .seq = 3, .binding = .{ .character = .{ .budget = roomy } } },
             .{ .participant = scene.ann, .seq = 5, .binding = .{ .human = .{} } },
         },
+        .moment = moment,
     };
 
-    const without: model.Provenance = .{ .assembler = 1, .first = null, .input = null };
+    const without: model.Provenance = .{ .assembler = window_zig.version, .first = null, .input = null };
 
     try testing.expectEqualDeep(whole, (try first(done, operator, .@"node.added")).node.provenance.?);
     try testing.expectEqualDeep(whole, done.records[0].body.@"node.added".node.provenance.?);

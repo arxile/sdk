@@ -156,6 +156,18 @@ pub const Carrier = struct {
     }
 };
 
+/// The moment of a request, by which what it held after its history can be
+/// written again.
+pub const Moment = struct {
+    /// Milliseconds since the Unix epoch.
+    time: i64,
+    /// The minutes that the local time was ahead of UTC. Null for every
+    /// receiver that is no operator, since it tells where the host is.
+    offset: ?i32,
+    /// Decides what the macros of chance gave.
+    seed: u32,
+};
+
 /// How a generated node was made. A receiver that is neither an operator
 /// nor the author learns only the version: the counts measure what the
 /// author sees, hidden parts included, where the history begins depends on
@@ -182,17 +194,29 @@ pub const Provenance = struct {
     /// generation began. Null for such a receiver, and where the core that
     /// added the node did not say.
     bindings: ?[]const Bound = null,
+    /// Null for such a receiver, and where the core that added the node did
+    /// not say.
+    moment: ?Moment = null,
 
     /// The tokens of the request.
     pub const Input = struct {
-        /// What the core counted before the call: the history, and the
-        /// most the wire format adds to a request. The count starts from
-        /// what the provider reported for the last request of the
-        /// speaker, when it reported and the carrier is still the same,
-        /// and estimates only what was added since.
+        /// What the core counted before the call: the head, the history,
+        /// the tail, and the most the wire format adds to a request. The
+        /// count starts from what the provider reported for the last
+        /// request of the speaker, when it reported and the carrier and
+        /// the assembler are still the same, and estimates only what was
+        /// added since.
         estimate: u64,
         /// What the provider said it took. Null when it said nothing.
         reported: ?u64,
+        /// What the texts before the history and after it were estimated
+        /// at.
+        head: u64 = 0,
+        tail: u64 = 0,
+        /// The history was cut for want of room, now or before, and the
+        /// examples of the card left the request with what was cut. They
+        /// stay out of the requests that follow on the path.
+        lean: bool = false,
     };
 };
 

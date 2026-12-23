@@ -62,12 +62,26 @@ The address of an endpoint ends where the path of its format begins: `https://ap
 
 - The address is `https`, or `http` to the machine itself.
 - The key is read from the environment and is never an argument. An endpoint that asks for none is given none.
-- A call carries the history of the chat as its speaker sees it, the model, and the `reserve` of the budget that the speaker is bound to as the limit of the reply. The thoughts of the speaker stay out of it.
+- A call carries the texts of the definitions that the chat is bound to, the history of the chat as its speaker sees it, the model, and the `reserve` of the budget that the speaker is bound to as the limit of the reply. The thoughts of the speaker stay out of it.
+- The system texts before the history are the system text of the API. Where more than two take part in a chat, each message of another begins with its name.
 - A history that ends with a reply of the speaker is closed with a turn that asks for the next message, or to continue when that reply was cut short. With `--quirk prefill` a reply that was cut short ends the request instead, without the whitespace at its end, and the `provenance` of the node that comes of it names that reply in `resumes`.
 - A text of whitespace alone is not sent, since a provider may refuse it.
 - A history of which the call carries nothing, an empty chat among them, is opened with a turn that asks to begin.
+- The `phrases` of a prompt stand in the place of the words of these turns.
 - A reply that continues one cut short is sent as one text with it.
 - A redirect is not followed, and a call whose provider stays silent for two minutes ends as `unavailable`.
+
+A format sends the parameters that its API has, and leaves out the others:
+
+| Parameter | `anthropic` | `chat_completions` | `generate_content` | `responses` |
+|---|---|---|---|---|
+| `temperature`, `top_p` | with `--quirk sampling` | yes | yes | yes |
+| `top_k` | with `--quirk sampling` | yes | yes | no |
+| `stop` | yes, but for one of whitespace alone | yes | yes | no |
+| `seed`, `frequency_penalty`, `presence_penalty` | no | yes | yes | no |
+| `min_p`, `repetition_penalty` | no | yes | no | no |
+
+A provider may refuse a parameter that its API has, for a model or for a number of stop texts; the generation then fails as `invalid_request` with the words of the provider.
 
 | The provider | The generation |
 |---|---|

@@ -27,6 +27,7 @@ test {
 
     _ = @import("context/macro.zig");
     _ = @import("context/names.zig");
+    _ = @import("context/prompt.zig");
     _ = @import("context/window.zig");
     _ = @import("ids.zig");
     _ = @import("state/tree.zig");

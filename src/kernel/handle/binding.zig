@@ -13,12 +13,14 @@ const tree_zig = @import("../state/tree.zig");
 const Allocator = std.mem.Allocator;
 const Command = protocol.command.Command;
 const HandleError = step_zig.HandleError;
+const Input = kernel_zig.Input;
 const Kind = protocol.definition.Kind;
 const Limits = kernel_zig.Limits;
 const Nickname = @import("../context/names.zig").Nickname;
 const ParticipantId = protocol.id.ParticipantId;
 const Reply = protocol.command.Reply;
 const Role = protocol.model.Role;
+const Sources = @import("../context/prompt.zig").Sources;
 const Step = step_zig.Step;
 const Tree = tree_zig.Tree;
 const model = protocol.model;
@@ -91,16 +93,71 @@ pub fn taken(arena: Allocator, chat: *const Tree.Chat, speaker: ParticipantId) A
     return list.items;
 }
 
-/// Finds the budget of `speaker`, which is a character, and refuses a
-/// generation that cannot have all its bindings name.
-pub fn expectBound(step: *Step, chat: *const Tree.Chat, speaker: ParticipantId) HandleError!model.Budget {
-    const own = chat.bindings.get(speaker) orelse return error.Unbound;
+/// What a generation is made with.
+pub const Equipment = struct {
+    budget: model.Budget,
+    sources: Sources,
+};
 
-    for (try taken(step.arena, chat, speaker)) |bound| {
-        for (try names(step.arena, bound.binding)) |name| try expectKept(step, name, error.Unbound);
+/// Finds what a generation of `speaker` is made with, which is a character,
+/// and refuses one that cannot have all its bindings name. The lorebooks
+/// are looked for and not read, since a request takes nothing from them.
+pub fn equip(step: *Step, located: step_zig.Located, speaker: ParticipantId) HandleError!Equipment {
+    const own = located.chat.bindings.get(speaker) orelse return error.Unbound;
+
+    var named: std.ArrayList(Name) = .empty;
+    var humans: std.ArrayList([]const u8) = .empty;
+    var references: std.ArrayList(model.Reference) = .empty;
+
+    for (try taken(step.arena, located.chat, speaker)) |bound| {
+        for (try names(step.arena, bound.binding)) |name| {
+            try expectKept(step, name, error.Unbound);
+
+            if (name.kind == .lorebook) continue;
+
+            try named.append(step.arena, name);
+            try references.append(step.arena, name.reference);
+            try humans.append(step.arena, located.tree.participants.get(bound.participant).?.name);
+        }
     }
 
-    return own.value.binding.character.budget;
+    var sources: Sources = .{};
+    var personas: std.ArrayList(Sources.Persona) = .empty;
+
+    for (named.items, humans.items, try step.bodiesOf(references.items)) |name, user, found| {
+        const body = try expectBody(step, name, found);
+        const definition = name.reference.definition;
+
+        switch (name.kind) {
+            .card => sources.card = .{ .definition = definition, .body = &body.card },
+            .lorebook => unreachable,
+            .parameters => sources.parameters = .{ .definition = definition, .body = &body.parameters },
+            .persona => try personas.append(step.arena, .{ .definition = definition, .user = user, .body = &body.persona }),
+            .prompt => sources.prompt = .{ .definition = definition, .body = &body.prompt },
+        }
+    }
+
+    sources.personas = personas.items;
+
+    return .{ .budget = own.value.binding.character.budget, .sources = sources };
+}
+
+/// Refuses a generation that cannot have what a version holds: by the word
+/// of the storage, or as unbound where the version is gone or of another
+/// kind by now.
+fn expectBody(step: *Step, name: Name, found: Input.Read.Found) HandleError!*const protocol.definition.Body {
+    switch (found) {
+        .body => |body| if (body.* == name.kind) return body,
+        .lost => |code| if (code != .not_found) {
+            step.refused = .{ .code = code, .needs = name.reference };
+
+            return error.Refused;
+        },
+    }
+
+    step.refused.needs = name.reference;
+
+    return error.Unbound;
 }
 
 /// What the characters of a chat are called by their cards. One without a

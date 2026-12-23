@@ -44,7 +44,9 @@ pub fn treeCreate(step: *Step, params: Command.TreeCreate) HandleError!Reply.Tre
         if (!validName(limits, new.name)) return error.InvalidParams;
     }
 
-    const tree = try Tree.create(kernel.gpa, step.fresh(protocol.id.TreeId, kernel.trees), step.ids.next(NodeId), step.moment.time);
+    const moment = step.moment;
+
+    const tree = try Tree.create(kernel.gpa, step.fresh(protocol.id.TreeId, kernel.trees), step.ids.next(NodeId), moment.time, moment.offset);
     errdefer tree.destroy();
 
     const owned = tree.arena.allocator();
@@ -70,7 +72,7 @@ pub fn treeCreate(step: *Step, params: Command.TreeCreate) HandleError!Reply.Tre
     };
 
     try tree.chats.put(tree.gpa, chat.id, chat);
-    try step.emit(tree, .@"tree.created", .{ .participants = tree.participants.values(), .root = tree.node(tree.root) });
+    try step.emit(tree, .@"tree.created", .{ .participants = tree.participants.values(), .root = tree.node(tree.root), .offset = tree.offset });
     try step.emit(tree, .@"chat.created", .{ .chat = try chat.whole(step.arena) });
     try kernel.adopt(tree);
 

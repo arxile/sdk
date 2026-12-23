@@ -57,6 +57,9 @@ pub const Form = struct {
     /// to its own. They are of one length, since a file of an older version
     /// is given the newest in its place.
     pub fn openings(comptime form: Form) [form.version][]const u8 {
+        // Each line is formatted anew.
+        @setEvalBranchQuota(10_000 * form.version);
+
         var lines: [form.version][]const u8 = undefined;
 
         for (&lines, 1..) |*line, version| {

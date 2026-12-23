@@ -41,7 +41,12 @@ pub const Refusal = error{ Busy, Conflict, Forbidden, Full, InvalidParams, NotFo
 /// Beside a refusal, the want of memory fails the step, and one that does
 /// not know the versions of a definition or what some of them hold is done
 /// again once it does.
-pub const HandleError = Refusal || Allocator.Error || error{ Unknown, Unread };
+pub const HandleError = Refusal || Allocator.Error || error{
+    /// `refused` tells why, its code included.
+    Refused,
+    Unknown,
+    Unread,
+};
 
 pub const Located = struct {
     tree: *Tree,
@@ -108,7 +113,7 @@ pub const Step = struct {
     read: ?[]const Input.Read = null,
     answer: ?Answer = null,
     /// What a refusal tells beside its code, set by who refuses. The code
-    /// is that of the error that ends the step.
+    /// is that of the error that ends the step, but for `Refused`.
     refused: Failure = .{ .code = .failed },
     /// The definition that `Unknown` speaks of, set with it.
     unknown: ?Answer.Unknown = null,
@@ -151,6 +156,7 @@ pub const Step = struct {
     pub fn run(step: *Step, connection: ConnectionId, command: Command) Allocator.Error!Answer {
         return step.dispatch(connection, command) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
+            error.Refused => .{ .refused = step.refused },
             error.Unknown => .{ .unknown = step.unknown.? },
             error.Unread => {
                 // A command that is given again and again would never end.
@@ -407,7 +413,8 @@ pub const Step = struct {
         if (role == .operator) return data;
 
         return switch (name) {
-            .@"tree.created" => .{ .participants = data.participants, .root = try tree_zig.project(step.arena, data.root, role) },
+            // Where the host is, is not told to a participant.
+            .@"tree.created" => .{ .participants = data.participants, .root = try tree_zig.project(step.arena, data.root, role), .offset = null },
             .@"chat.created" => .{ .chat = tree_zig.projectChat(data.chat, role) },
             .@"chat.moved" => .{ .chat = data.chat, .head = data.head },
             // Whose binding changed is as little for a participant to know

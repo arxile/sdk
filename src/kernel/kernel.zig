@@ -55,6 +55,13 @@ pub const Limits = struct {
     /// The share of a budget held back while a count in it is an estimate,
     /// in thousandths and at most a thousand.
     margin: u32 = 100,
+    /// The messages that may stand after a text of a definition that stands
+    /// among them. What such a text precedes is sent anew with every
+    /// request, for a provider keeps only what comes before it.
+    depth: u32 = 32,
+    /// The bytes that the texts of the definitions may come to in one
+    /// request. More is more than any window holds.
+    prompt_len: usize = 16 << 20,
     /// The bytes of what a provider says of a fault that a client is
     /// shown; the rest is cut off.
     fault_len: usize = 1024,

@@ -9,6 +9,9 @@ const protocol = @import("protocol");
 
 const Generation = @import("../state/generation.zig").Generation;
 const binding = @import("binding.zig");
+const macro = @import("../context/macro.zig");
+const names_zig = @import("../context/names.zig");
+const prompt_zig = @import("../context/prompt.zig");
 const step_zig = @import("../step.zig");
 const tree_zig = @import("../state/tree.zig");
 const window_zig = @import("../context/window.zig");
@@ -43,8 +46,8 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
 
     if (tree.nodes.count() >= kernel.limits.nodes or tree.size >= kernel.limits.tree_len) return error.Full;
 
-    const budget = try binding.expectBound(step, located.chat, params.as);
-    const assembled = try assemble(step, tree, located.chat.head, params.as, budget);
+    const equipment = try binding.equip(step, located, params.as);
+    const assembled = try assemble(step, tree, located.chat.head, params.as, equipment);
     const id = step.fresh(protocol.id.GenerationId, kernel.generations);
 
     try step.emit(tree, .@"generation.started", .{
@@ -78,7 +81,14 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
         .speaker = params.as,
         .carrier = step.carrier.named,
         .first = assembled.first,
-        .input = .{ .estimate = assembled.window.total, .reported = null },
+        .input = .{
+            .estimate = assembled.window.total,
+            .reported = null,
+            .head = assembled.head_cost,
+            .tail = assembled.tail_cost,
+            .lean = assembled.lean,
+        },
+        .moment = .{ .time = step.moment.time, .offset = step.moment.offset, .seed = step.moment.seed },
     };
 
     try kernel.generations.ensureUnusedCapacity(kernel.gpa, 1);
@@ -86,8 +96,12 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
     try step.requests.append(step.arena, .{ .generate = .{
         .generation = id,
         .speaker = params.as,
-        .reply = budget.reserve,
+        .reply = equipment.budget.reserve,
+        .head = assembled.head,
         .transcript = assembled.turns,
+        .tail = assembled.tail,
+        .phrases = assembled.phrases,
+        .parameters = assembled.parameters,
     } });
 
     kernel.generations.putAssumeCapacityNoClobber(id, running);
@@ -97,12 +111,12 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
     return .{ .generation = id };
 }
 
-/// Answers with the window that `start` would send at the head. It is a
-/// read, so a chat that is generating and a tree that is full answer too.
+/// Answers with what `start` would send at the head. It is a read, so a
+/// chat that is generating and a tree that is full answer too.
 pub fn preview(step: *Step, role: Role, params: Command.GenerationPreview) HandleError!Reply.GenerationPreview {
     const located = try speakable(step, role, params.chat, params.as);
-    const budget = try binding.expectBound(step, located.chat, params.as);
-    const assembled = try assemble(step, located.tree, located.chat.head, params.as, budget);
+    const equipment = try binding.equip(step, located, params.as);
+    const assembled = try assemble(step, located.tree, located.chat.head, params.as, equipment);
 
     return .{
         .first = assembled.first,
@@ -112,6 +126,8 @@ pub fn preview(step: *Step, role: Role, params: Command.GenerationPreview) Handl
         .estimated = assembled.window.estimated,
         .limit = assembled.window.limit,
         .overflows = assembled.window.overflows(),
+        .head = assembled.head,
+        .tail = assembled.tail,
     };
 }
 
@@ -240,6 +256,7 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
             // A chat that generates takes no other binding, so these are
             // the ones the generation began with.
             .bindings = try binding.taken(step.arena, chat, running.speaker),
+            .moment = running.moment,
         },
     }) else null;
     errdefer if (added) |composed| composed.discard();
@@ -308,26 +325,38 @@ const Seen = struct {
     cost: effects.format.Cost,
 };
 
+/// What a request holds. It lives in the arena of the step and in the
+/// bodies of the definitions.
 const Assembled = struct {
-    /// What enters the request, up to the head. It lives in the arena of
-    /// the step.
+    head: []const effects.Rendered,
+    /// The nodes of the history that enter, up to the head of the chat.
     turns: []const effects.Request.Turn,
+    tail: []const effects.Placed,
+    phrases: effects.Phrases,
+    parameters: effects.Parameters,
     /// The node of the first turn; null when no turn enters.
     first: ?NodeId,
     window: window_zig.Window,
+    /// What the head and the tail were estimated at.
+    head_cost: u64,
+    tail_cost: u64,
+    /// What leaves at the first cut has left, now or before.
+    lean: bool,
 };
 
-/// The history of a request by `speaker` at `head`. The walk goes back to
-/// where the last request of the speaker on this path began, so a request
-/// continues the one before it; the root and the nodes of which the speaker
-/// sees nothing are left out.
+/// A request by `speaker` at `head`. The walk goes back to where the last
+/// request of the speaker on this path began, so a request continues the
+/// one before it; the root and the nodes of which the speaker sees nothing
+/// are left out.
 fn assemble(
     step: *Step,
     tree: *const Tree,
     head: NodeId,
     speaker: ParticipantId,
-    budget: model.Budget,
+    equipment: binding.Equipment,
 ) Allocator.Error!Assembled {
+    const labels = try labelsOf(step.arena, tree, speaker);
+
     var seen: std.MultiArrayList(Seen) = .empty;
     // The last request of the speaker, and how many nodes the speaker sees
     // from the head down to the node of that request, itself included.
@@ -350,10 +379,13 @@ fn assemble(
         const projected = try tree_zig.project(step.arena, node, .{ .participant = speaker });
 
         if (projected.parts.len != 0) {
+            const whose = tree.participants.getIndex(author).?;
+
             const turn: effects.Request.Turn = .{
                 .node = id,
                 .author = author,
-                .name = tree.participants.get(author).?.name,
+                .name = tree.participants.values()[whose].name,
+                .label = labels[whose],
                 .incomplete = node.incomplete,
                 .resumes = if (projected.provenance) |made| made.resumes else null,
                 .parts = projected.parts,
@@ -373,24 +405,113 @@ fn assemble(
     std.mem.reverse(effects.Request.Turn, seen.items(.turn));
     std.mem.reverse(effects.format.Cost, seen.items(.cost));
 
+    const input: ?model.Provenance.Input = if (last) |request| request.made.input else null;
+
     // What the provider took for that request is everything before its
     // node, counted by the provider itself. Another format or another model
-    // takes something else for the same text.
-    const earlier: ?window_zig.Earlier = earlier: {
+    // takes something else for the same text, and another assembler makes
+    // another text of the same nodes.
+    var earlier: ?window_zig.Earlier = earlier: {
         const request = last orelse break :earlier null;
         const carrier = request.made.carrier orelse break :earlier null;
-        const input = request.made.input orelse break :earlier null;
+        const counted = input orelse break :earlier null;
 
-        if (!carrier.eql(step.carrier.named)) break :earlier null;
+        if (!carrier.eql(step.carrier.named) or request.made.assembler != window_zig.version) break :earlier null;
 
-        break :earlier .{ .at = seen.len - request.since, .reported = input.reported orelse break :earlier null };
+        break :earlier .{
+            .at = seen.len - request.since,
+            .reported = counted.reported orelse break :earlier null,
+            .head = counted.head,
+            .tail = counted.tail,
+        };
     };
 
-    const window = window_zig.assemble(seen.items(.cost), earlier, budget, step.kernel.limits.margin, step.carrier.measure.added(.{}));
+    var composition: prompt_zig.Composition = .{};
+    var beside: window_zig.Beside = .{};
+
+    if (compose(step, tree, speaker, equipment.sources)) |made| {
+        composition = made;
+        beside = made.beside(step.carrier.measure);
+    } else |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // It takes more than any window has, whatever the last request took.
+        error.TooLong => {
+            beside.head = .{ .tokens = std.math.maxInt(u32), .exact = false };
+            earlier = null;
+        },
+    }
+
+    // What left once stays out.
+    const left = if (input) |counted| counted.lean else false;
+
+    if (left) beside = beside.lean();
+
+    const window = window_zig.assemble(seen.items(.cost), earlier, equipment.budget, step.kernel.limits.margin, beside);
+    const lean = left or window.lean;
+
+    if (lean) {
+        composition = try composition.lean(step.arena);
+        beside = beside.lean();
+    }
 
     return .{
+        .head = try composition.headOf(step.arena),
         .turns = seen.items(.turn)[window.start..],
+        .tail = try composition.tailOf(step.arena),
+        .phrases = composition.phrases,
+        .parameters = composition.parameters,
         .first = if (window.start < seen.len) seen.items(.node)[window.start] else null,
         .window = window,
+        .head_cost = beside.head.tokens,
+        .tail_cost = beside.tail.tokens,
+        .lean = lean,
     };
+}
+
+/// What stands before the turns of each participant in a request by
+/// `speaker`: its name, unless it is the speaker or one of two, between
+/// whom there is no doubt.
+fn labelsOf(arena: Allocator, tree: *const Tree, speaker: ParticipantId) Allocator.Error![]const []const u8 {
+    const participants = tree.participants.values();
+    const labels = try arena.alloc([]const u8, participants.len);
+
+    for (participants, labels) |participant, *label| {
+        const named = participants.len > 2 and !participant.id.eql(speaker);
+
+        label.* = if (named) try arena.print("{s}: ", .{participant.name}) else "";
+    }
+
+    return labels;
+}
+
+/// What a request by `speaker` holds beside its history.
+fn compose(
+    step: *Step,
+    tree: *const Tree,
+    speaker: ParticipantId,
+    sources: prompt_zig.Sources,
+) macro.Error!prompt_zig.Composition {
+    const limits = step.kernel.limits;
+    const participants = tree.participants.values();
+
+    var nicknames: std.ArrayList(names_zig.Nickname) = .empty;
+    var humans: std.ArrayList([]const u8) = .empty;
+
+    if (sources.card) |card| {
+        if (binding.nicknameOf(limits, card.body.*)) |name| try nicknames.append(step.arena, .{ .participant = speaker, .name = name });
+    }
+
+    for (participants) |participant| {
+        if (participant.kind == .human) try humans.append(step.arena, participant.name);
+    }
+
+    return prompt_zig.compose(step.arena, .{
+        .sources = sources,
+        .names = try names_zig.of(step.arena, participants, nicknames.items, speaker),
+        .humans = humans.items,
+        .head = tree.beginning(),
+        .tail = step.moment,
+        .depth = limits.depth,
+        .len = limits.prompt_len,
+    });
 }

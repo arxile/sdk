@@ -16,6 +16,7 @@ const Allocator = std.mem.Allocator;
 const ChatId = protocol.id.ChatId;
 const DefinitionId = protocol.id.DefinitionId;
 const GenerationId = protocol.id.GenerationId;
+const Moment = @import("../context/macro.zig").Moment;
 const NodeId = protocol.id.NodeId;
 const ParticipantId = protocol.id.ParticipantId;
 const TreeId = protocol.id.TreeId;
@@ -28,6 +29,9 @@ pub const Tree = struct {
     arena: std.heap.ArenaAllocator,
     id: TreeId,
     root: NodeId,
+    /// The minutes that the local time was ahead of UTC when the tree was
+    /// made. Null where the core that made it did not say.
+    offset: ?i32,
     /// The number of the last event that changed the tree.
     seq: u64 = 0,
     /// What the nodes come to, as `sizeOf` counts each.
@@ -82,10 +86,10 @@ pub const Tree = struct {
     /// A tree of its root alone. The kernel and the generations point at the
     /// tree, and the allocator of its arena points into it, so the tree
     /// lives on the heap and never moves.
-    pub fn create(gpa: Allocator, id: TreeId, root: NodeId, created: i64) Allocator.Error!*Tree {
+    pub fn create(gpa: Allocator, id: TreeId, root: NodeId, created: i64, offset: ?i32) Allocator.Error!*Tree {
         const tree = try gpa.create(Tree);
 
-        tree.* = .{ .gpa = gpa, .arena = .init(gpa), .id = id, .root = root };
+        tree.* = .{ .gpa = gpa, .arena = .init(gpa), .id = id, .root = root, .offset = offset };
         errdefer tree.destroy();
 
         try tree.nodes.put(gpa, root, .{
@@ -116,6 +120,17 @@ pub const Tree = struct {
     /// `id` comes from the tree itself: a head or the parent of a node.
     pub fn node(tree: *const Tree, id: NodeId) model.Node {
         return tree.nodes.get(id).?;
+    }
+
+    /// The moment that the head of every request is written in. Nothing of
+    /// it changes while the tree lives.
+    pub fn beginning(tree: *const Tree) Moment {
+        return .{
+            .time = tree.node(tree.root).created,
+            .offset = tree.offset orelse 0,
+            // An id ends with bits of chance.
+            .seed = std.mem.readInt(u32, tree.id.bytes[12..16], .little),
+        };
     }
 
     /// An operator sees every tree; a participant sees the tree it is in.
@@ -184,6 +199,12 @@ fn projectProvenance(node: model.Node, made: model.Provenance, viewer: Participa
         .input = if (spoke) made.input else null,
         .carrier = null,
         .bindings = if (spoke) made.bindings else null,
+        .moment = if (spoke) moment: {
+            const moment = made.moment orelse break :moment null;
+
+            // Where the host is, is the operator's to know as well.
+            break :moment .{ .time = moment.time, .offset = null, .seed = moment.seed };
+        } else null,
     };
 }
 
@@ -463,6 +484,7 @@ test "what is hidden in a node and what its provenance tells reach its author an
             .input = .{ .estimate = 40, .reported = 44 },
             .carrier = .{ .format = "bytes", .model = "a-model" },
             .bindings = bindings,
+            .moment = .{ .time = 5, .offset = 120, .seed = 6 },
         },
     };
 
@@ -472,15 +494,16 @@ test "what is hidden in a node and what its provenance tells reach its author an
 
     // Every other member is the same for all, and none here has the value
     // that a member left out would have.
-    var uncarried = node;
+    var spoken = node;
     var withheld = node;
 
-    uncarried.provenance.?.carrier = null;
+    spoken.provenance.?.carrier = null;
+    spoken.provenance.?.moment.?.offset = null;
     withheld.parts = node.parts[1..];
     withheld.provenance = .{ .assembler = 1, .first = null, .input = null };
 
     try testing.expectEqualDeep(node, for_operator);
-    try testing.expectEqualDeep(uncarried, for_author);
+    try testing.expectEqualDeep(spoken, for_author);
     try testing.expectEqualDeep(withheld, for_other);
 
     // Everyone finds the parent of a node by itself, and may know that the
