@@ -18,7 +18,6 @@ const Body = protocol.event.Body;
 const ChatId = protocol.id.ChatId;
 const Event = protocol.event.Event;
 const NodeId = protocol.id.NodeId;
-const ParticipantId = protocol.id.ParticipantId;
 const Tree = tree_zig.Tree;
 const TreeId = protocol.id.TreeId;
 const model = protocol.model;

@@ -93,7 +93,7 @@ pub const Storage = union(enum) {
     pub fn change(storage: *Storage, changed: kernel_zig.Change) AppendError!void {
         switch (changed) {
             .added => |added| {
-                const step: definition_zig.Step = .{ .added = added };
+                const step: definition_zig.Step = .{ .version = added.version };
 
                 switch (storage.*) {
                     inline else => |*chosen| try chosen.append(.{ .definitions = added.definition }, step),
@@ -411,7 +411,7 @@ const older: VersionId = .{ .bytes = @splat(0x31) };
 const newer: VersionId = .{ .bytes = @splat(0x32) };
 
 fn adding(id: VersionId, description: []const u8) kernel_zig.Change {
-    return .{ .added = .{ .definition = persona, .first = id.eql(older), .version = .{
+    return .{ .added = .{ .definition = persona, .version = .{
         .id = id,
         .parent = if (id.eql(older)) null else older,
         .created = 1,

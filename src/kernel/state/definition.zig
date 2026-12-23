@@ -14,26 +14,15 @@ const VersionId = protocol.id.VersionId;
 pub const Definition = struct {
     kind: Kind,
     /// In the order they were made, and never empty.
-    versions: std.ArrayList(VersionId) = .empty,
+    versions: std.array_hash_map.Auto(VersionId, void) = .empty,
 
     pub fn deinit(definition: *Definition, gpa: Allocator) void {
         definition.versions.deinit(gpa);
     }
 
     pub fn latest(definition: *const Definition) VersionId {
-        return definition.versions.items[definition.versions.items.len - 1];
-    }
+        const versions = definition.versions.keys();
 
-    /// Where a version lies among the others.
-    pub fn at(definition: *const Definition, version: VersionId) ?usize {
-        for (definition.versions.items, 0..) |candidate, index| {
-            if (candidate.eql(version)) return index;
-        }
-
-        return null;
-    }
-
-    pub fn contains(definition: *const Definition, version: VersionId) bool {
-        return definition.at(version) != null;
+        return versions[versions.len - 1];
     }
 };

@@ -6,7 +6,6 @@
 const std = @import("std");
 const protocol = @import("protocol");
 
-const kernel_zig = @import("../kernel.zig");
 const scenes = @import("scenes.zig");
 
 const Bench = scenes.Bench;
@@ -40,7 +39,6 @@ test "a definition gets versions, and an author who saw an older one is refused"
     const first = sent.answer.?.reply.@"definition.put";
     const added = sent.change.?.added;
 
-    try testing.expect(added.first);
     try testing.expectEqual(first.definition, added.definition);
     try testing.expectEqual(first.version, added.version.id);
     try testing.expectEqual(null, added.version.parent);
@@ -61,7 +59,6 @@ test "a definition gets versions, and an author who saw an older one is refused"
     const again = try bench.send(operator, .{ .@"definition.put" = edit });
     const second = again.answer.?.reply.@"definition.put";
 
-    try testing.expect(!again.change.?.added.first);
     try testing.expectEqual(first.version, again.change.?.added.version.parent.?);
 
     // The same command once more, as after a lost result.
@@ -319,7 +316,7 @@ test "what the state does not know of a definition is asked for, on the word of 
     const taken = try bench.send(operator, edit);
 
     try testing.expectEqual(id, taken.answer.?.reply.@"definition.put".definition);
-    try testing.expect(!taken.change.?.added.first);
+    try testing.expectEqual(latest, taken.change.?.added.version.parent.?);
 
     bench.kernel.forget(id);
     bench.kernel.forget(id);

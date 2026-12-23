@@ -4,13 +4,11 @@
 //! writes the log anew without its line, so that nothing of it is left.
 
 const std = @import("std");
-const kernel_zig = @import("kernel");
 const protocol = @import("protocol");
 
 const log_zig = @import("log.zig");
 
 const Allocator = std.mem.Allocator;
-const DefinitionId = protocol.id.DefinitionId;
 const Io = std.Io;
 const Kind = protocol.definition.Kind;
 const Label = protocol.definition.Label;
@@ -23,16 +21,17 @@ const form: log_zig.Form = .{ .name = "arxile.definition", .version = 1 };
 
 /// A version, as a storage writes it.
 pub const Step = struct {
-    added: kernel_zig.Change.Added,
+    version: Version,
 
+    /// A definition begins with the version that was made from none.
     pub fn opens(step: Step) bool {
-        return step.added.first;
+        return step.version.parent == null;
     }
 
     pub fn write(step: Step, writer: *Io.Writer) Io.Writer.Error!void {
         if (step.opens()) try writer.writeAll(comptime form.opening());
 
-        try std.json.Stringify.value(step.added.version, .{}, writer);
+        try std.json.Stringify.value(step.version, .{}, writer);
         try writer.writeByte('\n');
     }
 };
@@ -244,7 +243,7 @@ test "a log of the first version is read, and written again byte for byte" {
 
         try testing.expectEqual(kept.len, whole);
 
-        const step: Step = .{ .added = .{ .definition = undefined, .first = id.eql(one), .version = found.version.? } };
+        const step: Step = .{ .version = found.version.? };
 
         try step.write(&again.writer);
     }

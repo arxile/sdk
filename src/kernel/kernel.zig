@@ -125,8 +125,6 @@ pub const Change = union(enum) {
 
     pub const Added = struct {
         definition: protocol.id.DefinitionId,
-        /// The definition begins with it.
-        first: bool,
         version: protocol.definition.Version,
     };
 
@@ -250,7 +248,7 @@ pub const Kernel = struct {
 
         try definition.versions.ensureTotalCapacity(kernel.gpa, labels.len);
 
-        for (labels) |label| definition.versions.appendAssumeCapacity(label.id);
+        for (labels) |label| definition.versions.putAssumeCapacityNoClobber(label.id, {});
 
         try kernel.definitions.put(kernel.gpa, id, definition);
     }

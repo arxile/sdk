@@ -69,7 +69,7 @@ fn mixGeneration(hasher: *Wyhash, running: *const Generation) void {
 fn mixDefinition(hasher: *Wyhash, definition: Definition) void {
     inline for (comptime fields(Definition)) |field| switch (field) {
         .kind => mix(hasher, definition.kind),
-        .versions => mix(hasher, definition.versions.items),
+        .versions => mix(hasher, definition.versions.keys()),
     };
 }
 

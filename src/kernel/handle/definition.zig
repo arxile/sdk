@@ -3,7 +3,6 @@
 //! The commands that change definitions. The storage keeps the bodies, and
 //! what a step did to them leaves the kernel as its `Change`.
 
-const std = @import("std");
 const protocol = @import("protocol");
 
 const Definition = @import("../state/definition.zig").Definition;
@@ -39,7 +38,7 @@ pub fn put(step: *Step, params: Command.DefinitionPut) HandleError!Reply.Definit
         }
 
         if (definition.kind != params.body) return error.InvalidParams;
-        if (definition.versions.items.len >= limits.versions) return error.Full;
+        if (definition.versions.count() >= limits.versions) return error.Full;
     } else if (params.expect != null) return error.InvalidParams;
 
     var walk: body_zig.Walk = .{ .arena = step.arena, .ids = &step.ids, .left = limits.elements };
@@ -52,7 +51,7 @@ pub fn put(step: *Step, params: Command.DefinitionPut) HandleError!Reply.Definit
     const id = params.definition orelse step.fresh(DefinitionId, kernel.definitions);
 
     const version: Version = .{
-        .id = if (known) |definition| step.fresh(VersionId, definition) else step.ids.next(VersionId),
+        .id = if (known) |definition| step.fresh(VersionId, definition.versions) else step.ids.next(VersionId),
         .parent = params.expect,
         .created = step.now,
         .name = params.name,
@@ -62,7 +61,7 @@ pub fn put(step: *Step, params: Command.DefinitionPut) HandleError!Reply.Definit
 
     if (protocol.wire.lengthOf(version) > limits.definition_len) return error.InvalidParams;
 
-    step.change = .{ .added = .{ .definition = id, .first = known == null, .version = version } };
+    step.change = .{ .added = .{ .definition = id, .version = version } };
 
     try step.notify(.{ .@"definition.added" = .{
         .definition = id,
@@ -71,12 +70,12 @@ pub fn put(step: *Step, params: Command.DefinitionPut) HandleError!Reply.Definit
     } });
 
     if (known) |definition| {
-        try definition.versions.append(kernel.gpa, version.id);
+        try definition.versions.put(kernel.gpa, version.id, {});
     } else {
         var made: Definition = .{ .kind = body };
         errdefer made.deinit(kernel.gpa);
 
-        try made.versions.append(kernel.gpa, version.id);
+        try made.versions.put(kernel.gpa, version.id, {});
         try kernel.definitions.put(kernel.gpa, id, made);
     }
 
@@ -87,20 +86,23 @@ pub fn put(step: *Step, params: Command.DefinitionPut) HandleError!Reply.Definit
 pub fn delete(step: *Step, params: Command.DefinitionDelete) HandleError!Reply.Empty {
     const kernel = step.kernel;
     const definition = kernel.definitions.getPtr(params.definition).?;
-    const at = if (params.version) |version| definition.at(version) orelse return error.NotFound else null;
 
-    // Without its last version a definition is nothing.
-    const whole = at == null or definition.versions.items.len == 1;
-    const version = if (whole) null else params.version;
+    if (params.version) |version| {
+        if (!definition.versions.contains(version)) return error.NotFound;
+    }
 
-    step.change = .{ .removed = .{ .definition = params.definition, .version = version } };
+    // Null for the whole definition, which is nothing without its last
+    // version.
+    const removed: ?VersionId = if (definition.versions.count() == 1) null else params.version;
 
-    try step.notify(.{ .@"definition.deleted" = .{ .definition = params.definition, .version = version } });
+    step.change = .{ .removed = .{ .definition = params.definition, .version = removed } };
 
-    if (whole) {
-        kernel.forget(params.definition);
+    try step.notify(.{ .@"definition.deleted" = .{ .definition = params.definition, .version = removed } });
+
+    if (removed) |version| {
+        _ = definition.versions.orderedRemove(version);
     } else {
-        _ = definition.versions.orderedRemove(at.?);
+        kernel.forget(params.definition);
     }
 
     return .{};
