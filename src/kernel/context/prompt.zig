@@ -393,7 +393,7 @@ const Composer = struct {
 
         var made: Prompt.Phrases = .{};
 
-        inline for (comptime std.meta.fieldNames(Prompt.Phrases)) |name| {
+        inline for (@typeInfo(Prompt.Phrases).@"struct".field_names) |name| {
             if (@field(prompt.body.phrases, name)) |phrase| {
                 const said = try c.render(c.naming(.behind, prompt.definition, name), phrase);
 

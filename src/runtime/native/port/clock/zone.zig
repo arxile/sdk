@@ -60,37 +60,32 @@ fn read(arena: Allocator, bytes: []const u8) Allocator.Error!?std.Tz {
 /// that is beyond reason. The parser of the standard library reckons with
 /// both as they are, and takes memory by the counts before it reads on.
 fn whole(bytes: []const u8) bool {
-    const header_len = 44;
-
-    var rest = bytes;
+    var reader: std.Io.Reader = .fixed(bytes);
 
     // What a file of the first version holds, and then the same with times
     // of twice the length.
     inline for (.{ i32, i64 }) |Time| {
-        if (rest.len < header_len) return false;
+        const start = reader.takeArray(20) catch return false;
 
         var counts: [6]u64 = undefined;
 
-        for (&counts, 0..) |*count, index| count.* = std.mem.readInt(u32, rest[20 + 4 * index ..][0..4], .big);
+        for (&counts) |*count| count.* = reader.takeInt(u32, .big) catch return false;
 
         const universal, const standard, const leaps, const changes, const kinds, const names = counts;
-        const leap_len = @sizeOf(Time) + 4;
-        const before = changes * (@sizeOf(Time) + 1) + kinds * 6 + names;
-        const len = before + leaps * leap_len + universal + standard;
 
-        if (len > rest.len - header_len) return false;
+        reader.discardAll64(changes * (@sizeOf(Time) + 1) + kinds * 6 + names) catch return false;
 
-        for (0..@intCast(leaps)) |leap| {
-            const record = rest[@intCast(header_len + before + leap * leap_len)..][0..leap_len];
-            const time = std.mem.readInt(Time, record[0..@sizeOf(Time)], .big);
-            const seconds = std.mem.readInt(i32, record[@sizeOf(Time)..], .big);
+        for (0..@intCast(leaps)) |_| {
+            const time = reader.takeInt(Time, .big) catch return false;
+            const seconds = reader.takeInt(i32, .big) catch return false;
 
             if (std.math.cast(u40, time) == null or std.math.cast(i8, seconds) == null) return false;
         }
 
-        if (rest["TZif".len] == 0) break;
+        reader.discardAll64(universal + standard) catch return false;
 
-        rest = rest[@intCast(header_len + len)..];
+        // The first version has no second part.
+        if (start["TZif".len] == 0) break;
     }
 
     return true;
@@ -101,12 +96,10 @@ fn ofFile(told: std.Tz, time: i64) i32 {
     const changes = told.transitions;
 
     if (changes.len != 0 and time < changes[changes.len - 1].ts) {
-        var at = changes.len;
+        var backward = std.mem.reverseIterator(changes);
 
-        while (at != 0) {
-            at -= 1;
-
-            if (changes[at].ts <= time) return changes[at].timetype.offset;
+        while (backward.next()) |change| {
+            if (change.ts <= time) return change.timetype.offset;
         }
 
         // Before the first change the first of the kinds holds.
@@ -134,7 +127,7 @@ fn ofWindows() i32 {
 
         const units = @as(i64, high) << 32 | low;
 
-        return @intCast(-@divTrunc(units, 60 * 10_000_000));
+        return @intCast(-@divTrunc(units, std.time.ns_per_min / 100));
     }
 }
 
@@ -223,9 +216,8 @@ const Rule = struct {
 
             const len = if (rest.len != 0 and rest[0] == '<')
                 (std.mem.findScalar(u8, rest, '>') orelse return false) + 1
-            else for (rest, 0..) |byte, index| {
-                if (!std.ascii.isAlphabetic(byte)) break index;
-            } else rest.len;
+            else
+                std.mem.findNone(u8, rest, std.ascii.letters) orelse rest.len;
 
             reader.rest = rest[len..];
 
@@ -275,10 +267,7 @@ const Rule = struct {
         }
 
         fn number(reader: *Reader) ?u8 {
-            const len = for (reader.rest, 0..) |byte, index| {
-                if (!std.ascii.isDigit(byte)) break index;
-            } else reader.rest.len;
-
+            const len = std.mem.findNone(u8, reader.rest, "0123456789") orelse reader.rest.len;
             defer reader.rest = reader.rest[len..];
 
             return std.fmt.parseInt(u8, reader.rest[0..len], 10) catch null;

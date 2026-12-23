@@ -13,8 +13,6 @@ const protocol = @import("protocol");
 const Flag = @import("cli").Flag;
 const Prompt = protocol.definition.Prompt;
 
-const names = std.meta.fieldNames;
-
 const readme: Document = .{ .path = "docs/readme.md", .text = @embedFile("readme.md") };
 const client: Document = .{ .path = "docs/cli.md", .text = @embedFile("cli.md") };
 const requests: Document = .{ .path = "docs/requests.md", .text = @embedFile("requests.md") };
@@ -39,6 +37,11 @@ comptime {
     for (names(kernel.Macro)) |macro| requests.expectMacro(macro);
     for (names(Prompt.Slot)) |slot| requests.expect("`" ++ slot ++ "`");
     for (names(Prompt.Phrases)) |phrase| requests.expect("`" ++ phrase ++ "`");
+}
+
+/// The names of the fields of a type, whatever its kind.
+fn names(comptime T: type) []const [:0]const u8 {
+    return @typeInfo(std.meta.FieldEnum(T)).@"enum".field_names;
 }
 
 const Document = struct {

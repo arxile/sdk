@@ -39,7 +39,7 @@ pub const Shelf = struct {
     }
 
     pub fn deinit(shelf: *Shelf) void {
-        for (shelf.bodies.values()) |kept| shelf.free(kept);
+        for (shelf.bodies.values()) |kept| kept.arena.promote(shelf.gpa).deinit();
 
         shelf.bodies.deinit(shelf.gpa);
     }
@@ -118,15 +118,13 @@ pub const Shelf = struct {
 
     /// Forgets a version that was removed, or all of its definition.
     pub fn drop(shelf: *Shelf, definition: DefinitionId, version: ?VersionId) void {
-        var at = shelf.bodies.count();
+        // A removal moves only what lies behind it, which was looked at.
+        var backward = std.mem.reverseIterator(shelf.bodies.keys());
 
-        while (at != 0) {
-            at -= 1;
-
-            const kept = shelf.bodies.keys()[at];
+        while (backward.next()) |kept| {
             const gone = kept.definition.eql(definition) and if (version) |one| kept.version.eql(one) else true;
 
-            if (gone) shelf.remove(at);
+            if (gone) shelf.remove(backward.index);
         }
     }
 
@@ -135,13 +133,7 @@ pub const Shelf = struct {
 
         shelf.bodies.orderedRemoveAt(at);
         shelf.size -= kept.size;
-        shelf.free(kept);
-    }
-
-    fn free(shelf: *Shelf, kept: Kept) void {
-        var arena = kept.arena.promote(shelf.gpa);
-
-        arena.deinit();
+        kept.arena.promote(shelf.gpa).deinit();
     }
 };
 
@@ -240,19 +232,19 @@ test "a command has all that it needs, or none where that is more than may lie h
 test "a command that needs too much is not read to its end" {
     const one = try sizeOfOne();
 
-    var limited: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .init;
-    defer testing.expectEqual(.ok, limited.deinit()) catch unreachable;
+    // It counts the bytes, and fails at none.
+    var counted: testing.FailingAllocator = .init(testing.allocator, .{});
 
     var bench: Bench = try .init(0);
     defer bench.deinit();
 
-    var shelf: Shelf = .init(limited.allocator(), one);
+    var shelf: Shelf = .init(counted.allocator(), one);
     defer shelf.deinit();
 
-    // The one that is too much is read, and no other after it.
-    limited.requested_memory_limit = 5 * one / 2;
-
     for (try shelf.read(bench.arena.allocator(), &bench.storage, &Bench.references)) |read| try testing.expectEqual(.full, read.found.lost);
+
+    // The one that is too much was read, and no other after it.
+    try testing.expect(counted.allocated_bytes < 3 * one);
 }
 
 test "a version that is lost says why, and one that was removed is not kept" {

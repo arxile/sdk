@@ -19,8 +19,8 @@ const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
-const Fraction = transcript.Fraction;
 const Item = effects.Item;
+const fraction = transcript.fraction;
 
 pub const format: effects.format.Format = .{
     .name = "responses",
@@ -45,8 +45,8 @@ const Body = struct {
     /// The system text.
     instructions: ?[]const u8,
     input: []const Entry,
-    temperature: ?Fraction,
-    top_p: ?Fraction,
+    temperature: ?f64,
+    top_p: ?f64,
 };
 
 /// A message of the history as an item of the input. The API reads a
@@ -70,8 +70,8 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         .max_output_tokens = request.reply,
         .instructions = written.system,
         .input = input,
-        .temperature = .of(request.parameters.temperature),
-        .top_p = .of(request.parameters.top_p),
+        .temperature = fraction(request.parameters.temperature),
+        .top_p = fraction(request.parameters.top_p),
     }, .{ .emit_null_optional_fields = false });
 
     return .{

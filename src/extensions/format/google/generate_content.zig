@@ -18,8 +18,8 @@ const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
-const Fraction = transcript.Fraction;
 const Item = effects.Item;
+const fraction = transcript.fraction;
 
 pub const format: effects.format.Format = .{
     .name = "generate_content",
@@ -38,11 +38,11 @@ const Body = struct {
     contents: []const Content,
     generationConfig: struct {
         maxOutputTokens: u32,
-        temperature: ?Fraction,
-        topP: ?Fraction,
+        temperature: ?f64,
+        topP: ?f64,
         topK: ?u32,
-        frequencyPenalty: ?Fraction,
-        presencePenalty: ?Fraction,
+        frequencyPenalty: ?f64,
+        presencePenalty: ?f64,
         seed: ?i32,
         stopSequences: ?[]const []const u8,
     },
@@ -87,11 +87,11 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         .contents = contents,
         .generationConfig = .{
             .maxOutputTokens = request.reply,
-            .temperature = .of(parameters.temperature),
-            .topP = .of(parameters.top_p),
+            .temperature = fraction(parameters.temperature),
+            .topP = fraction(parameters.top_p),
             .topK = parameters.top_k,
-            .frequencyPenalty = .of(parameters.frequency_penalty),
-            .presencePenalty = .of(parameters.presence_penalty),
+            .frequencyPenalty = fraction(parameters.frequency_penalty),
+            .presencePenalty = fraction(parameters.presence_penalty),
             // The API takes a seed of 32 bits, and any part of a longer one
             // tells it from another as well.
             .seed = if (parameters.seed) |seed| @bitCast(@as(u32, @truncate(seed))) else null,
@@ -113,15 +113,13 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
 /// The path of a call for a model. The name of the model is a part of it,
 /// so a byte that means something to an address is written as its code.
 fn path(arena: Allocator, model: []const u8) Allocator.Error![]const u8 {
-    var written: std.Io.Writer.Allocating = .init(arena);
-    const writer = &written.writer;
+    const named: std.fmt.Alt([]const u8, encodeName) = .{ .data = model };
 
-    // The writer fails only when its allocator does.
-    writer.writeAll("/models/") catch return error.OutOfMemory;
-    std.Uri.Component.percentEncode(writer, model, plain) catch return error.OutOfMemory;
-    writer.writeAll(":streamGenerateContent?alt=sse") catch return error.OutOfMemory;
+    return arena.print("/models/{f}:streamGenerateContent?alt=sse", .{named});
+}
 
-    return writer.buffered();
+fn encodeName(model: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    return std.Uri.Component.percentEncode(writer, model, plain);
 }
 
 fn plain(byte: u8) bool {

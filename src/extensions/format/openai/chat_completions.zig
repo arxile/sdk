@@ -17,8 +17,8 @@ const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
-const Fraction = transcript.Fraction;
 const Item = effects.Item;
+const fraction = transcript.fraction;
 
 pub const format: effects.format.Format = .{
     .name = "chat_completions",
@@ -42,19 +42,19 @@ const Body = struct {
     stream_options: struct { include_usage: bool = true } = .{},
     messages: []const Message,
 
-    temperature: ?Fraction,
-    top_p: ?Fraction,
-    frequency_penalty: ?Fraction,
-    presence_penalty: ?Fraction,
+    temperature: ?f64,
+    top_p: ?f64,
+    frequency_penalty: ?f64,
+    presence_penalty: ?f64,
     /// The API takes 64 bits with a sign.
     seed: ?i64,
     stop: ?[]const []const u8,
     /// The API of OpenAI has none of these, and the servers of other
     /// models do. The last has one of two names.
     top_k: ?u32,
-    min_p: ?Fraction,
-    repetition_penalty: ?Fraction,
-    repeat_penalty: ?Fraction,
+    min_p: ?f64,
+    repetition_penalty: ?f64,
+    repeat_penalty: ?f64,
 };
 
 /// A message as this API and the Responses API after it write one.
@@ -98,16 +98,16 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         else
             messages,
 
-        .temperature = .of(parameters.temperature),
-        .top_p = .of(parameters.top_p),
-        .frequency_penalty = .of(parameters.frequency_penalty),
-        .presence_penalty = .of(parameters.presence_penalty),
+        .temperature = fraction(parameters.temperature),
+        .top_p = fraction(parameters.top_p),
+        .frequency_penalty = fraction(parameters.frequency_penalty),
+        .presence_penalty = fraction(parameters.presence_penalty),
         .seed = if (parameters.seed) |seed| @bitCast(seed) else null,
         .stop = if (parameters.stop.len == 0) null else parameters.stop,
         .top_k = parameters.top_k,
-        .min_p = .of(parameters.min_p),
-        .repetition_penalty = if (quirks.repeat_penalty) null else .of(parameters.repetition_penalty),
-        .repeat_penalty = if (quirks.repeat_penalty) .of(parameters.repetition_penalty) else null,
+        .min_p = fraction(parameters.min_p),
+        .repetition_penalty = if (quirks.repeat_penalty) null else fraction(parameters.repetition_penalty),
+        .repeat_penalty = if (quirks.repeat_penalty) fraction(parameters.repetition_penalty) else null,
     }, .{ .emit_null_optional_fields = false });
 
     return .{

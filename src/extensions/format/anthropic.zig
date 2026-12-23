@@ -16,8 +16,8 @@ const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
-const Fraction = transcript.Fraction;
 const Item = effects.Item;
+const fraction = transcript.fraction;
 
 /// The tokenizer of the newest models was seen to take 2.8 bytes to a
 /// token of plain English, the least of any provider.
@@ -42,8 +42,8 @@ const Body = struct {
     messages: []const Message,
     stop_sequences: ?[]const []const u8,
     /// This version of the API refuses the three on every model.
-    temperature: ?Fraction,
-    top_p: ?Fraction,
+    temperature: ?f64,
+    top_p: ?f64,
     top_k: ?u32,
 
     const Message = struct {
@@ -94,8 +94,8 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         .system = written.system,
         .messages = messages,
         .stop_sequences = if (stops.items.len == 0) null else stops.items,
-        .temperature = if (sampling) Fraction.of(parameters.temperature) else null,
-        .top_p = if (sampling) Fraction.of(parameters.top_p) else null,
+        .temperature = if (sampling) fraction(parameters.temperature) else null,
+        .top_p = if (sampling) fraction(parameters.top_p) else null,
         .top_k = if (sampling) parameters.top_k else null,
     }, .{ .emit_null_optional_fields = false });
 

@@ -58,22 +58,8 @@ pub const Macro = enum {
     reverse,
     trim,
 
-    /// The bytes of the longest name.
-    const name_len: usize = longest: {
-        var most: usize = 0;
-
-        for (std.meta.fieldNames(Macro)) |name| most = @max(most, name.len);
-
-        break :longest most;
-    };
-
-    fn named(name: []const u8) ?Macro {
-        if (name.len > name_len) return null;
-
-        var lowered: [name_len]u8 = undefined;
-
-        return std.meta.stringToEnum(Macro, std.ascii.lowerString(&lowered, name));
-    }
+    /// The macros by their names, whatever the case.
+    const by_name: std.StaticStringMapWithEql(Macro, std.static_string_map.eqlAsciiIgnoreCase) = .initEnum();
 
     /// Whether what it gives is drawn.
     fn drawn(macro: Macro) bool {
@@ -220,9 +206,7 @@ pub fn names(arena: Allocator, text: []const u8) Error!bool {
 }
 
 fn spend(left: *usize, len: usize) error{TooLong}!void {
-    if (len > left.*) return error.TooLong;
-
-    left.* -= len;
+    left.* = std.math.sub(usize, left.*, len) catch return error.TooLong;
 }
 
 /// Two braces that open.
@@ -294,7 +278,7 @@ fn find(arena: Allocator, text: []const u8) Error![]const Mark {
         if (mark.close == 0) continue;
 
         const name, _ = mark.read(text);
-        const macro = Macro.named(name) orelse continue;
+        const macro = Macro.by_name.get(name) orelse continue;
 
         mark.macro = macro;
         mark.number = number;
@@ -312,14 +296,10 @@ const Span = struct {
     first: usize,
 
     fn trimmed(stretch: Span, text: []const u8) Span {
-        const start = std.mem.trimStart(u8, text[stretch.from..stretch.to], &std.ascii.whitespace);
-        const from = stretch.to - start.len;
+        const kept = std.mem.trim(u8, text[stretch.from..stretch.to], &std.ascii.whitespace);
+        const from = kept.ptr - text.ptr;
 
-        return .{
-            .from = from,
-            .to = from + std.mem.trimEnd(u8, start, &std.ascii.whitespace).len,
-            .first = stretch.first,
-        };
+        return .{ .from = from, .to = from + kept.len, .first = stretch.first };
     }
 };
 
@@ -479,9 +459,9 @@ const Rendering = struct {
         _, const from = mark.read(r.text);
 
         const given = std.mem.trimStart(u8, r.text[from..mark.close], &std.ascii.whitespace);
-        const colons: usize = if (std.mem.startsWith(u8, given, "::")) 2 else @intFromBool(std.mem.startsWith(u8, given, ":"));
+        const bare = std.mem.cutPrefix(u8, given, "::") orelse std.mem.cutPrefix(u8, given, ":") orelse given;
 
-        const whole: Span = .{ .from = mark.close - given.len + colons, .to = mark.close, .first = index + 1 };
+        const whole: Span = .{ .from = mark.close - bare.len, .to = mark.close, .first = index + 1 };
 
         return whole.trimmed(r.text);
     }
@@ -707,9 +687,7 @@ const Dice = struct {
     /// A number of digits alone, where the parser of the standard library
     /// takes a sign and underscores as well.
     fn digits(text: []const u8) ?u32 {
-        for (text) |byte| {
-            if (!std.ascii.isDigit(byte)) return null;
-        }
+        if (std.mem.findNone(u8, text, "0123456789") != null) return null;
 
         return std.fmt.parseInt(u32, text, 10) catch null;
     }

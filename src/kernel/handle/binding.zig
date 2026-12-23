@@ -105,30 +105,28 @@ pub const Equipment = struct {
 pub fn equip(step: *Step, located: step_zig.Located, speaker: ParticipantId) HandleError!Equipment {
     const own = located.chat.bindings.get(speaker) orelse return error.Unbound;
 
-    var named: std.ArrayList(Name) = .empty;
-    var humans: std.ArrayList([]const u8) = .empty;
-    var references: std.ArrayList(model.Reference) = .empty;
+    var asked: std.MultiArrayList(struct { kind: Kind, reference: model.Reference, user: []const u8 }) = .empty;
 
     for (try taken(step.arena, located.chat, speaker)) |bound| {
+        const user = located.tree.participants.get(bound.participant).?.name;
+
         for (try names(step.arena, bound.binding)) |name| {
             try expectKept(step, name, error.Unbound);
 
-            if (name.kind == .lorebook) continue;
-
-            try named.append(step.arena, name);
-            try references.append(step.arena, name.reference);
-            try humans.append(step.arena, located.tree.participants.get(bound.participant).?.name);
+            if (name.kind != .lorebook) try asked.append(step.arena, .{ .kind = name.kind, .reference = name.reference, .user = user });
         }
     }
+
+    const references = asked.items(.reference);
 
     var sources: Sources = .{};
     var personas: std.ArrayList(Sources.Persona) = .empty;
 
-    for (named.items, humans.items, try step.bodiesOf(references.items)) |name, user, found| {
-        const body = try expectBody(step, name, found);
-        const definition = name.reference.definition;
+    for (asked.items(.kind), references, asked.items(.user), try step.bodiesOf(references)) |kind, reference, user, found| {
+        const body = try expectBody(step, .{ .kind = kind, .reference = reference }, found);
+        const definition = reference.definition;
 
-        switch (name.kind) {
+        switch (kind) {
             .card => sources.card = .{ .definition = definition, .body = &body.card },
             .lorebook => unreachable,
             .parameters => sources.parameters = .{ .definition = definition, .body = &body.parameters },
@@ -164,20 +162,18 @@ fn expectBody(step: *Step, name: Name, found: Input.Read.Found) HandleError!*con
 /// nickname is left out, and so is one whose card cannot be had: a message
 /// that names it is not refused for that.
 pub fn nicknames(step: *Step, chat: *const Tree.Chat) HandleError![]const Nickname {
-    var whose: std.ArrayList(ParticipantId) = .empty;
-    var references: std.ArrayList(model.Reference) = .empty;
+    var cards: std.MultiArrayList(struct { participant: ParticipantId, reference: model.Reference }) = .empty;
 
     for (chat.bindings.values()) |held| switch (held.value.binding) {
         .human => {},
         .character => |character| if (character.card) |card| {
-            try whose.append(step.arena, held.value.participant);
-            try references.append(step.arena, card);
+            try cards.append(step.arena, .{ .participant = held.value.participant, .reference = card });
         },
     };
 
     var list: std.ArrayList(Nickname) = .empty;
 
-    for (whose.items, try step.bodiesOf(references.items)) |participant, found| {
+    for (cards.items(.participant), try step.bodiesOf(cards.items(.reference))) |participant, found| {
         const body = switch (found) {
             .body => |body| body,
             .lost => continue,

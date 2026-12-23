@@ -54,9 +54,7 @@ pub const Walk = struct {
     }
 
     fn list(walk: *Walk, comptime Element: type, elements: []const Element) Error![]const Element {
-        if (elements.len > walk.left) return error.InvalidParams;
-
-        walk.left -= elements.len;
+        walk.left = std.math.sub(usize, walk.left, elements.len) catch return error.InvalidParams;
 
         const taken = try walk.arena.alloc(Element, elements.len);
 

@@ -38,19 +38,11 @@ pub fn paragraphs(arena: Allocator, texts: []const []const u8) Allocator.Error![
     return std.mem.join(arena, parting, texts);
 }
 
-/// A parameter that a definition holds in thousandths, written as the
-/// fraction that it is.
-pub const Fraction = struct {
-    thousandths: i64,
-
-    pub fn of(value: anytype) ?Fraction {
-        return .{ .thousandths = value orelse return null };
-    }
-
-    pub fn jsonStringify(fraction: Fraction, jw: *std.json.Stringify) std.json.Stringify.Error!void {
-        try jw.print("{d}", .{@as(f64, @floatFromInt(fraction.thousandths)) / 1000});
-    }
-};
+/// A parameter that a definition holds in thousandths, as the fraction that
+/// it is.
+pub fn fraction(thousandths: anytype) ?f64 {
+    return @as(f64, @floatFromInt(thousandths orelse return null)) / 1000;
+}
 
 pub fn role(speaker: effects.ParticipantId, turn: Turn) Role {
     return if (turn.author.eql(speaker)) .speaker else .other;
@@ -210,7 +202,7 @@ pub fn write(arena: Allocator, quirks: effects.format.Quirks, request: Generate)
         try history.append(arena, .{ .role = .other, .pieces = pieces, .turn = null });
     }
 
-    const last = &history.items[history.items.len - 1];
+    const last = history.lastPtr().?;
     const ending: ?Turn = if (last.turn) |index| request.transcript[index] else null;
     const cut = last.role == .speaker and ending.?.incomplete;
     const resumed = cut and quirks.prefill;
@@ -320,7 +312,7 @@ fn utterances(arena: Allocator, request: Generate) Allocator.Error!std.ArrayList
     var blanks: std.ArrayList([]const u8) = .empty;
 
     for (request.transcript, 0..) |turn, index| {
-        const before: ?Turn = if (list.items.len == 0) null else request.transcript[list.items[list.items.len - 1].turn.?];
+        const before: ?Turn = if (list.last()) |spoken| request.transcript[spoken.turn.?] else null;
 
         // The last text is of a reply in which this author was cut short,
         // so the first text here goes on in it. The request for this turn
@@ -332,7 +324,7 @@ fn utterances(arena: Allocator, request: Generate) Allocator.Error!std.ArrayList
             const text = carried(request.speaker, turn, part) orelse continue;
 
             if (continues) {
-                const cut = &list.items[list.items.len - 1];
+                const cut = list.lastPtr().?;
                 const resumes = if (turn.resumes) |node| node.eql(before.?.node) else false;
 
                 // What the provider went on with stands in the place of the
@@ -1187,9 +1179,6 @@ test "whatever a request holds, each text is sent once, in order, and no reply i
 }
 
 test "a parameter in thousandths is written as its fraction" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
     const cases = [_]struct { ?i64, []const u8 }{
         .{ 700, "0.7" },
         .{ 1000, "1" },
@@ -1204,7 +1193,7 @@ test "a parameter in thousandths is written as its fraction" {
     for (cases) |case| {
         const thousandths, const expected = case;
 
-        try testing.expectEqualStrings(expected, try std.json.Stringify.valueAlloc(arena.allocator(), Fraction.of(thousandths), .{}));
+        try testing.expectFmt(expected, "{f}", .{std.json.fmt(fraction(thousandths), .{})});
     }
 }
 

@@ -187,7 +187,9 @@ fn addScenarios(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Buil
 
     check_step.dependOn(&limit.step);
 
-    b.dependOnDirectoryContents(b.path(scenarios_path));
+    const sessions = b.path(scenarios_path);
+
+    b.dependOnDirectoryContents(sessions);
 
     var scenarios = b.root.openDir(io, scenarios_path, .{ .iterate = true }) catch |err|
         std.process.fatal("cannot open {s}: {t}", .{ scenarios_path, err });
@@ -198,8 +200,7 @@ fn addScenarios(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Buil
     while (entries.next(io) catch |err| std.process.fatal("cannot list {s}: {t}", .{ scenarios_path, err })) |entry| {
         if (entry.kind != .directory) continue;
 
-        const session = b.path(b.pathJoin(&.{ scenarios_path, entry.name }));
-
+        const session = sessions.path(b, entry.name);
         const run = b.addRunArtifact(limit);
 
         run.setName(b.fmt("scenario {s}", .{entry.name}));

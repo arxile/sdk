@@ -126,9 +126,7 @@ pub const Index = struct {
 
             if (kind == null) kind = head.kind;
             if (head.kind != kind or !log_zig.legible(head.label)) return error.Damaged;
-            if (labels.contains(head.label.id)) return error.Damaged;
-
-            try labels.putNoClobber(arena, head.label.id, head.label);
+            if (try labels.fetchPut(arena, head.label.id, head.label) != null) return error.Damaged;
 
             const wanted = switch (index.wanted) {
                 .none => false,

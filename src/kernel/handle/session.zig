@@ -101,16 +101,12 @@ pub fn drop(step: *Step, id: protocol.id.TreeId) Allocator.Error!void {
 
     // From the last to the first, so that a removal moves none that is
     // still to be looked at.
-    var at = kernel.generations.count();
+    var backward = std.mem.reverseIterator(kernel.generations.values());
 
-    while (at != 0) {
-        at -= 1;
-
-        const running = kernel.generations.values()[at];
-
+    while (backward.next()) |running| {
         if (running.tree != tree) continue;
 
-        kernel.generations.orderedRemoveAt(at);
+        kernel.generations.orderedRemoveAt(backward.index);
         running.destroy(kernel.gpa);
     }
 

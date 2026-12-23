@@ -64,11 +64,7 @@ pub const Tree = struct {
         /// Puts a binding in the place of the one that its participant
         /// has. There is room for it.
         pub fn bind(chat: *Chat, gpa: Allocator, held: Owned(model.Bound)) void {
-            const entry = chat.bindings.getOrPutAssumeCapacity(held.value.participant);
-
-            if (entry.found_existing) gpa.free(entry.value_ptr.block);
-
-            entry.value_ptr.* = held;
+            if (chat.bindings.fetchPutAssumeCapacity(held.value.participant, held)) |replaced| gpa.free(replaced.value.block);
         }
 
         /// The chat as an operator sees it. The list of the bindings lives
