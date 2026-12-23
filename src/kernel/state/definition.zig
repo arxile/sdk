@@ -32,4 +32,8 @@ pub const Definition = struct {
 
         return null;
     }
+
+    pub fn contains(definition: *const Definition, version: VersionId) bool {
+        return definition.at(version) != null;
+    }
 };

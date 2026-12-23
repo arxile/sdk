@@ -123,25 +123,13 @@ const written =
 comptime {
     @setEvalBranchQuota(100_000);
 
-    const now = shapeOfRecords();
-
-    if (!std.mem.eql(u8, written, now)) {
-        @compileError("a record is no longer written in the form of its version, and is now\n" ++ now);
-    }
+    form.expectShape(written, shapeOfRecords());
 }
 
 fn shapeOfRecords() []const u8 {
     const Body = protocol.event.Body;
 
-    const event = @typeInfo(Event).@"struct";
-
-    var text: []const u8 = "{";
-
-    for (event.field_names, event.field_types) |field, Field| {
-        text = text ++ if (Field == Body) field else field ++ ":" ++ log_zig.shape(Field) ++ ",";
-    }
-
-    text = text ++ "}";
+    var text = log_zig.shapeAround(Event, Body);
 
     for (std.enums.values(protocol.event.Name)) |name| {
         if (!kernel_zig.durable(name)) continue;

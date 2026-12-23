@@ -44,6 +44,14 @@ pub const Form = struct {
         return std.fmt.comptimePrint("{{\"format\":\"{s}\",\"version\":{d}}}\n", .{ form.name, form.version });
     }
 
+    /// Fails the build when `now`, the shape of what the log holds, is not
+    /// `written`, the one its files have. Such a change is a new version.
+    pub fn expectShape(comptime form: Form, comptime written: []const u8, comptime now: []const u8) void {
+        if (!std.mem.eql(u8, written, now)) {
+            @compileError("`" ++ form.name ++ "` is no longer written in the form of its version, and is now\n" ++ now);
+        }
+    }
+
     /// Takes the first line, which has to be of this form.
     pub fn expect(form: Form, arena: Allocator, lines: *Lines) ReadError!void {
         const Opening = struct { format: []const u8, version: u32 };
@@ -173,15 +181,7 @@ pub fn shape(comptime T: type) []const u8 {
 
             return text;
         },
-        .@"struct" => |info| {
-            var text: []const u8 = "{";
-
-            for (info.field_names, info.field_types, 0..) |field, Field, index| {
-                text = text ++ (if (index == 0) "" else ",") ++ field ++ ":" ++ shape(Field);
-            }
-
-            return text ++ "}";
-        },
+        .@"struct" => return shapeAround(T, void),
         .@"union" => |info| {
             var text: []const u8 = "<";
 
@@ -195,6 +195,22 @@ pub fn shape(comptime T: type) []const u8 {
         },
         else => @compileError("a log has no form for " ++ @typeName(T)),
     }
+}
+
+/// As `shape`, for a struct whose member of type `Body` has many forms.
+/// That member is named alone, and the caller writes a line for each form.
+pub fn shapeAround(comptime T: type, comptime Body: type) []const u8 {
+    const info = @typeInfo(T).@"struct";
+
+    var text: []const u8 = "{";
+
+    for (info.field_names, info.field_types, 0..) |field, Field, index| {
+        text = text ++ (if (index == 0) "" else ",") ++ field;
+
+        if (Field != Body) text = text ++ ":" ++ shape(Field);
+    }
+
+    return text ++ "}";
 }
 
 /// An input for a fuzz test that takes a slice: the length, then the

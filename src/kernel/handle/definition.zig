@@ -52,7 +52,7 @@ pub fn put(step: *Step, params: Command.DefinitionPut) HandleError!Reply.Definit
     const id = params.definition orelse step.fresh(DefinitionId, kernel.definitions);
 
     const version: Version = .{
-        .id = freshVersion(step, known),
+        .id = if (known) |definition| step.fresh(VersionId, definition) else step.ids.next(VersionId),
         .parent = params.expect,
         .created = step.now,
         .name = params.name,
@@ -104,13 +104,4 @@ pub fn delete(step: *Step, params: Command.DefinitionDelete) HandleError!Reply.E
     }
 
     return .{};
-}
-
-fn freshVersion(step: *Step, known: ?*const Definition) VersionId {
-    while (true) {
-        const id = step.ids.next(VersionId);
-        const definition = known orelse return id;
-
-        if (definition.at(id) == null) return id;
-    }
 }

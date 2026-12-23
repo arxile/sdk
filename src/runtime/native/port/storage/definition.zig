@@ -185,26 +185,15 @@ const written =
 comptime {
     @setEvalBranchQuota(1_000_000);
 
-    const now = shapeOfVersion();
-
-    if (!std.mem.eql(u8, written, now)) {
-        @compileError("a version is no longer written in its form, and is now\n" ++ now);
-    }
+    form.expectShape(written, shapeOfVersion());
 }
 
 fn shapeOfVersion() []const u8 {
     const Body = protocol.definition.Body;
 
-    const version = @typeInfo(Version).@"struct";
     const lorebook = log_zig.shape(protocol.definition.Lorebook);
 
-    var text: []const u8 = "{";
-
-    for (version.field_names, version.field_types) |field, Field| {
-        text = text ++ if (Field == Body) field else field ++ ":" ++ log_zig.shape(Field) ++ ",";
-    }
-
-    text = text ++ "}";
+    var text = log_zig.shapeAround(Version, Body);
 
     for (std.enums.values(Kind)) |kind| {
         var body = log_zig.shape(@FieldType(Body, @tagName(kind)));
