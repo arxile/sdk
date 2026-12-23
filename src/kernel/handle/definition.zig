@@ -18,21 +18,20 @@ const Step = step_zig.Step;
 const Version = protocol.definition.Version;
 const VersionId = protocol.id.VersionId;
 
-/// The definition that `params` names is in the state.
 pub fn put(step: *Step, params: Command.DefinitionPut) HandleError!Reply.DefinitionPut {
     const kernel = step.kernel;
     const limits = kernel.limits;
 
     if (!session.validName(limits, params.name)) return error.InvalidParams;
 
-    const known: ?*Definition = if (params.definition) |id| kernel.definitions.getPtr(id).? else null;
+    const known: ?*Definition = if (params.definition) |id| try step.definitionOf(id, .{ .code = .not_found }) else null;
 
     if (known) |definition| {
         const latest = definition.latest();
         const expected = params.expect orelse return error.InvalidParams;
 
         if (!latest.eql(expected)) {
-            step.conflict.version = latest;
+            step.refused.version = latest;
 
             return error.Conflict;
         }
@@ -82,10 +81,10 @@ pub fn put(step: *Step, params: Command.DefinitionPut) HandleError!Reply.Definit
     return .{ .definition = id, .version = version.id };
 }
 
-/// The definition that `params` names is in the state.
+/// A chat that is bound to what goes is not asked: it may lie in a tree
+/// that is closed. Its next generation is refused and says why.
 pub fn delete(step: *Step, params: Command.DefinitionDelete) HandleError!Reply.Empty {
-    const kernel = step.kernel;
-    const definition = kernel.definitions.getPtr(params.definition).?;
+    const definition = try step.definitionOf(params.definition, .{ .code = .not_found });
 
     if (params.version) |version| {
         if (!definition.versions.contains(version)) return error.NotFound;
@@ -102,7 +101,7 @@ pub fn delete(step: *Step, params: Command.DefinitionDelete) HandleError!Reply.E
     if (removed) |version| {
         _ = definition.versions.orderedRemove(version);
     } else {
-        kernel.forget(params.definition);
+        step.kernel.forget(params.definition);
     }
 
     return .{};

@@ -16,6 +16,7 @@ pub const Name = enum {
     @"tree.read",
     @"chat.read",
     @"chat.move",
+    @"chat.bind",
     @"node.append",
     @"generation.start",
     @"generation.cancel",
@@ -34,6 +35,7 @@ pub const Command = union(Name) {
     @"tree.read": TreeRead,
     @"chat.read": ChatRead,
     @"chat.move": ChatMove,
+    @"chat.bind": ChatBind,
     @"node.append": NodeAppend,
     @"generation.start": GenerationStart,
     @"generation.cancel": GenerationCancel,
@@ -89,6 +91,19 @@ pub const Command = union(Name) {
         to: id.NodeId,
     };
 
+    /// Gives a participant a binding, in the place of the one it has, for
+    /// every generation that starts after. The binding is set whole.
+    pub const ChatBind = struct {
+        chat: id.ChatId,
+        participant: id.ParticipantId,
+        /// The number of the change that set the binding the client knows;
+        /// null for a participant that has none. The head of the chat says
+        /// nothing here, because a binding does not move it.
+        expect: ?u64 = null,
+        /// Of the kind of the participant.
+        binding: model.Binding,
+    };
+
     pub const NodeAppend = struct {
         chat: id.ChatId,
         /// The head the client believes the chat has.
@@ -97,14 +112,14 @@ pub const Command = union(Name) {
         parts: []const model.Part,
     };
 
+    /// Generates with the binding of the participant that speaks and those
+    /// of the humans.
     pub const GenerationStart = struct {
         chat: id.ChatId,
         /// The head the client believes the chat has.
         expect: id.NodeId,
         /// The participant that speaks.
         as: id.ParticipantId,
-        /// How much of the history the request may hold.
-        budget: model.Budget,
     };
 
     pub const GenerationCancel = struct {
@@ -117,7 +132,6 @@ pub const Command = union(Name) {
         chat: id.ChatId,
         /// The participant that would speak.
         as: id.ParticipantId,
-        budget: model.Budget,
     };
 
     /// Stores a version. An element of a list without an id is new and is
@@ -160,6 +174,7 @@ pub const Reply = union(Name) {
     @"tree.read": TreeRead,
     @"chat.read": ChatRead,
     @"chat.move": Empty,
+    @"chat.bind": Empty,
     @"node.append": NodeAppend,
     @"generation.start": GenerationStart,
     @"generation.cancel": Empty,

@@ -23,13 +23,15 @@ const form: log_zig.Form = .{ .format = "arxile.definition", .version = 1 };
 pub const Step = struct {
     version: Version,
 
+    pub const log_form = form;
+
     /// A definition begins with the version that was made from none.
     pub fn opens(step: Step) bool {
         return step.version.parent == null;
     }
 
     pub fn write(step: Step, writer: *Io.Writer) Io.Writer.Error!void {
-        if (step.opens()) try form.write(writer);
+        if (step.opens()) try writer.writeAll(comptime form.opening());
 
         try std.json.Stringify.value(step.version, .{}, writer);
         try writer.writeByte('\n');
@@ -158,7 +160,7 @@ pub const Without = struct {
         defer scratch.deinit();
 
         try form.expect(scratch.allocator(), lines);
-        try form.write(writer);
+        try writer.writeAll(comptime form.opening());
 
         while (try lines.next()) |line| {
             if (try holds(&scratch, line, without.removed)) continue;

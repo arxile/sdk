@@ -49,7 +49,16 @@ fn mixTree(hasher: *Wyhash, tree: *const Tree) void {
         .gpa, .arena => {},
         .id, .root, .seq, .size => mix(hasher, @field(tree, @tagName(field))),
         // Each value holds its key.
-        .participants, .nodes, .chats => mix(hasher, @field(tree, @tagName(field)).values()),
+        .participants, .nodes => mix(hasher, @field(tree, @tagName(field)).values()),
+        .chats => for (tree.chats.values()) |chat| mixChat(hasher, chat),
+    };
+}
+
+fn mixChat(hasher: *Wyhash, chat: Tree.Chat) void {
+    inline for (comptime fields(Tree.Chat)) |field| switch (field) {
+        .id, .name, .head, .state => mix(hasher, @field(chat, @tagName(field))),
+        // Each names its participant. The rest is the memory it lies in.
+        .bindings => for (chat.bindings.values()) |held| mix(hasher, held.value),
     };
 }
 

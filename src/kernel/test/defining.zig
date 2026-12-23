@@ -274,7 +274,8 @@ test "what the state does not know of a definition is asked for, on the word of 
     for ([_]Command{ edit, drop }) |command| {
         const asked = try bench.send(operator, command);
 
-        try testing.expectEqual(id, asked.answer.?.lookup.versions);
+        try testing.expectEqual(id, asked.answer.?.unknown.definition);
+        try testing.expectEqual(.not_found, asked.answer.?.unknown.absent.code);
         try testing.expectEqual(null, asked.change);
     }
 

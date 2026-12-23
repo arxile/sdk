@@ -406,6 +406,59 @@ test "a step that a crash cut is gone once its tree is loaded, and the next one 
     try testing.expectEqual(4, try changes(&storage, early));
 }
 
+test "a file of an older version stays as it is until a step goes into it" {
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+
+    const arena = arena_state.allocator();
+
+    var storage: Storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") };
+    defer storage.deinit();
+
+    const first, const second = comptime steps(early);
+    const path = "data/trees/11111111-1111-1111-1111-111111111111.jsonl";
+    const old_line = "{\"format\":\"arxile.tree\",\"version\":1}\n";
+    const new_line = "{\"format\":\"arxile.tree\",\"version\":2}\n";
+    const strange_line = "{\"format\":\"arxile.tree\",\"version\":0}\n";
+
+    try storage.append(first);
+    try overwrite(tmp.dir, path, old_line);
+
+    const before = try tmp.dir.readFileAlloc(io, path, arena, .unlimited);
+
+    try testing.expectEqual(1, (try storage.list(arena)).trees.len);
+    try testing.expectEqual(2, try changes(&storage, early));
+    try testing.expectEqualStrings(before, try tmp.dir.readFileAlloc(io, path, arena, .unlimited));
+
+    try storage.append(second);
+
+    const after = try tmp.dir.readFileAlloc(io, path, arena, .unlimited);
+
+    try testing.expectStringStartsWith(after, new_line);
+    try testing.expectStringStartsWith(after[new_line.len..], before[old_line.len..]);
+    try testing.expectEqual(4, try changes(&storage, early));
+
+    // Whoever wrote such a line, no step goes under it.
+    try overwrite(tmp.dir, path, strange_line);
+
+    try testing.expectError(error.NotStored, storage.append(second));
+    try testing.expectEqualStrings(strange_line, (try tmp.dir.readFileAlloc(io, path, arena, .unlimited))[0..strange_line.len]);
+    try testing.expectEqual(after.len, (try tmp.dir.statFile(io, path, .{})).size);
+}
+
+/// Writes `line` over the first bytes of a file.
+fn overwrite(dir: std.Io.Dir, path: []const u8, line: []const u8) !void {
+    const file = try dir.openFile(testing.io, path, .{ .mode = .write_only });
+    defer file.close(testing.io);
+
+    try file.writePositionalAll(testing.io, line, 0);
+}
+
 const persona: DefinitionId = .{ .bytes = @splat(0x21) };
 const older: VersionId = .{ .bytes = @splat(0x31) };
 const newer: VersionId = .{ .bytes = @splat(0x32) };
@@ -676,7 +729,7 @@ test "a file that cannot be read is told apart from the others and stays as it i
     const damaged = "{\"format\":\"arxile.tree\",\"version\":1}\nnonsense\n[]\n";
 
     try trees.writeFile(io, .{ .sub_path = "12121212-1212-1212-1212-121212121212.jsonl", .data = damaged });
-    try trees.writeFile(io, .{ .sub_path = "13131313-1313-1313-1313-131313131313.jsonl", .data = "{\"format\":\"arxile.tree\",\"version\":2}\n" });
+    try trees.writeFile(io, .{ .sub_path = "13131313-1313-1313-1313-131313131313.jsonl", .data = "{\"format\":\"arxile.tree\",\"version\":3}\n" });
 
     // The file of one tree under the name of another.
     try trees.copyFile("11111111-1111-1111-1111-111111111111.jsonl", trees, "14141414-1414-1414-1414-141414141414.jsonl", io, .{});

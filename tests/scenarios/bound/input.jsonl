@@ -1,0 +1,16 @@
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"versions":[0]}}
+{"jsonrpc":"2.0","id":2,"method":"tree.create","params":{"participants":[{"kind":"human","name":"Ann"},{"kind":"character","name":"Bo"}],"chat":"main"}}
+{"jsonrpc":"2.0","id":3,"method":"definition.put","params":{"name":"Bo","body":{"card":{"description":"A clerk of the port."}}}}
+{"jsonrpc":"2.0","id":4,"method":"definition.put","params":{"name":"Ann","body":{"persona":{"description":"Early."}}}}
+{"jsonrpc":"2.0","id":5,"method":"generation.start","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6802-7223-b604-aa90bab2c77d","as":"018bcfe5-6802-7d17-b151-fa1e527793bb"}}
+{"jsonrpc":"2.0","id":6,"method":"chat.bind","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","participant":"018bcfe5-6802-7d17-b151-fa1e527793bb","binding":{"character":{"card":{"definition":"018bcfe5-6803-7e44-9938-abf39baa97e9","version":"018bcfe5-6803-793a-9229-165f20850ded"},"budget":{"window":8192,"reserve":1024}}}}}
+{"jsonrpc":"2.0","id":7,"method":"chat.bind","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","participant":"018bcfe5-6802-7607-9693-6dfb8ee6c11b","binding":{"human":{"persona":{"definition":"018bcfe5-6804-74d7-8697-9fc1c68d9eb2","version":"018bcfe5-6804-73dd-ab4e-44b05c24d8c9"}}}}}
+{"jsonrpc":"2.0","id":8,"method":"chat.bind","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","participant":"018bcfe5-6802-7d17-b151-fa1e527793bb","binding":{"character":{"card":{"definition":"018bcfe5-6803-7e44-9938-abf39baa97e9","version":"018bcfe5-6803-793a-9229-165f20850ded"},"budget":{"window":8192,"reserve":1024}}}}}
+{"jsonrpc":"2.0","id":9,"method":"tree.read","params":{"tree":"018bcfe5-6802-7cb1-b89d-a268a12019bf"}}
+{"jsonrpc":"2.0","id":10,"method":"generation.start","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6802-7223-b604-aa90bab2c77d","as":"018bcfe5-6802-7d17-b151-fa1e527793bb"}}
+{"jsonrpc":"2.0","id":11,"method":"definition.put","params":{"definition":"018bcfe5-6804-74d7-8697-9fc1c68d9eb2","expect":"018bcfe5-6804-73dd-ab4e-44b05c24d8c9","name":"Ann","body":{"persona":{"description":"Late."}}}}
+{"jsonrpc":"2.0","id":12,"method":"definition.delete","params":{"definition":"018bcfe5-6804-74d7-8697-9fc1c68d9eb2","version":"018bcfe5-6804-73dd-ab4e-44b05c24d8c9"}}
+{"jsonrpc":"2.0","id":13,"method":"generation.start","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-680c-77d8-af5f-b2e0f318556d","as":"018bcfe5-6802-7d17-b151-fa1e527793bb"}}
+{"jsonrpc":"2.0","id":14,"method":"chat.bind","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","participant":"018bcfe5-6802-7607-9693-6dfb8ee6c11b","expect":4,"binding":{"human":{"persona":{"definition":"018bcfe5-6804-74d7-8697-9fc1c68d9eb2","version":"018bcfe5-6804-73dd-ab4e-44b05c24d8c9"}}}}}
+{"jsonrpc":"2.0","id":15,"method":"chat.bind","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","participant":"018bcfe5-6802-7607-9693-6dfb8ee6c11b","expect":4,"binding":{"human":{"persona":{"definition":"018bcfe5-6804-74d7-8697-9fc1c68d9eb2","version":"018bcfe5-680d-717b-8dc2-d91ad1a35169"}}}}}
+{"jsonrpc":"2.0","id":16,"method":"generation.start","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-680c-77d8-af5f-b2e0f318556d","as":"018bcfe5-6802-7d17-b151-fa1e527793bb"}}

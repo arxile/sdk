@@ -11,6 +11,8 @@ const std = @import("std");
 const effects = @import("effects");
 const protocol = @import("protocol");
 
+const Definition = @import("state/definition.zig").Definition;
+const binding = @import("handle/binding.zig");
 const definition = @import("handle/definition.zig");
 const generation = @import("handle/generation.zig");
 const ids = @import("ids.zig");
@@ -23,15 +25,19 @@ const Answer = kernel_zig.Answer;
 const Body = protocol.event.Body;
 const Command = protocol.command.Command;
 const ConnectionId = kernel_zig.ConnectionId;
+const Failure = protocol.failure.Failure;
 const Kernel = kernel_zig.Kernel;
 const Name = protocol.event.Name;
 const Reply = protocol.command.Reply;
 const Role = protocol.model.Role;
 const Tree = tree_zig.Tree;
 
-/// Why a command is refused, each a code of the protocol, and the want of
-/// memory, which fails the step.
-pub const HandleError = error{ Busy, Conflict, Forbidden, Full, InvalidParams, NotFound } || Allocator.Error;
+/// Why a command is refused, each a code of the protocol.
+pub const Refusal = error{ Busy, Conflict, Forbidden, Full, InvalidParams, NotFound, Unbound };
+
+/// Beside a refusal, the want of memory fails the step, and one that does
+/// not know the versions of a definition is done again once it does.
+pub const HandleError = Refusal || Allocator.Error || error{Unknown};
 
 pub const Located = struct {
     tree: *Tree,
@@ -66,7 +72,7 @@ pub const Composed = struct {
 
         tree.nodes.putAssumeCapacityNoClobber(composed.node.id, composed.node);
         tree.size += composed.size;
-        composed.located.chat.chat.head = composed.node.id;
+        composed.located.chat.head = composed.node.id;
     }
 
     /// Gives the node back, so that the arena of the tree holds nothing
@@ -96,8 +102,11 @@ pub const Step = struct {
     ids: ids.Source,
     now: i64,
     answer: ?Answer = null,
-    /// What a `Conflict` reports, set with it alone.
-    conflict: Conflict = .{},
+    /// What a refusal tells beside its code, set by who refuses. The code
+    /// is that of the error that ends the step.
+    refused: Failure = .{ .code = .failed },
+    /// The definition that `Unknown` speaks of, set with it.
+    unknown: ?Answer.Unknown = null,
     /// The changes composed for the tree this step touches. The tree
     /// counts them at `commit`.
     emitted: u64 = 0,
@@ -106,11 +115,6 @@ pub const Step = struct {
     requests: std.ArrayList(effects.Request) = .empty,
     change: ?kernel_zig.Change = null,
     announcements: std.ArrayList(kernel_zig.Announcement) = .empty,
-
-    pub const Conflict = struct {
-        head: ?protocol.id.NodeId = null,
-        version: ?protocol.id.VersionId = null,
-    };
 
     pub fn init(kernel: *Kernel, arena: Allocator, now: i64, entropy: [ids.entropy_len]u8) Step {
         return .{ .kernel = kernel, .arena = arena, .ids = .init(now, entropy), .now = now };
@@ -128,18 +132,14 @@ pub const Step = struct {
     }
 
     pub fn run(step: *Step, connection: ConnectionId, command: Command) Allocator.Error!Answer {
-        return step.dispatch(connection, command) catch |err| {
-            const code: protocol.failure.Code = switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.Forbidden => .forbidden,
-                error.NotFound => .not_found,
-                error.Conflict => .conflict,
-                error.Busy => .busy,
-                error.Full => .full,
-                error.InvalidParams => .invalid_params,
-            };
+        return step.dispatch(connection, command) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Unknown => .{ .unknown = step.unknown.? },
+            else => |refusal| {
+                step.refused.code = code(refusal);
 
-            return .{ .refused = .{ .code = code, .head = step.conflict.head, .version = step.conflict.version } };
+                return .{ .refused = step.refused };
+            },
         };
     }
 
@@ -166,23 +166,15 @@ pub const Step = struct {
             .@"tree.read" => |params| .{ .@"tree.read" = try session.treeRead(step, role, params) },
             .@"chat.read" => |params| .{ .@"chat.read" = try session.chatRead(step, role, params) },
             .@"chat.move" => |params| .{ .@"chat.move" = try session.chatMove(step, role, params) },
+            .@"chat.bind" => |params| .{ .@"chat.bind" = try binding.bind(step, role, params) },
             .@"node.append" => |params| .{ .@"node.append" = try session.nodeAppend(step, role, params) },
             .@"generation.start" => |params| .{ .@"generation.start" = try generation.start(step, role, params) },
             .@"generation.cancel" => |params| .{ .@"generation.cancel" = try generation.cancel(step, params) },
             .@"generation.preview" => |params| .{ .@"generation.preview" = try generation.preview(step, role, params) },
-            .@"definition.put" => |params| reply: {
-                if (params.definition) |id| {
-                    if (!step.kernel.definitions.contains(id)) return .{ .lookup = .{ .versions = id } };
-                }
-
-                break :reply .{ .@"definition.put" = try definition.put(step, params) };
-            },
+            .@"definition.put" => |params| .{ .@"definition.put" = try definition.put(step, params) },
             .@"definition.list" => return .{ .lookup = .definitions },
             .@"definition.read" => |params| return .{ .lookup = .{ .definition = params } },
-            .@"definition.delete" => |params| if (step.kernel.definitions.contains(params.definition))
-                .{ .@"definition.delete" = try definition.delete(step, params) }
-            else
-                return .{ .lookup = .{ .versions = params.definition } },
+            .@"definition.delete" => |params| .{ .@"definition.delete" = try definition.delete(step, params) },
         };
 
         return .{ .reply = reply };
@@ -220,13 +212,24 @@ pub const Step = struct {
         return .{ .tree = tree, .chat = tree.chats.getPtr(id).? };
     }
 
+    /// Finds what is known of a definition. Where nothing is, the step ends
+    /// and the command is given again with it, or refused with `absent`
+    /// when the storage has no such definition.
+    pub fn definitionOf(step: *Step, id: protocol.id.DefinitionId, absent: Failure) error{Unknown}!*Definition {
+        return step.kernel.definitions.getPtr(id) orelse {
+            step.unknown = .{ .definition = id, .absent = absent };
+
+            return error.Unknown;
+        };
+    }
+
     /// Refuses a change of a chat that is generating, or whose head is not
     /// the one the client expects.
     pub fn expectIdle(step: *Step, chat: *const Tree.Chat, expect: protocol.id.NodeId) error{ Busy, Conflict }!void {
         if (chat.state != .idle) return error.Busy;
 
-        if (!chat.chat.head.eql(expect)) {
-            step.conflict.head = chat.chat.head;
+        if (!chat.head.eql(expect)) {
+            step.refused.head = chat.head;
 
             return error.Conflict;
         }
@@ -244,14 +247,14 @@ pub const Step = struct {
         // Nothing else is taken from the arena of the tree until the node
         // is attached, so the copy stays the allocation made last and can
         // be given back.
-        const copy = try tree_zig.copyParts(owned, draft.parts);
+        const copy = try tree_zig.own(owned, draft.parts);
         errdefer owned.free(copy.block);
 
         const node: protocol.model.Node = .{
             .id = step.fresh(protocol.id.NodeId, tree.nodes),
-            .parent = located.chat.chat.head,
+            .parent = located.chat.head,
             .author = draft.author,
-            .parts = copy.parts,
+            .parts = copy.value,
             .created = step.now,
             .origin = .plain,
             .incomplete = draft.incomplete,
@@ -259,9 +262,14 @@ pub const Step = struct {
         };
 
         try step.emit(tree, .@"node.added", .{ .node = node });
-        try step.emit(tree, .@"chat.moved", .{ .chat = located.chat.chat.id, .head = node.id });
+        try step.emit(tree, .@"chat.moved", .{ .chat = located.chat.id, .head = node.id });
 
-        return .{ .located = located, .node = node, .size = copy.size, .block = copy.block };
+        return .{ .located = located, .node = node, .size = tree_zig.textLen(node.parts), .block = copy.block };
+    }
+
+    /// The number that the next change of `tree` takes.
+    pub fn next(step: *const Step, tree: *const Tree) u64 {
+        return tree.seq + step.emitted + 1;
     }
 
     /// Composes an event of `tree` for every connection that may see it.
@@ -279,7 +287,7 @@ pub const Step = struct {
         }
 
         const changes = comptime durable(name);
-        const seq: u64 = tree.seq + step.emitted + @intFromBool(changes);
+        const seq: u64 = if (changes) step.next(tree) else tree.seq + step.emitted;
 
         if (changes) {
             try step.records.append(step.arena, .{ .tree = tree.id, .seq = seq, .body = @unionInit(Body, @tagName(name), data) });
@@ -342,27 +350,29 @@ pub const Step = struct {
     }
 
     /// The event as `role` sees it. Every admitted connection receives
-    /// every event that goes through `emit`, so none is ever withheld.
+    /// every event that goes through `emit`, so none is ever withheld. A
+    /// participant gets each member by its name and none by default, so
+    /// that one an event gains stays here until someone decides who sees
+    /// it.
     fn projectData(step: *const Step, comptime name: Name, data: Data(name), role: Role) Allocator.Error!Data(name) {
+        if (role == .operator) return data;
+
         return switch (name) {
+            .@"tree.created" => .{ .participants = data.participants, .root = try tree_zig.project(step.arena, data.root, role) },
+            .@"chat.created" => .{ .chat = tree_zig.projectChat(data.chat, role) },
+            .@"chat.moved" => .{ .chat = data.chat, .head = data.head },
+            // Whose binding changed is as little for a participant to know
+            // as what it holds.
+            .@"chat.bound" => .{ .chat = data.chat, .participant = null, .binding = null },
             .@"node.added" => .{ .node = try tree_zig.project(step.arena, data.node, role) },
+            .@"generation.started" => .{ .generation = data.generation, .chat = data.chat, .as = data.as },
+            .@"generation.delta" => comptime unreachable,
+            .@"generation.finished" => .{ .generation = data.generation, .node = data.node, .cut = data.cut },
+            .@"generation.canceled" => .{ .generation = data.generation, .node = data.node },
             // The words of a provider may name an account, a model, or a
             // limit, which is the operator's to know. Everyone learns the
             // category.
-            .@"generation.failed" => .{
-                .generation = data.generation,
-                .category = data.category,
-                .node = data.node,
-                .message = if (role == .operator) data.message else null,
-            },
-            .@"generation.delta" => comptime unreachable,
-            .@"tree.created",
-            .@"chat.created",
-            .@"chat.moved",
-            .@"generation.started",
-            .@"generation.finished",
-            .@"generation.canceled",
-            => data,
+            .@"generation.failed" => .{ .generation = data.generation, .category = data.category, .node = data.node, .message = null },
         };
     }
 };
@@ -380,6 +390,7 @@ pub fn durable(name: Name) bool {
         .@"tree.created",
         .@"chat.created",
         .@"chat.moved",
+        .@"chat.bound",
         .@"node.added",
         => true,
         .@"generation.started",
@@ -418,6 +429,8 @@ fn sender(name: protocol.command.Name) Sender {
         .@"tree.list",
         .@"tree.open",
         .@"chat.move",
+        // It names what a character knows and how much a request may hold.
+        .@"chat.bind",
         .@"generation.start",
         .@"generation.cancel",
         // The counts of a preview measure what its speaker sees, hidden
@@ -429,6 +442,19 @@ fn sender(name: protocol.command.Name) Sender {
         .@"definition.read",
         .@"definition.delete",
         => .operator,
+    };
+}
+
+/// How a client is told of a refusal.
+pub fn code(refusal: Refusal) protocol.failure.Code {
+    return switch (refusal) {
+        error.Busy => .busy,
+        error.Conflict => .conflict,
+        error.Forbidden => .forbidden,
+        error.Full => .full,
+        error.InvalidParams => .invalid_params,
+        error.NotFound => .not_found,
+        error.Unbound => .unbound,
     };
 }
 

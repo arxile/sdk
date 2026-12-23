@@ -8,6 +8,7 @@ const effects = @import("effects");
 const protocol = @import("protocol");
 
 const Generation = @import("../state/generation.zig").Generation;
+const binding = @import("binding.zig");
 const step_zig = @import("../step.zig");
 const tree_zig = @import("../state/tree.zig");
 const window_zig = @import("../context/window.zig");
@@ -33,14 +34,17 @@ const Outcome = union(enum) {
 
 pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleError!Reply.GenerationStart {
     const kernel = step.kernel;
-    const located = try speakable(step, role, params.chat, params.as, params.budget);
+    const located = try speakable(step, role, params.chat, params.as);
     const tree = located.tree;
 
+    // A command that is given twice is told that it was, whatever became
+    // of the definitions since.
     try step.expectIdle(located.chat, params.expect);
 
     if (tree.nodes.count() >= kernel.limits.nodes or tree.size >= kernel.limits.tree_len) return error.Full;
 
-    const assembled = try assemble(step, tree, located.chat.chat.head, params.as, params.budget);
+    const budget = try binding.expectBound(step, located.chat, params.as);
+    const assembled = try assemble(step, tree, located.chat.head, params.as, budget);
     const id = step.fresh(protocol.id.GenerationId, kernel.generations);
 
     try step.emit(tree, .@"generation.started", .{
@@ -79,7 +83,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
     try step.requests.append(step.arena, .{ .generate = .{
         .generation = id,
         .speaker = params.as,
-        .reply = params.budget.reserve,
+        .reply = budget.reserve,
         .transcript = assembled.turns,
     } });
 
@@ -93,8 +97,9 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
 /// Answers with the window that `start` would send at the head. It is a
 /// read, so a chat that is generating and a tree that is full answer too.
 pub fn preview(step: *Step, role: Role, params: Command.GenerationPreview) HandleError!Reply.GenerationPreview {
-    const located = try speakable(step, role, params.chat, params.as, params.budget);
-    const assembled = try assemble(step, located.tree, located.chat.chat.head, params.as, params.budget);
+    const located = try speakable(step, role, params.chat, params.as);
+    const budget = try binding.expectBound(step, located.chat, params.as);
+    const assembled = try assemble(step, located.tree, located.chat.head, params.as, budget);
 
     return .{
         .first = assembled.first,
@@ -107,21 +112,18 @@ pub fn preview(step: *Step, role: Role, params: Command.GenerationPreview) Handl
     };
 }
 
-/// Finds the chat in which `as` may speak under `budget`.
+/// Finds the chat in which `as` may speak.
 fn speakable(
     step: *Step,
     role: Role,
     chat: protocol.id.ChatId,
     as: ParticipantId,
-    budget: model.Budget,
 ) error{ InvalidParams, NotFound }!step_zig.Located {
     const located = try step.locate(role, chat);
     const speaker = located.tree.participants.get(as) orelse return error.NotFound;
 
     // A human writes; only a character is generated.
     if (speaker.kind != .character) return error.InvalidParams;
-
-    if (!window_zig.valid(budget)) return error.InvalidParams;
 
     return located;
 }

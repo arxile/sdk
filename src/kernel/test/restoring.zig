@@ -38,9 +38,18 @@ fn restoreInto(kernel: *kernel_zig.Kernel, id: TreeId, steps: []const []const Ev
 }
 
 /// A session that leaves one of everything a record can hold: a hidden
-/// part, a reported input, a reply cut short, a branch, and a head that
-/// does not lie on the last node.
+/// part, a reported input, a reply cut short, a branch, a binding in the
+/// place of another, and a head that does not lie on the last node.
 fn play(bench: *Bench, scene: Scene) !void {
+    const book: model.Reference = .{ .definition = .{ .bytes = @splat(1) }, .version = .{ .bytes = @splat(2) } };
+
+    try bench.kernel.know(book.definition, .lorebook, &.{.{ .id = book.version, .parent = null, .created = 1, .name = "Rain" }});
+
+    _ = try bench.reply(operator, scene.bind(scene.ann, null, .{ .human = .{ .lorebooks = &.{book} } }));
+    _ = try bench.reply(operator, scene.bind(scene.bo, (try scene.bound(bench, scene.bo)).seq, .{
+        .character = .{ .lorebooks = &.{book}, .budget = scenes.roomy },
+    }));
+
     const hello = try scene.annSays(bench, "Hello.");
     const finished = try scene.generate(bench, scene.bo);
 
@@ -74,6 +83,11 @@ test "a tree read back is the tree that was written" {
     try again.connect(ann_side, .{ .participant = scene.ann });
     try again.connect(cy_side, .{ .participant = scene.cy });
     try restoreInto(&again.kernel, scene.tree, bench.stored.items);
+
+    // What the state knows of a definition is no part of a tree.
+    for (bench.kernel.definitions.keys()) |id| {
+        try again.kernel.know(id, .lorebook, &.{.{ .id = .{ .bytes = @splat(2) }, .parent = null, .created = 1, .name = "Rain" }});
+    }
 
     try testing.expectEqual(bench.kernel.fingerprint(), again.kernel.fingerprint());
 
@@ -157,6 +171,7 @@ const both: []const model.Participant = &.{
 const created: Body = .{ .@"tree.created" = .{ .participants = both, .root = root } };
 const chatted: Body = .{ .@"chat.created" = .{ .chat = .{ .id = chat_id, .name = "main", .head = root_id } } };
 const added: Body = .{ .@"node.added" = .{ .node = said } };
+const bound: Body = .{ .@"chat.bound" = .{ .chat = chat_id, .participant = ann, .binding = .{ .human = .{} } } };
 const moved: Body = .{ .@"chat.moved" = .{ .chat = chat_id, .head = node_id } };
 
 /// `said` with other values in the fields that `changes` names.
@@ -183,6 +198,15 @@ fn peopled(participants: []const model.Participant) Body {
 
 fn chatNamed(name: []const u8) Body {
     return .{ .@"chat.created" = .{ .chat = .{ .id = chat_id, .name = name, .head = root_id } } };
+}
+
+/// The chat as one that begins with `bindings`.
+fn chatWith(bindings: ?[]const model.Bound) Body {
+    return .{ .@"chat.created" = .{ .chat = .{ .id = chat_id, .name = "main", .head = root_id, .bindings = bindings } } };
+}
+
+fn binding(participant: ?ParticipantId, set: ?model.Binding) Body {
+    return .{ .@"chat.bound" = .{ .chat = chat_id, .participant = participant, .binding = set } };
 }
 
 /// Restores a tree whose records hold `bodies`, numbered from one.
@@ -234,6 +258,21 @@ test "records that no kernel wrote are refused and leave the state as it was" {
         &.{ created, chatted, moved },
         &.{ created, chatted, added, .{ .@"chat.moved" = .{ .chat = strange_chat, .head = node_id } } },
 
+        // What its participants are bound to. The chat is the second record.
+        &.{ created, chatWith(null) },
+        &.{ created, chatWith(&.{.{ .participant = stranger, .seq = 1, .binding = .{ .human = .{} } }}) },
+        &.{ created, chatWith(&.{.{ .participant = ann, .seq = 3, .binding = .{ .human = .{} } }}) },
+        &.{ created, chatWith(&.{
+            .{ .participant = ann, .seq = 1, .binding = .{ .human = .{} } },
+            .{ .participant = ann, .seq = 2, .binding = .{ .human = .{} } },
+        }) },
+        &.{ created, chatted, binding(null, .{ .human = .{} }) },
+        &.{ created, chatted, binding(ann, null) },
+        &.{ created, chatted, binding(stranger, .{ .human = .{} }) },
+        &.{ created, chatted, binding(bo, .{ .human = .{} }) },
+        &.{ created, chatted, binding(bo, .{ .character = .{ .budget = .{ .window = 8, .reserve = 8 } } }) },
+        &.{ created, chatted, .{ .@"chat.bound" = .{ .chat = strange_chat, .participant = ann, .binding = .{ .human = .{} } } } },
+
         // Its nodes.
         &.{ created, chatted, added, added },
         &.{ created, chatted, otherwise(.{ .id = root_id }) },
@@ -266,7 +305,7 @@ test "records that no kernel wrote are refused and leave the state as it was" {
     }
 
     // The bodies the cases are made from are sound themselves.
-    try restoreBodies(&bench.kernel, &.{ created, chatted, added, moved });
+    try restoreBodies(&bench.kernel, &.{ created, chatWith(&.{.{ .participant = ann, .seq = 2, .binding = .{ .human = .{} } }}), added, moved, bound });
     try testing.expectEqual(1, bench.kernel.trees.count());
 }
 

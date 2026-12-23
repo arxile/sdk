@@ -285,11 +285,18 @@ pub const Runtime = struct {
     /// Gives the kernel a command, and answers from the storage what only
     /// the storage can answer. What it yields holds until the next step.
     fn ask(runtime: *Runtime, sent: Input.Sent) storage_zig.ReadError!Output {
-        const output = try runtime.step(.{ .command = sent });
+        // The command is given again for each definition that it names and
+        // the state does not know yet.
+        const lookup = while (true) {
+            const output = try runtime.step(.{ .command = sent });
 
-        const lookup = switch (output.answer.?) {
-            .reply, .refused => return output,
-            .lookup => |lookup| lookup,
+            switch (output.answer.?) {
+                .reply, .refused => return output,
+                .lookup => |lookup| break lookup,
+                .unknown => |unknown| {
+                    if (try runtime.learn(unknown)) |refused| return .{ .answer = .{ .refused = refused } };
+                },
+            }
         };
 
         const storage = &runtime.ports.storage;
@@ -304,16 +311,26 @@ pub const Runtime = struct {
             },
             .definitions => .{ .@"definition.list" = try storage.definitions(arena) },
             .definition => |named| .{ .@"definition.read" = try storage.find(arena, named.definition, named.version) },
-            .versions => |definition| {
-                const known = try storage.index(arena, definition);
-
-                try runtime.kernel.know(definition, known.kind, known.labels);
-
-                return runtime.ask(sent);
-            },
         };
 
         return .{ .answer = .{ .reply = reply } };
+    }
+
+    /// Tells the kernel which versions a definition has. When the storage
+    /// cannot say, the command that names it is refused with what this
+    /// returns.
+    fn learn(runtime: *Runtime, unknown: kernel_zig.Answer.Unknown) Allocator.Error!?Failure {
+        const arena = emptied(&runtime.step_arena);
+
+        const known = runtime.ports.storage.index(arena, unknown.definition) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.NotFound => unknown.absent,
+            else => |other| .{ .code = storage_zig.code(other), .needs = unknown.absent.needs },
+        };
+
+        try runtime.kernel.know(unknown.definition, known.kind, known.labels);
+
+        return null;
     }
 
     /// Brings a tree that is not in the state from the storage. When it
@@ -367,7 +384,7 @@ pub const Runtime = struct {
                 .reply => |accepted| .{ .reply = .{ .id = command.id, .accepted = accepted } },
                 .refused => |refused| .{ .failure = .{ .id = command.id, .refused = refused } },
                 // `ask` answered it from the storage.
-                .lookup => unreachable,
+                .lookup, .unknown => unreachable,
             });
         }
 
@@ -606,6 +623,7 @@ fn endsGeneration(body: protocol.event.Body) ?GenerationId {
         .@"tree.created",
         .@"chat.created",
         .@"chat.moved",
+        .@"chat.bound",
         .@"node.added",
         .@"generation.started",
         .@"generation.delta",

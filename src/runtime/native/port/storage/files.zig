@@ -118,10 +118,12 @@ pub const Files = struct {
 
         if (step.opens()) return files.create(key, step);
 
-        const file = files.dirs.get(key).openFile(io, &name, .{ .mode = .write_only }) catch return error.NotStored;
+        const file = files.dirs.get(key).openFile(io, &name, .{ .mode = .read_write }) catch return error.NotStored;
         defer file.close(io);
 
         const before = file.length(io) catch return error.NotStored;
+
+        files.renew(file, @TypeOf(step).log_form) catch return error.NotStored;
 
         files.write(file, before, step) catch {
             // Part of the step may be in the file, and all of it when the
@@ -130,6 +132,27 @@ pub const Files = struct {
 
             return error.NotStored;
         };
+    }
+
+    /// Gives a file that an older core began the first line of this one, and
+    /// returns once the disk holds it, so that no step stands under an
+    /// opening that an older core would read. When the step is refused after
+    /// that, the new line over old steps is as good.
+    fn renew(files: *Files, file: Io.File, comptime form: log_zig.Form) !void {
+        const opening = comptime form.opening();
+
+        var held: [opening.len]u8 = undefined;
+
+        const line = held[0..try file.readPositionalAll(files.io, &held, 0)];
+
+        if (std.mem.eql(u8, line, opening)) return;
+
+        for (comptime form.openings()) |older| {
+            if (std.mem.eql(u8, line, older)) break;
+        } else return error.UnknownForm;
+
+        try file.writePositionalAll(files.io, opening, 0);
+        try settle(files.io, file);
     }
 
     /// Makes the file of a log with its first step. The file gets its name
@@ -418,6 +441,8 @@ const late: Key = .{ .trees = .{ .bytes = @splat(0x12) } };
 /// given.
 const Opens = struct {
     text: []const u8,
+
+    const log_form: log_zig.Form = .{ .format = "a log", .version = 1 };
 
     fn opens(step: Opens) bool {
         _ = step;

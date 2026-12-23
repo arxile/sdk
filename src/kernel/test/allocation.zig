@@ -30,6 +30,9 @@ const Sweep = enum { none, step, state };
 /// an arena.
 const long: [1 << 16]u8 = @splat('a');
 
+/// The lorebook that Bo is bound to.
+const book: protocol.model.Reference = .{ .definition = .{ .bytes = @splat(1) }, .version = .{ .bytes = @splat(2) } };
+
 const Rig = struct {
     /// The kernel allocates its state from this one.
     state: testing.FailingAllocator,
@@ -110,18 +113,30 @@ const Rig = struct {
         return output.answer.?.reply;
     }
 
+    /// Binds `speaker` to the book and to `budget`, and returns the number
+    /// of the change.
+    fn bind(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId, expect: ?u64, budget: protocol.model.Budget) !u64 {
+        const output = try rig.settle(.{ .command = .{ .connection = operator, .command = .{ .@"chat.bind" = .{
+            .chat = chat,
+            .participant = speaker,
+            .expect = expect,
+            .binding = .{ .character = .{ .lorebooks = &.{book}, .budget = budget } },
+        } } } });
+
+        return output.records[0].seq;
+    }
+
     /// Starts a generation of `speaker` at the head of `chat`.
-    fn start(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId, budget: protocol.model.Budget) !Output {
+    fn start(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId) !Output {
         return rig.settle(.{ .command = .{ .connection = operator, .command = .{ .@"generation.start" = .{
             .chat = chat,
             .expect = rig.head,
             .as = speaker,
-            .budget = budget,
         } } } });
     }
 
     fn generate(rig: *Rig, chat: protocol.id.ChatId, speaker: protocol.id.ParticipantId) !GenerationId {
-        return (try rig.start(chat, speaker, scenes.roomy)).answer.?.reply.@"generation.start".generation;
+        return (try rig.start(chat, speaker)).answer.?.reply.@"generation.start".generation;
     }
 
     fn report(rig: *Rig, generation: GenerationId, item: effects.Item) !void {
@@ -166,6 +181,9 @@ fn scenario(sweep: Sweep) !usize {
     _ = try rig.command(operator, .{ .@"chat.read" = .{ .chat = chat, .limit = 10 } });
     _ = try rig.command(operator, .{ .@"tree.read" = .{ .tree = created.tree } });
 
+    try rig.kernel.know(book.definition, .lorebook, &.{.{ .id = book.version, .parent = null, .created = 1, .name = "Rain" }});
+
+    const wide = try rig.bind(chat, bo, null, scenes.roomy);
     const finished = try rig.generate(chat, bo);
 
     try rig.report(finished, .{ .input = 16 << 10 });
@@ -187,7 +205,8 @@ fn scenario(sweep: Sweep) !usize {
 
     // A window that holds the two short nodes at the head and neither of
     // the long ones before them, so the request is cut.
-    const cut = try rig.start(chat, bo, .{ .window = long.len, .reserve = 16 });
+    const short = try rig.bind(chat, bo, wide, .{ .window = long.len, .reserve = 16 });
+    const cut = try rig.start(chat, bo);
 
     try testing.expectEqual(2, cut.effects[0].generate.transcript.len);
 
@@ -198,15 +217,17 @@ fn scenario(sweep: Sweep) !usize {
     const previewed = (try rig.command(operator, .{ .@"generation.preview" = .{
         .chat = chat,
         .as = bo,
-        .budget = .{ .window = long.len, .reserve = 16 },
     } })).@"generation.preview";
 
     try testing.expectEqual(2, previewed.entered);
 
     // A window that does not hold the node at the head.
-    const overflowed = try rig.start(chat, bo, .{ .window = 2, .reserve = 1 });
+    const none = try rig.bind(chat, bo, short, .{ .window = 2, .reserve = 1 });
+    const overflowed = try rig.start(chat, bo);
 
     try testing.expectEqual(0, overflowed.effects.len);
+
+    _ = try rig.bind(chat, bo, none, scenes.roomy);
 
     _ = try rig.command(operator, .{ .@"chat.move" = .{ .chat = chat, .expect = rig.head, .to = created.root } });
     _ = try rig.settle(.{ .closed = ann_side });
@@ -218,6 +239,8 @@ fn scenario(sweep: Sweep) !usize {
     _ = try rig.settle(.{ .dropped = created.tree });
 
     try testing.expectEqual(0, rig.kernel.trees.count());
+
+    rig.kernel.forget(book.definition);
 
     // A definition with an element to name gets a second version, loses
     // the first, and goes.

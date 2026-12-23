@@ -26,6 +26,50 @@ pub const Chat = struct {
     id: id.ChatId,
     name: []const u8,
     head: id.NodeId,
+    /// At most one for each participant. Null for a receiver that is no
+    /// operator, and for no other: a binding is replaced and never taken
+    /// away.
+    bindings: ?[]const Bound = &.{},
+};
+
+/// Names one version of a definition.
+pub const Reference = struct {
+    definition: id.DefinitionId,
+    version: id.VersionId,
+};
+
+/// What a participant brings to the generations of a chat. It names
+/// versions, so a later one changes nothing until it is bound as well. A
+/// member that is null or empty brings nothing.
+pub const Binding = union(Participant.Kind) {
+    human: Human,
+    character: Character,
+
+    /// Every character may know what a human brings.
+    pub const Human = struct {
+        persona: ?Reference = null,
+        lorebooks: []const Reference = &.{},
+    };
+
+    /// What the character generates with. No other knows it.
+    pub const Character = struct {
+        card: ?Reference = null,
+        /// Beside the one that the card holds. Of entries that are equal,
+        /// those of an earlier book go first.
+        lorebooks: []const Reference = &.{},
+        prompt: ?Reference = null,
+        parameters: ?Reference = null,
+        budget: Budget,
+    };
+};
+
+/// A binding as a chat holds it.
+pub const Bound = struct {
+    participant: id.ParticipantId,
+    /// The number of the change that set it, by which a client that
+    /// replaces it says which one it knows.
+    seq: u64,
+    binding: Binding,
 };
 
 pub const Visibility = union(enum) {

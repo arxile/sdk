@@ -67,8 +67,9 @@ pub const Restore = struct {
             if (record.seq != tree.seq +| 1) return error.Damaged;
 
             switch (record.body) {
-                .@"chat.created" => |data| try addChat(tree, data.chat),
+                .@"chat.created" => |data| try addChat(tree, data.chat, record.seq),
                 .@"chat.moved" => |data| try moveChat(tree, data.chat, data.head),
+                .@"chat.bound" => |data| try bindChat(tree, data, record.seq),
                 .@"node.added" => |data| try addNode(tree, data.node),
                 // A tree is created once, by the first record.
                 .@"tree.created" => return error.Damaged,
@@ -143,13 +144,23 @@ pub const Restore = struct {
         tree.seq = 1;
     }
 
-    fn addChat(tree: *Tree, chat: model.Chat) Error!void {
+    /// `seq` is the number of the change that brought the chat.
+    fn addChat(tree: *Tree, chat: model.Chat, seq: u64) Error!void {
         if (!isText(chat.name) or tree.chats.contains(chat.id)) return error.Damaged;
         if (!tree.nodes.contains(chat.head)) return error.Damaged;
 
         const name = try tree.arena.allocator().dupe(u8, chat.name);
 
-        try tree.chats.put(tree.gpa, chat.id, .{ .chat = .{ .id = chat.id, .name = name, .head = chat.head } });
+        try tree.chats.put(tree.gpa, chat.id, .{ .id = chat.id, .name = name, .head = chat.head });
+
+        const added = tree.chats.getPtr(chat.id).?;
+
+        // Only a receiver that is no operator is told of none.
+        for (chat.bindings orelse return error.Damaged) |bound| {
+            if (bound.seq > seq or added.bindings.contains(bound.participant)) return error.Damaged;
+
+            try setBinding(tree, added, bound);
+        }
     }
 
     fn moveChat(tree: *Tree, id: ChatId, head: NodeId) error{Damaged}!void {
@@ -157,26 +168,47 @@ pub const Restore = struct {
 
         if (!tree.nodes.contains(head)) return error.Damaged;
 
-        moved.chat.head = head;
+        moved.head = head;
+    }
+
+    /// `seq` is the number of the change that set the binding.
+    fn bindChat(tree: *Tree, data: Body.ChatBound, seq: u64) Error!void {
+        const chat = tree.chats.getPtr(data.chat) orelse return error.Damaged;
+
+        try setBinding(tree, chat, .{
+            .participant = data.participant orelse return error.Damaged,
+            .seq = seq,
+            .binding = data.binding orelse return error.Damaged,
+        });
+    }
+
+    fn setBinding(tree: *Tree, chat: *Tree.Chat, bound: model.Bound) Error!void {
+        const participant = tree.participants.get(bound.participant) orelse return error.Damaged;
+
+        if (!try tree_zig.soundBinding(tree.gpa, participant.kind, bound.binding)) return error.Damaged;
+
+        try chat.bindings.ensureUnusedCapacity(tree.gpa, 1);
+
+        chat.bind(tree.gpa, try tree_zig.own(tree.gpa, bound));
     }
 
     fn addNode(tree: *Tree, node: model.Node) Error!void {
         if (!sound(tree, node)) return error.Damaged;
 
-        const copy = try tree_zig.copyParts(tree.arena.allocator(), node.parts);
+        const parts = try tree_zig.own(tree.arena.allocator(), node.parts);
 
         try tree.nodes.put(tree.gpa, node.id, .{
             .id = node.id,
             .parent = node.parent,
             .author = node.author,
-            .parts = copy.parts,
+            .parts = parts.value,
             .created = node.created,
             .origin = node.origin,
             .incomplete = node.incomplete,
             .provenance = node.provenance,
         });
 
-        tree.size += copy.size;
+        tree.size += tree_zig.textLen(node.parts);
     }
 
     /// Whether `node` may join the tree: it is new, all it names is there,

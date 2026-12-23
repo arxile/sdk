@@ -2,15 +2,19 @@
 
 //! A tree in memory: its participants, its nodes, and its chats. A node
 //! does not change once it is added. The arena of the tree owns what the
-//! nodes, the participants, and the chats hold, and frees it at once. The
-//! containers themselves grow, and an arena gives back nothing that was
-//! outgrown, so they take their memory from the allocator of the kernel.
+//! nodes and the participants hold and the names of the chats, and frees
+//! it at once. The containers themselves grow, a binding is replaced, and
+//! an arena gives back nothing that was outgrown, so they take their
+//! memory from the allocator of the kernel.
 
 const std = @import("std");
 const protocol = @import("protocol");
 
+const window = @import("../context/window.zig");
+
 const Allocator = std.mem.Allocator;
 const ChatId = protocol.id.ChatId;
+const DefinitionId = protocol.id.DefinitionId;
 const GenerationId = protocol.id.GenerationId;
 const NodeId = protocol.id.NodeId;
 const ParticipantId = protocol.id.ParticipantId;
@@ -33,7 +37,12 @@ pub const Tree = struct {
     chats: std.array_hash_map.Auto(ChatId, Chat) = .empty,
 
     pub const Chat = struct {
-        chat: model.Chat,
+        id: ChatId,
+        name: []const u8,
+        head: NodeId,
+        /// In the order in which the participants were first bound. The
+        /// allocator of the kernel holds each.
+        bindings: std.array_hash_map.Auto(ParticipantId, Owned(model.Bound)) = .empty,
         state: State = .idle,
 
         pub const State = union(enum) {
@@ -42,6 +51,32 @@ pub const Tree = struct {
             /// until the generation ends.
             generating: GenerationId,
         };
+
+        fn deinit(chat: *Chat, gpa: Allocator) void {
+            for (chat.bindings.values()) |held| gpa.free(held.block);
+
+            chat.bindings.deinit(gpa);
+        }
+
+        /// Puts a binding in the place of the one that its participant
+        /// has. There is room for it.
+        pub fn bind(chat: *Chat, gpa: Allocator, held: Owned(model.Bound)) void {
+            const entry = chat.bindings.getOrPutAssumeCapacity(held.value.participant);
+
+            if (entry.found_existing) gpa.free(entry.value_ptr.block);
+
+            entry.value_ptr.* = held;
+        }
+
+        /// The chat as an operator sees it. The list of the bindings lives
+        /// in `arena`, and the rest in the state.
+        pub fn whole(chat: *const Chat, arena: Allocator) Allocator.Error!model.Chat {
+            const bindings = try arena.alloc(model.Bound, chat.bindings.count());
+
+            for (chat.bindings.values(), bindings) |held, *bound| bound.* = held.value;
+
+            return .{ .id = chat.id, .name = chat.name, .head = chat.head, .bindings = bindings };
+        }
     };
 
     /// A tree of its root alone. The kernel and the generations point at the
@@ -68,6 +103,8 @@ pub const Tree = struct {
 
     pub fn destroy(tree: *Tree) void {
         const gpa = tree.gpa;
+
+        for (tree.chats.values()) |*chat| chat.deinit(gpa);
 
         tree.chats.deinit(gpa);
         tree.nodes.deinit(gpa);
@@ -138,92 +175,219 @@ pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.E
     };
 }
 
-/// The parts of a node in memory that a tree owns.
-pub const Copy = struct {
-    parts: []const model.Part,
-    /// The bytes of text in the parts.
-    size: usize,
-    /// The one allocation the parts and all they point to lie in.
-    block: []u8,
-};
+/// The chat as `role` sees it. What a participant generates with is the
+/// operator's to know: a card holds what its character knows and another
+/// must not, and whoever knows a budget could take the size of a hidden
+/// part out of an overflow.
+pub fn projectChat(chat: model.Chat, role: model.Role) model.Chat {
+    return .{
+        .id = chat.id,
+        .name = chat.name,
+        .head = chat.head,
+        .bindings = switch (role) {
+            .operator => chat.bindings,
+            .participant => null,
+        },
+    };
+}
 
-/// Copies the parts and everything they point to into one allocation. A
-/// node that never joins its tree is then given back whole, because an
-/// arena takes back only the allocation it made last.
-pub fn copyParts(owned: Allocator, parts: []const model.Part) Allocator.Error!Copy {
-    // The array of the parts lies first and may need padding to its
-    // alignment. What follows it is bytes and needs none.
-    comptime std.debug.assert(@alignOf(ParticipantId) == 1);
+/// Whether `binding` can be that of a participant of `kind`. Whether its
+/// versions exist only the storage knows.
+pub fn soundBinding(gpa: Allocator, kind: model.Participant.Kind, binding: model.Binding) Allocator.Error!bool {
+    if (binding != kind) return false;
 
-    var len: usize = @alignOf(model.Part) - 1 + parts.len * @sizeOf(model.Part);
-    var size: usize = 0;
+    const lorebooks = switch (binding) {
+        .human => |human| human.lorebooks,
+        .character => |character| if (window.valid(character.budget)) character.lorebooks else return false,
+    };
+
+    var books: std.array_hash_map.Auto(DefinitionId, void) = .empty;
+    defer books.deinit(gpa);
+
+    try books.ensureTotalCapacity(gpa, lorebooks.len);
+
+    // A book that is bound twice would say everything twice.
+    for (lorebooks) |lorebook| {
+        if (books.getOrPutAssumeCapacity(lorebook.definition).found_existing) return false;
+    }
+
+    return true;
+}
+
+/// The bytes of text in the parts of a node.
+pub fn textLen(parts: []const model.Part) usize {
+    var len: usize = 0;
 
     for (parts) |part| {
-        switch (part.visibility) {
-            .all => {},
-            .only => |allowed| len += allowed.len * @sizeOf(ParticipantId),
-        }
-
         switch (part.content) {
-            .text => |text| {
-                len += text.len;
-                size += text.len;
-            },
+            .text => |text| len += text.len,
         }
     }
 
-    const block = try owned.alloc(u8, len);
-    errdefer owned.free(block);
+    return len;
+}
+
+/// A value of the protocol whose memory is its own.
+pub fn Owned(comptime T: type) type {
+    return struct {
+        value: T,
+        /// The one allocation that holds all the value points to.
+        block: []u8,
+    };
+}
+
+/// Copies what `value` points to into one allocation. A copy that is not
+/// needed after all is then given back whole, because an arena takes back
+/// only the allocation it made last.
+pub fn own(allocator: Allocator, value: anytype) Allocator.Error!Owned(@TypeOf(value)) {
+    const block = try allocator.alloc(u8, reach(value));
+    errdefer allocator.free(block);
 
     var carved: std.heap.FixedBufferAllocator = .init(block);
 
-    const within = carved.allocator();
-    const copies = try within.alloc(model.Part, parts.len);
+    return .{ .value = try copy(carved.allocator(), value), .block = block };
+}
 
-    for (parts, copies) |part, *copy| {
-        copy.* = .{
-            .visibility = switch (part.visibility) {
-                .all => .all,
-                .only => |allowed| .{ .only = try within.dupe(ParticipantId, allowed) },
-            },
-            .content = switch (part.content) {
-                .text => |text| .{ .text = try within.dupe(u8, text) },
-            },
-        };
+/// The most bytes that `copy` takes for `value`, those that align a slice
+/// included.
+fn reach(value: anytype) usize {
+    var len: usize = 0;
+
+    switch (@typeInfo(@TypeOf(value))) {
+        .optional => if (value) |present| {
+            len = reach(present);
+        },
+        .pointer => |info| {
+            len = @alignOf(info.child) - 1 + value.len * @sizeOf(info.child);
+
+            if (info.child != u8) {
+                for (value) |element| len += reach(element);
+            }
+        },
+        .@"struct" => |info| inline for (info.field_names) |name| {
+            len += reach(@field(value, name));
+        },
+        .@"union" => switch (value) {
+            inline else => |payload| len = reach(payload),
+        },
+        else => {},
     }
 
-    return .{ .parts = copies, .size = size, .block = block };
+    return len;
+}
+
+fn copy(within: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
+    const T = @TypeOf(value);
+
+    switch (@typeInfo(T)) {
+        .optional => return if (value) |present| try copy(within, present) else null,
+        .pointer => |info| {
+            if (info.child == u8) return within.dupe(u8, value);
+
+            const elements = try within.alloc(info.child, value.len);
+
+            for (value, elements) |element, *made| made.* = try copy(within, element);
+
+            return elements;
+        },
+        .@"struct" => |info| {
+            var made = value;
+
+            inline for (info.field_names) |name| @field(made, name) = try copy(within, @field(value, name));
+
+            return made;
+        },
+        .@"union" => switch (value) {
+            inline else => |payload, tag| return @unionInit(T, @tagName(tag), try copy(within, payload)),
+        },
+        else => return value,
+    }
 }
 
 const testing = std.testing;
 
-test "the parts of a node are copied into one allocation, which an arena takes back" {
+test "a value is copied into one allocation, which an arena takes back" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
     const author: ParticipantId = .{ .bytes = @splat(1) };
 
-    const parts = [_]model.Part{
+    const parts: []const model.Part = &.{
         .{ .visibility = .{ .only = &.{author} }, .content = .{ .text = "a thought" } },
         .{ .visibility = .all, .content = .{ .text = "Hello." } },
     };
 
-    const first = try copyParts(arena.allocator(), &parts);
+    const first = try own(arena.allocator(), parts);
 
-    try testing.expectEqual(15, first.size);
-    try testing.expectEqualStrings("a thought", first.parts[0].content.text);
-    try testing.expectEqual(author, first.parts[0].visibility.only[0]);
-    try testing.expectEqualStrings("Hello.", first.parts[1].content.text);
+    try testing.expectEqualDeep(parts, first.value);
+    try testing.expectEqual(15, textLen(first.value));
 
     // The copy shares nothing with its source.
-    try testing.expect(first.parts[0].content.text.ptr != parts[0].content.text.ptr);
+    try testing.expect(first.value.ptr != parts.ptr);
+    try testing.expect(first.value[0].visibility.only.ptr != parts[0].visibility.only.ptr);
+    try testing.expect(first.value[0].content.text.ptr != parts[0].content.text.ptr);
 
     arena.allocator().free(first.block);
 
     // The next copy lies where the one given back lay.
-    const second = try copyParts(arena.allocator(), &parts);
+    const second = try own(arena.allocator(), parts);
 
     try testing.expectEqual(first.block.ptr, second.block.ptr);
+}
+
+test "a copy finds room for lists that lie behind bytes, wherever its memory begins" {
+    const reference: model.Reference = .{ .definition = .{ .bytes = @splat(2) }, .version = .{ .bytes = @splat(3) } };
+    const budget: model.Budget = .{ .window = 8, .reserve = 1 };
+
+    const chat: model.Chat = .{
+        .id = .{ .bytes = @splat(1) },
+        .name = "a name of no even length",
+        .head = .{ .bytes = @splat(1) },
+        .bindings = &.{
+            .{ .participant = .{ .bytes = @splat(4) }, .seq = 3, .binding = .{ .character = .{
+                .card = reference,
+                .lorebooks = &.{ reference, reference, reference },
+                .budget = budget,
+            } } },
+            .{ .participant = .{ .bytes = @splat(5) }, .seq = 7, .binding = .{ .human = .{ .lorebooks = &.{reference} } } },
+        },
+    };
+
+    // An allocation of bytes may begin at any address.
+    for (0..@alignOf(model.Bound)) |offset| {
+        var memory: [1024]u8 align(@alignOf(model.Bound)) = undefined;
+        var fixed: std.heap.FixedBufferAllocator = .init(memory[offset..]);
+
+        const owned = try own(fixed.allocator(), chat);
+
+        try testing.expectEqualDeep(chat, owned.value);
+    }
+}
+
+test "a binding is of the kind of its participant, has room for a history, and names a book once" {
+    const book: model.Reference = .{ .definition = .{ .bytes = @splat(2) }, .version = .{ .bytes = @splat(3) } };
+    const later: model.Reference = .{ .definition = book.definition, .version = .{ .bytes = @splat(4) } };
+    const other: model.Reference = .{ .definition = .{ .bytes = @splat(5) }, .version = book.version };
+    const budget: model.Budget = .{ .window = 8, .reserve = 1 };
+
+    const cases = [_]struct { bool, model.Participant.Kind, model.Binding }{
+        .{ true, .human, .{ .human = .{} } },
+        .{ true, .human, .{ .human = .{ .persona = book, .lorebooks = &.{ book, other } } } },
+        .{ false, .human, .{ .human = .{ .lorebooks = &.{ book, other, later } } } },
+        .{ false, .human, .{ .character = .{ .budget = budget } } },
+        .{ true, .character, .{ .character = .{ .budget = budget } } },
+        .{ false, .character, .{ .character = .{ .budget = .{ .window = 8, .reserve = 8 } } } },
+        .{ false, .character, .{ .character = .{ .lorebooks = &.{ book, book }, .budget = budget } } },
+        .{ false, .character, .{ .human = .{} } },
+    };
+
+    for (cases, 0..) |case, index| {
+        errdefer std.debug.print("case {d}\n", .{index});
+
+        const expected, const kind, const binding = case;
+
+        try testing.expectEqual(expected, try soundBinding(testing.allocator, kind, binding));
+    }
 }
 
 test "what is hidden in a node and what its provenance tells reach its author and an operator alone" {

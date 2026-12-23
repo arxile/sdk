@@ -48,9 +48,26 @@ pub const Form = struct {
     /// protocol.
     version: u32,
 
-    pub fn write(form: Form, writer: *Io.Writer) Io.Writer.Error!void {
-        try std.json.Stringify.value(form, .{}, writer);
-        try writer.writeByte('\n');
+    /// The first line of a log that begins now, with its end.
+    pub fn opening(comptime form: Form) []const u8 {
+        return form.openings()[form.version - 1];
+    }
+
+    /// The first line of each version that this core reads, from the first
+    /// to its own. They are of one length, since a file of an older version
+    /// is given the newest in its place.
+    pub fn openings(comptime form: Form) [form.version][]const u8 {
+        var lines: [form.version][]const u8 = undefined;
+
+        for (&lines, 1..) |*line, version| {
+            const older: Form = .{ .format = form.format, .version = version };
+
+            line.* = std.fmt.comptimePrint("{f}\n", .{std.json.fmt(older, .{})});
+
+            if (line.len != lines[0].len) @compileError("a file of `" ++ form.format ++ "` has no room for a longer first line");
+        }
+
+        return lines;
     }
 
     /// Fails the build when `now`, the shape of what the log holds, is not
@@ -62,14 +79,17 @@ pub const Form = struct {
     }
 
     /// Takes the first line, which has to be of this form.
-    pub fn expect(form: Form, arena: Allocator, lines: *Lines) ReadError!void {
+    pub fn expect(comptime form: Form, arena: Allocator, lines: *Lines) ReadError!void {
         const line = try lines.next() orelse return error.Damaged;
+
+        for (comptime form.openings()) |known| {
+            if (std.mem.eql(u8, line, known[0 .. known.len - 1])) return;
+        }
 
         // A newer version may say more in its first line.
         const opened = try parse(Form, arena, line, .{ .ignore_unknown_fields = true });
 
-        if (!std.mem.eql(u8, opened.format, form.format) or opened.version == 0) return error.Damaged;
-        if (opened.version > form.version) return error.Newer;
+        return if (std.mem.eql(u8, opened.format, form.format) and opened.version > form.version) error.Newer else error.Damaged;
     }
 };
 

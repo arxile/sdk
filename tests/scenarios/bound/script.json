@@ -1,0 +1,10 @@
+[
+  [
+    {"send": {"delta": {"part": 0, "hidden": false, "text": "Good morning."}}},
+    {"send": {"finished": {}}}
+  ],
+  [
+    {"send": {"delta": {"part": 0, "hidden": false, "text": "Good evening."}}},
+    {"send": {"finished": {}}}
+  ]
+]

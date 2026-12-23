@@ -60,15 +60,15 @@ pub fn treeCreate(step: *Step, params: Command.TreeCreate) HandleError!Reply.Tre
         });
     }
 
-    const chat: model.Chat = .{
+    const chat: Tree.Chat = .{
         .id = step.fresh(protocol.id.ChatId, kernel.chats),
         .name = try owned.dupe(u8, params.chat),
         .head = tree.root,
     };
 
-    try tree.chats.put(tree.gpa, chat.id, .{ .chat = chat });
+    try tree.chats.put(tree.gpa, chat.id, chat);
     try step.emit(tree, .@"tree.created", .{ .participants = tree.participants.values(), .root = tree.node(tree.root) });
-    try step.emit(tree, .@"chat.created", .{ .chat = chat });
+    try step.emit(tree, .@"chat.created", .{ .chat = try chat.whole(step.arena) });
     try kernel.adopt(tree);
 
     step.commit(tree);
@@ -121,7 +121,7 @@ pub fn treeRead(step: *Step, role: Role, params: Command.TreeRead) HandleError!R
 
     const chats = try step.arena.alloc(model.Chat, tree.chats.count());
 
-    for (tree.chats.values(), chats) |source, *chat| chat.* = source.chat;
+    for (tree.chats.values(), chats) |*source, *chat| chat.* = tree_zig.projectChat(try source.whole(step.arena), role);
 
     return .{ .participants = tree.participants.values(), .chats = chats };
 }
@@ -133,7 +133,7 @@ pub fn chatRead(step: *Step, role: Role, params: Command.ChatRead) HandleError!R
     const limit: usize = @min(params.limit, step.kernel.limits.read);
 
     var nodes: std.ArrayList(model.Node) = .empty;
-    var at: ?NodeId = located.chat.chat.head;
+    var at: ?NodeId = located.chat.head;
 
     while (at) |id| : (at = located.tree.node(id).parent) {
         if (nodes.items.len == limit) break;
@@ -152,11 +152,11 @@ pub fn chatMove(step: *Step, role: Role, params: Command.ChatMove) HandleError!R
     try step.expectIdle(located.chat, params.expect);
 
     // A move to the head changes nothing and tells nothing.
-    if (located.chat.chat.head.eql(params.to)) return .{};
+    if (located.chat.head.eql(params.to)) return .{};
 
     try step.emit(located.tree, .@"chat.moved", .{ .chat = params.chat, .head = params.to });
 
-    located.chat.chat.head = params.to;
+    located.chat.head = params.to;
     step.commit(located.tree);
 
     return .{};

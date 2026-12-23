@@ -153,7 +153,8 @@ const Client = struct {
     }
 };
 
-/// A tree with a human, Ann, and a character, Bo, made by an operator.
+/// A tree with a human, Ann, and a character, Bo, made by an operator, in
+/// whose chat Bo is bound to the roomy budget.
 const Scene = struct {
     root: []const u8,
     chat: []const u8,
@@ -171,23 +172,37 @@ const Scene = struct {
 
         const participants = (try get(created, &.{"participants"})).array.items;
 
-        return .{
+        const scene: Scene = .{
             .root = (try get(created, &.{"root"})).string,
             .chat = (try get(created, &.{"chat"})).string,
             .ann = participants[0].string,
             .bo = participants[1].string,
         };
+
+        _ = try result(try scene.bind(operator, scene.bo, null, .{ .character = .{ .budget = roomy } }));
+
+        return scene;
+    }
+
+    /// Binds `participant`, whose binding the change `expect` set.
+    fn bind(scene: Scene, operator: *Client, participant: []const u8, expect: ?i64, binding: anytype) ![]const Value {
+        return operator.call("chat.bind", .{
+            .chat = scene.chat,
+            .participant = participant,
+            .expect = expect,
+            .binding = binding,
+        });
+    }
+
+    /// Starts a generation as Bo at `head`.
+    fn start(scene: Scene, operator: *Client, head: []const u8) ![]const Value {
+        return operator.call("generation.start", .{ .chat = scene.chat, .expect = head, .as = scene.bo });
     }
 
     /// Starts a generation as Bo at `head` and carries it forward.
     /// Returns its id and the lines that followed its start.
     fn generate(scene: Scene, operator: *Client, head: []const u8) !struct { []const u8, []const Value } {
-        const started = try result(try operator.call("generation.start", .{
-            .chat = scene.chat,
-            .expect = head,
-            .as = scene.bo,
-            .budget = roomy,
-        }));
+        const started = try result(try scene.start(operator, head));
 
         try operator.bench.runtime.pump();
 
@@ -342,8 +357,9 @@ test "a streamed generation reaches each client as it may see it" {
         }
     }
 
-    // The tree, the chat, and twice a node and the move of the head to it.
-    try testing.expectEqual(6, seq);
+    // The tree, the chat, the binding, and twice a node and the move of the
+    // head to it.
+    try testing.expectEqual(7, seq);
 }
 
 test "a generation that cannot go on fails by the kind of its fault" {
@@ -575,7 +591,7 @@ test "a generation whose end the storage does not take is over, and leaves no no
     }
 
     // Two changes were counted for the tree and none for its clients.
-    for (followed) |line| try testing.expectEqual(2, (try get(line, &.{ "params", "seq" })).integer);
+    for (followed) |line| try testing.expectEqual(3, (try get(line, &.{ "params", "seq" })).integer);
 
     try testing.expectEqual(before, bench.runtime.kernel.fingerprint());
     try testing.expectEqual(0, bench.runtime.calls.count());
@@ -724,6 +740,96 @@ test "a definition outlives the runtime layer, and its versions are told to the 
     try testing.expectEqualStrings("not_found", try code(try operator.call("definition.delete", .{ .definition = definition })));
 }
 
+test "a chat outlives the runtime layer with what it is bound to, and says which version it lacks" {
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+
+    const arena = arena_state.allocator();
+    const Reference = struct { definition: []const u8, version: []const u8 };
+
+    // A card, a persona, and a lorebook.
+    var references: [3]Reference = undefined;
+    var scene: Scene = undefined;
+    var tree: []const u8 = undefined;
+    var chats: []const u8 = undefined;
+
+    {
+        var bench: Bench = .init(.{ .storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") } });
+        defer bench.deinit();
+
+        var operator: Client = try .open(&bench, .operator);
+
+        const made = try Scene.set(&operator);
+
+        inline for (@typeInfo(Scene).@"struct".field_names) |name| @field(scene, name) = try arena.dupe(u8, @field(made, name));
+
+        inline for (.{ .{ .card = Empty{} }, .{ .persona = Empty{} }, .{ .lorebook = Empty{} } }, &references) |body, *reference| {
+            const put = try result(try operator.call("definition.put", .{ .name = "One", .body = body }));
+
+            reference.* = .{
+                .definition = try arena.dupe(u8, (try get(put, &.{"definition"})).string),
+                .version = try arena.dupe(u8, (try get(put, &.{"version"})).string),
+            };
+        }
+
+        _ = try result(try scene.bind(&operator, scene.bo, 3, .{ .character = .{ .card = references[0], .budget = roomy } }));
+
+        const listed = try result(try operator.call("tree.list", Empty{}));
+
+        tree = try arena.dupe(u8, (try get((try get(listed, &.{"trees"})).array.items[0], &.{"tree"})).string);
+        chats = try std.json.Stringify.valueAlloc(arena, try get(try result(try operator.call("tree.read", .{ .tree = tree })), &.{"chats"}), .{});
+    }
+
+    const script = [_]transport.Answer{&.{ delta(0, .open, "Good morning."), .{ .chunk = "{\"finished\":{}}\n" } }};
+
+    var bench: Bench = .init(.{ .storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, .script = &script });
+    defer bench.deinit();
+
+    var operator: Client = try .open(&bench, .operator);
+
+    _ = try result(try operator.call("tree.open", .{ .tree = tree }));
+
+    const read = try result(try operator.call("tree.read", .{ .tree = tree }));
+
+    try testing.expectEqualStrings(chats, try std.json.Stringify.valueAlloc(arena, try get(read, &.{"chats"}), .{}));
+
+    // Two definitions that the state does not know, in one command.
+    const bound = try scene.bind(&operator, scene.ann, null, .{ .human = .{ .persona = references[1], .lorebooks = .{references[2]} } });
+    const seq = (try get(bound[0], &.{ "params", "seq" })).integer;
+
+    _ = try result(bound);
+
+    _, const done = try scene.generate(&operator, scene.root);
+    const head = (try get((try events(arena, done, .@"node.added"))[0], &.{ "node", "id" })).string;
+
+    // The storage has one that it cannot read, and then none.
+    const definitions = bench.runtime.ports.storage.files.dirs.get(.definitions);
+    const file = try std.mem.concat(arena, u8, &.{ references[1].definition, ".jsonl" });
+
+    try definitions.writeFile(io, .{ .sub_path = file, .data = "nonsense\n" });
+    bench.runtime.kernel.forget(try .fromText(references[1].definition));
+
+    try expectLacks(references[1].version, "damaged", try scene.start(&operator, head));
+
+    try definitions.deleteFile(io, file);
+
+    try expectLacks(references[1].version, "unbound", try scene.start(&operator, head));
+    try expectLacks(references[1].version, "not_found", try scene.bind(&operator, scene.ann, seq, .{ .human = .{ .persona = references[1] } }));
+}
+
+/// The command was refused with `expected`, for want of `version`.
+fn expectLacks(version: []const u8, expected: []const u8, lines: []const Value) !void {
+    const data = try get(try response(lines), &.{ "error", "data" });
+
+    try testing.expectEqualStrings(expected, (try get(data, &.{"code"})).string);
+    try testing.expectEqualStrings(version, (try get(data, &.{ "needs", "version" })).string);
+}
+
 test "a version that the storage does not take is refused, and nobody hears of it" {
     var bench: Bench = .init(.{});
     defer bench.deinit();
@@ -769,7 +875,7 @@ test "a tree that cannot be opened is refused by the reason" {
     var operator: Client = try .open(&bench, .operator);
 
     try trees.writeFile(io, .{ .sub_path = "12121212-1212-1212-1212-121212121212.jsonl", .data = "nonsense\n" });
-    try trees.writeFile(io, .{ .sub_path = "13131313-1313-1313-1313-131313131313.jsonl", .data = "{\"format\":\"arxile.tree\",\"version\":2}\n" });
+    try trees.writeFile(io, .{ .sub_path = "13131313-1313-1313-1313-131313131313.jsonl", .data = "{\"format\":\"arxile.tree\",\"version\":3}\n" });
 
     const cases = [_]struct { []const u8, []const u8 }{
         .{ "11111111-1111-1111-1111-111111111111", "not_found" },
@@ -942,12 +1048,7 @@ fn sweepAnswer(run: usize) !Tally {
 
         const scene = try Scene.set(&operator);
 
-        _ = try result(try operator.call("generation.start", .{
-            .chat = scene.chat,
-            .expect = scene.root,
-            .as = scene.bo,
-            .budget = roomy,
-        }));
+        _ = try result(try scene.start(&operator, scene.root));
 
         faults.countdown = countdown;
 
@@ -1023,12 +1124,7 @@ test "a generation whose call cannot begin ends as an internal failure" {
 
         faults.countdown = countdown;
 
-        const followed = try operator.call("generation.start", .{
-            .chat = scene.chat,
-            .expect = scene.root,
-            .as = scene.bo,
-            .budget = roomy,
-        });
+        const followed = try scene.start(&operator, scene.root);
 
         faults.countdown = null;
 
@@ -1278,12 +1374,14 @@ test "an answer is read in the format its request was written in" {
 
 /// What a client sends to a runtime layer whose clock starts at `began` and
 /// whose entropy is that of `seed`: a tree, a turn of Ann, and a generation
-/// as Bo. The ids follow from both, so the commands can name them.
+/// as Bo, who is bound to a budget. The ids follow from both, so the
+/// commands can name them.
 const asked =
     \\{"jsonrpc":"2.0","id":1,"method":"hello","params":{"versions":[0]}}
     \\{"jsonrpc":"2.0","id":2,"method":"tree.create","params":{"participants":[{"kind":"human","name":"Ann"},{"kind":"character","name":"Bo"}],"chat":"main"}}
     \\{"jsonrpc":"2.0","id":3,"method":"node.append","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6802-7223-b604-aa90bab2c77d","author":"018bcfe5-6802-7607-9693-6dfb8ee6c11b","parts":[{"visibility":{"all":{}},"content":{"text":"Hello."}}]}}
-    \\{"jsonrpc":"2.0","id":4,"method":"generation.start","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6803-7e44-9938-abf39baa97e9","as":"018bcfe5-6802-7d17-b151-fa1e527793bb","budget":{"window":8192,"reserve":1024}}}
+    \\{"jsonrpc":"2.0","id":4,"method":"chat.bind","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","participant":"018bcfe5-6802-7d17-b151-fa1e527793bb","binding":{"character":{"budget":{"window":8192,"reserve":1024}}}}}
+    \\{"jsonrpc":"2.0","id":5,"method":"generation.start","params":{"chat":"018bcfe5-6802-7aff-8b3b-b02d9d1fb343","expect":"018bcfe5-6803-7e44-9938-abf39baa97e9","as":"018bcfe5-6802-7d17-b151-fa1e527793bb"}}
     \\
 ;
 
@@ -1297,7 +1395,7 @@ test "a call beyond the bound of the host fails its generation as unavailable" {
 
     const lines = try bench.serveAsked();
 
-    try testing.expect(std.mem.find(u8, lines, "\"id\":4,\"result\":{\"generation\":") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"id\":5,\"result\":{\"generation\":") != null);
     try testing.expect(std.mem.find(u8, lines, "\"method\":\"generation.failed\"") != null);
     try testing.expect(std.mem.find(u8, lines, "\"category\":\"unavailable\"") != null);
     try testing.expectEqual(0, bench.runtime.calls.count());
@@ -1331,7 +1429,7 @@ test "a call that would leave its endpoint fails its generation as internal, and
 
     const lines = try bench.serveAsked();
 
-    try testing.expect(std.mem.find(u8, lines, "\"id\":4,\"result\":{\"generation\":") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"id\":5,\"result\":{\"generation\":") != null);
     try testing.expect(std.mem.find(u8, lines, "\"category\":\"internal\"") != null);
     try testing.expectEqual(0, bench.runtime.calls.count());
     try testing.expect(!bench.runtime.calling());
@@ -1357,7 +1455,7 @@ test "a generation is carried to a provider over HTTP and back" {
     // generation, and the client is served until its answer has arrived.
     const lines = try bench.serveAsked();
 
-    try testing.expect(std.mem.find(u8, lines, "\"id\":4,\"result\":{\"generation\":") != null);
+    try testing.expect(std.mem.find(u8, lines, "\"id\":5,\"result\":{\"generation\":") != null);
     try testing.expect(std.mem.find(u8, lines, "\"text\":\"She is early.\"") != null);
     try testing.expect(std.mem.find(u8, lines, "\"text\":\"Good morning.\"") != null);
     try testing.expect(std.mem.find(u8, lines, "\"input\":{\"estimate\":31,\"reported\":42}") != null);

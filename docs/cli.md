@@ -30,6 +30,7 @@ Without `--endpoint` the client calls nobody, and a generation is answered from 
 - The files and the directories the client creates are open to their owner alone. They are not encrypted: whoever can read the disk can read every chat.
 - A file is lines of JSON. The first names the format and its version. Each of the others holds one version of a definition, or the changes that one step made to a tree, in the form of the events that told of them. A line is on the disk before any client hears of its changes.
 - A version that is removed leaves its file, which is written anew without it.
+- A file of an earlier version of its format is read as it is. The next change that goes into it gives it the current version, which an earlier build refuses as `newer`.
 - A last line that was not written to its end is cut off when the file is next read. A file that is damaged in another place is refused as `damaged`, one of a later version as `newer`, and neither is changed.
 
 ## A provider
@@ -58,7 +59,7 @@ The address of an endpoint ends where the path of its format begins: `https://ap
 
 - The address is `https`, or `http` to the machine itself.
 - The key is read from the environment and is never an argument. An endpoint that asks for none is given none.
-- A call carries the history of the chat as its speaker sees it, the model, and the `reserve` of the budget as the limit of the reply. The thoughts of the speaker stay out of it.
+- A call carries the history of the chat as its speaker sees it, the model, and the `reserve` of the budget that the speaker is bound to as the limit of the reply. The thoughts of the speaker stay out of it.
 - A history that ends with a reply of the speaker is closed with a turn that asks for the next message, or to continue when that reply was cut short. With `--quirk prefill` a reply that was cut short ends the request instead, without the whitespace at its end.
 - A text of whitespace alone is not sent, since a provider may refuse it.
 - A history of which the call carries nothing, an empty chat among them, is opened with a turn that asks to begin.

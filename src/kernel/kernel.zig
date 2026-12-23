@@ -66,6 +66,8 @@ pub const Limits = struct {
     elements: usize = 1 << 18,
     /// The versions of one definition.
     versions: usize = 1024,
+    /// The versions that the bindings of one chat name together.
+    references: usize = 256,
 };
 
 pub const Input = struct {
@@ -102,6 +104,16 @@ pub const Answer = union(enum) {
     refused: protocol.failure.Failure,
     /// The command is allowed, and only the storage can answer it.
     lookup: Lookup,
+    /// Which versions a definition has is not in the state. The kernel is
+    /// told with `know` and is then given the same command again.
+    unknown: Unknown,
+
+    pub const Unknown = struct {
+        definition: protocol.id.DefinitionId,
+        /// What the command is refused with when the storage has no such
+        /// definition.
+        absent: protocol.failure.Failure,
+    };
 
     pub const Lookup = union(enum) {
         /// The trees the storage holds.
@@ -112,9 +124,6 @@ pub const Answer = union(enum) {
         definitions,
         /// A version of a definition, with its body.
         definition: protocol.command.Command.DefinitionRead,
-        /// Which versions a definition has. The kernel is told with `know`
-        /// and is then given the same command again.
-        versions: protocol.id.DefinitionId,
     };
 };
 

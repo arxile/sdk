@@ -10,6 +10,7 @@ pub const Name = enum {
     @"tree.created",
     @"chat.created",
     @"chat.moved",
+    @"chat.bound",
     @"node.added",
     @"generation.started",
     @"generation.delta",
@@ -32,6 +33,7 @@ pub const Body = union(Name) {
     @"tree.created": TreeCreated,
     @"chat.created": ChatCreated,
     @"chat.moved": ChatMoved,
+    @"chat.bound": ChatBound,
     @"node.added": NodeAdded,
     @"generation.started": GenerationStarted,
     @"generation.delta": GenerationDelta,
@@ -51,6 +53,16 @@ pub const Body = union(Name) {
     pub const ChatMoved = struct {
         chat: id.ChatId,
         head: id.NodeId,
+    };
+
+    /// A participant got a binding, in the place of the one it had. A
+    /// receiver that is no operator learns that something of the chat
+    /// changed, so that no number is missing, and gets null for both
+    /// members.
+    pub const ChatBound = struct {
+        chat: id.ChatId,
+        participant: ?id.ParticipantId,
+        binding: ?model.Binding,
     };
 
     pub const NodeAdded = struct {
