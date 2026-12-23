@@ -1,115 +1,85 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A hash of the whole state of a kernel, by which a test tells that a
-//! step changed nothing. It reads every field that holds state. The lists
-//! below name the fields it was written for, and the build fails when a
-//! type gains or loses one, until the hash and the list take the change.
+//! step changed nothing. Each type of the state is hashed by a `switch` over
+//! its fields, so a field it gains does not compile until someone says how
+//! it is hashed, or that it holds no state.
 
 const std = @import("std");
 
 const Definition = @import("state/definition.zig").Definition;
 const Generation = @import("state/generation.zig").Generation;
+const Kernel = @import("kernel.zig").Kernel;
 const Tree = @import("state/tree.zig").Tree;
-const VersionId = @import("protocol").id.VersionId;
-const kernel_zig = @import("kernel.zig");
 
-const Kernel = kernel_zig.Kernel;
-
-comptime {
-    // The allocators, the arena, the limits, and the measure are no state:
-    // the first three hold memory, and the last two are set once.
-    expectFields(Kernel, &.{ "gpa", "limits", "measure", "connections", "trees", "chats", "participants", "generations", "definitions" });
-    expectFields(Definition, &.{ "kind", "versions" });
-    expectFields(kernel_zig.Connection, &.{ "role", "stage" });
-    expectFields(Tree, &.{ "gpa", "arena", "id", "root", "seq", "size", "participants", "nodes", "chats" });
-    expectFields(Tree.Chat, &.{ "chat", "state" });
-    expectFields(Generation, &.{ "id", "tree", "chat", "speaker", "provenance", "parts", "size" });
-    expectFields(Generation.Building, &.{ "hidden", "text" });
-}
-
-fn expectFields(comptime T: type, comptime expected: []const []const u8) void {
-    const actual = @typeInfo(T).@"struct".field_names;
-    const changed = "the fields of " ++ @typeName(T) ++ " changed, and the fingerprint must take the change";
-
-    if (actual.len != expected.len) @compileError(changed);
-
-    for (actual, expected) |name, known| {
-        if (!std.mem.eql(u8, name, known)) @compileError(changed ++ ": '" ++ name ++ "'");
-    }
-}
+const Wyhash = std.hash.Wyhash;
 
 pub fn fingerprint(kernel: *const Kernel) u64 {
-    var hasher: std.hash.Wyhash = .init(0);
+    var hasher: Wyhash = .init(0);
 
-    for (kernel.connections.keys(), kernel.connections.values()) |connection, state| {
-        mix(&hasher, @backingInt(connection));
-        mix(&hasher, @backingInt(state.stage));
-        mixDeep(&hasher, state.role);
-    }
+    inline for (comptime fields(Kernel)) |field| switch (field) {
+        // The first holds memory, and the others are set once.
+        .gpa, .limits, .measure => {},
+        .connections => {
+            mix(&hasher, kernel.connections.keys());
+            mix(&hasher, kernel.connections.values());
+        },
+        .trees => for (kernel.trees.values()) |tree| mixTree(&hasher, tree),
+        // A tree is hashed above, and here it is only named.
+        .chats, .participants => {
+            const lies = @field(kernel, @tagName(field));
 
-    for (kernel.trees.values()) |tree| mixTree(&hasher, tree);
+            mix(&hasher, lies.keys());
 
-    for (kernel.chats.keys(), kernel.chats.values()) |chat, tree| {
-        hasher.update(&chat.bytes);
-        hasher.update(&tree.id.bytes);
-    }
+            for (lies.values()) |tree| mix(&hasher, tree.id);
+        },
+        .generations => for (kernel.generations.values()) |running| mixGeneration(&hasher, running),
+        .definitions => {
+            mix(&hasher, kernel.definitions.keys());
 
-    for (kernel.participants.keys(), kernel.participants.values()) |participant, tree| {
-        hasher.update(&participant.bytes);
-        hasher.update(&tree.id.bytes);
-    }
-
-    for (kernel.generations.values()) |running| {
-        hasher.update(&running.id.bytes);
-        hasher.update(&running.tree.id.bytes);
-        hasher.update(&running.chat.bytes);
-        hasher.update(&running.speaker.bytes);
-        mixDeep(&hasher, running.provenance);
-        mix(&hasher, running.size);
-
-        for (running.parts.items) |part| {
-            mix(&hasher, part.hidden);
-            mixText(&hasher, part.text.items);
-        }
-    }
-
-    for (kernel.definitions.keys(), kernel.definitions.values()) |id, definition| {
-        hasher.update(&id.bytes);
-        mix(&hasher, @backingInt(definition.kind));
-        mixDeep(&hasher, @as([]const VersionId, definition.versions.items));
-    }
+            for (kernel.definitions.values()) |definition| mixDefinition(&hasher, definition);
+        },
+    };
 
     return hasher.final();
 }
 
-fn mix(hasher: *std.hash.Wyhash, value: anytype) void {
-    hasher.update(std.mem.asBytes(&value));
+fn mixTree(hasher: *Wyhash, tree: *const Tree) void {
+    inline for (comptime fields(Tree)) |field| switch (field) {
+        .gpa, .arena => {},
+        .id, .root, .seq, .size => mix(hasher, @field(tree, @tagName(field))),
+        .participants => mix(hasher, tree.participants.items),
+        .nodes => mix(hasher, tree.nodes.values()),
+        .chats => mix(hasher, tree.chats.items),
+    };
 }
 
-/// The length goes first, so that two texts never hash as one.
-fn mixText(hasher: *std.hash.Wyhash, text: []const u8) void {
-    mix(hasher, text.len);
-    hasher.update(text);
+fn mixGeneration(hasher: *Wyhash, running: *const Generation) void {
+    inline for (comptime fields(Generation)) |field| switch (field) {
+        .tree => mix(hasher, running.tree.id),
+        .id, .chat, .speaker, .provenance, .size => mix(hasher, @field(running, @tagName(field))),
+        .parts => for (running.parts.items) |part| {
+            inline for (comptime fields(Generation.Building)) |member| switch (member) {
+                .hidden => mix(hasher, part.hidden),
+                .text => mix(hasher, part.text.items),
+            };
+        },
+    };
 }
 
-/// Hashes a value of the protocol through every slice and union in it, so
-/// that a field added to one later enters the fingerprint by itself.
-fn mixDeep(hasher: *std.hash.Wyhash, value: anytype) void {
+fn mixDefinition(hasher: *Wyhash, definition: Definition) void {
+    inline for (comptime fields(Definition)) |field| switch (field) {
+        .kind => mix(hasher, definition.kind),
+        .versions => mix(hasher, definition.versions.items),
+    };
+}
+
+fn fields(comptime T: type) []const std.meta.FieldEnum(T) {
+    return std.enums.values(std.meta.FieldEnum(T));
+}
+
+/// Hashes a value through every slice and union in it, each slice with its
+/// length, so that two texts never hash as one.
+fn mix(hasher: *Wyhash, value: anytype) void {
     std.hash.autoHashStrat(hasher, value, .DeepRecursive);
-}
-
-fn mixTree(hasher: *std.hash.Wyhash, tree: *const Tree) void {
-    hasher.update(&tree.id.bytes);
-    hasher.update(&tree.root.bytes);
-    mix(hasher, tree.seq);
-    mix(hasher, tree.size);
-
-    for (tree.participants.items) |participant| mixDeep(hasher, participant);
-
-    for (tree.chats.items) |chat| {
-        mixDeep(hasher, chat.chat);
-        mixDeep(hasher, chat.state);
-    }
-
-    for (tree.nodes.values()) |node| mixDeep(hasher, node);
 }
