@@ -772,7 +772,7 @@ const testing = std.testing;
 /// Bo speaks to Ann, on the evening of Wednesday, December 23, 2026, two
 /// hours ahead of UTC.
 const scene: Scope = .{
-    .moment = .{ .time = 1_798_045_505_000, .offset = 120, .seed = 7 },
+    .moment = .{ .time = 1_798_045_507_000, .offset = 120, .seed = 7 },
     .settled = 11,
     .place = .{ .definition = .{ .bytes = @splat(0xde) }, .element = "a text" },
     .names = .{ .char = "Bo", .user = "Ann", .group = "Bo, Cy", .others = "Ann, Cy" },
@@ -909,8 +909,8 @@ test "a time is told in the hour of its place, in the ways of SillyTavern" {
 
     try bench.expect(scene, &.{
         .{ "{{time}} {{date}} {{weekday}} {{isotime}} {{isodate}}", "7:05 PM December 23, 2026 Wednesday 19:05 2026-12-23" },
-        .{ "{{datetimeformat DD.MM.YYYY HH:mm:ss}}", "23.12.2026 19:05:05" },
-        .{ "{{datetimeformat::ddd, D MMM YY, [at] h a, hh A, H, M, m, s}}", "Wed, 23 Dec 26, at 7 pm, 07 PM, 19, 12, 5, 5" },
+        .{ "{{datetimeformat DD.MM.YYYY HH:mm:ss}}", "23.12.2026 19:05:07" },
+        .{ "{{datetimeformat::ddd, D MMM YY, [at] h a, hh A, H, M, m, s}}", "Wed, 23 Dec 26, at 7 pm, 07 PM, 19, 12, 5, 7" },
         .{ "{{datetimeformat [open YYYY}}", "[open 2026" },
         .{ "{{datetimeformat ]YY[YY]YY[YY}}", "]26YY26[26" },
         .{ "{{datetimeformat}} {{time::UTC+2}}", "{{datetimeformat}} {{time::UTC+2}}" },
@@ -1021,6 +1021,7 @@ test "what is drawn depends on the seed and on where the text asks, and not on t
 
     // The draws of a release are those of the next.
     try testing.expectEqualStrings("293429 137854", first);
+    try testing.expectEqualStrings("hlsa", try bench.say(scene, picked ++ random));
 }
 
 test "a throw is read in its forms, and what is none stays" {

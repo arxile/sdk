@@ -184,13 +184,13 @@ test "what a provider says of a fault goes to an operator alone, cut where a cha
     }
 }
 
-test "a delta out of its order or without text is a fault of the format, and ends the generation" {
-    var bench: Bench = .init();
+test "a delta out of its order, without text, or beyond the bound is a fault of the format, and ends the generation" {
+    var bench: Bench = .initWith(.{ .generated_len = 12 });
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
 
-    for ([_]effects.Item{ delta(3, .open, "out of order"), delta(0, .open, "") }) |wrong| {
+    for ([_]effects.Item{ delta(3, .open, "out of order"), delta(0, .open, ""), delta(0, .open, "one too many.") }) |wrong| {
         const generation = try scene.generate(&bench, scene.bo);
         const broken = try bench.report(generation, wrong);
         const told = try first(broken, operator, .@"generation.failed");

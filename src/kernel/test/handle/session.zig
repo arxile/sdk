@@ -286,6 +286,39 @@ test "a name, a text, and a read are each held to a limit of their own" {
     }
 }
 
+test "the participants of a tree and the parts of a node are each held to a limit of their own" {
+    // As many as the scene has, and one less.
+    var bench: Bench = .initWith(.{ .participants = 3, .parts = 2 });
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+    const crowd: [4]Command.TreeCreate.NewParticipant = @splat(.{ .kind = .human, .name = "Dee" });
+    const crowded = try bench.refusal(operator, .{ .@"tree.create" = .{ .participants = &crowd, .chat = "main" } });
+
+    try testing.expectEqual(.invalid_params, crowded.code);
+
+    const everyone: model.Visibility = .{ .only = &.{ scene.ann, scene.bo, scene.cy } };
+    const parts: [3]model.Part = @splat(.{ .visibility = everyone, .content = .{ .text = "Hello." } });
+
+    var append: Command.NodeAppend = .{ .chat = scene.chat, .expect = scene.root, .author = scene.ann, .parts = &parts };
+
+    try testing.expectEqual(.invalid_params, (try bench.refusal(operator, .{ .@"node.append" = append })).code);
+
+    append.parts = parts[0..2];
+
+    _ = try bench.reply(operator, .{ .@"node.append" = append });
+
+    // A reply may have no more than a message.
+    const generation = try scene.generate(&bench, scene.bo);
+
+    _ = try bench.report(generation, delta(0, .hidden, "Well."));
+    _ = try bench.report(generation, delta(1, .open, "So,"));
+
+    const over = try bench.report(generation, delta(2, .hidden, "Hm."));
+
+    try testing.expectEqual(.invalid_response, (try first(over, operator, .@"generation.failed")).category);
+}
+
 test "a repeated time and entropy do not replace what exists" {
     var bench: Bench = .init();
     defer bench.deinit();

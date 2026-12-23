@@ -588,6 +588,9 @@ test "what the measure adds to a request is the longest turn that the format add
     for (phrases) |own| try testing.expectEqual(20 + message_cost, measure.added(own).tokens);
 
     try testing.expectEqual(1 + message_cost, measure.added(.{ .begin = "a", .@"continue" = "ab", .next = "abc" }).tokens);
+
+    // Beside one of them the others are the format's.
+    try testing.expectEqual(17 + message_cost, measure.added(.{ .next = "a" }).tokens);
 }
 
 test "a turn of which a call carries nothing forms no message" {
