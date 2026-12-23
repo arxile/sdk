@@ -356,10 +356,12 @@ const Task = struct {
             copy.* = .{ .name = try allocator.dupe(u8, header.name), .value = try allocator.dupe(u8, header.value) };
         }
 
+        // Nothing fails between the copy of the key and the word to wipe it.
         const secret: []u8 = if (key) |travels| secret: {
+            const name = try allocator.dupe(u8, travels.header);
             const value = try std.mem.concat(allocator, u8, &.{ travels.prefix, http.endpoint.key.? });
 
-            headers[call.headers.len] = .{ .name = try allocator.dupe(u8, travels.header), .value = value };
+            headers[call.headers.len] = .{ .name = name, .value = value };
 
             break :secret value;
         } else &.{};
@@ -846,6 +848,30 @@ test "an endpoint without a key is sent none" {
     bench.peer.stop();
 
     try testing.expectEqual(null, bench.peer.seen.key);
+}
+
+test "a call that finds no memory leaves no copy of its key" {
+    const letters: [256]u8 = @splat('k');
+
+    // In one of the lengths the key fills what the arena holds, and what is
+    // copied after it asks for more.
+    for (8..letters.len) |len| {
+        for (0..8) |enough| {
+            errdefer std.debug.print("a key of {d} bytes, {d} allocations\n", .{ len, enough });
+
+            var memory: [1 << 12]u8 = @splat(0);
+            var fixed: std.heap.FixedBufferAllocator = .init(&memory);
+            var failing: testing.FailingAllocator = .init(fixed.allocator(), .{ .fail_index = enough, .resize_fail_index = 0 });
+
+            var inbox: Inbox = .{ .gpa = testing.allocator, .io = testing.io };
+            var http: Http = .init(failing.allocator(), testing.io, try .init("http://127.0.0.1:9", letters[0..len], null), .{});
+            defer http.deinit();
+
+            if (Task.create(&http, &inbox, Bench.generation, Bench.asked)) |task| task.destroy() else |_| {}
+
+            try testing.expectEqual(null, std.mem.find(u8, &memory, letters[0..len]));
+        }
+    }
 }
 
 test "an answer that is no success is handed over with its status and its body" {
