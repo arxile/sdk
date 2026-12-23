@@ -202,26 +202,17 @@ pub fn encodeReply(writer: *std.Io.Writer, request_id: RequestId, reply: Reply) 
 
 /// `request_id` is null when the request was too malformed to have one.
 pub fn encodeFailure(writer: *std.Io.Writer, request_id: ?RequestId, refused: Failure) std.Io.Writer.Error!void {
-    // The data of an error names only what applies to its code.
-    var jw: std.json.Stringify = .{ .writer = writer, .options = .{ .emit_null_optional_fields = false } };
+    // The data of an error names only what applies to its code. An id that
+    // is missing is told as null, so it is no optional here.
+    const told: std.json.Value = if (request_id) |present| switch (present) {
+        inline else => |value, tag| @unionInit(std.json.Value, @tagName(tag), value),
+    } else .null;
 
-    try jw.beginObject();
-    try jw.objectField("jsonrpc");
-    try jw.write(jsonrpc);
-    try jw.objectField("id");
-
-    if (request_id) |present| try jw.write(present) else try jw.write(null);
-
-    try jw.objectField("error");
-    try jw.beginObject();
-    try jw.objectField("code");
-    try jw.write(@backingInt(refused.code));
-    try jw.objectField("message");
-    try jw.write(@tagName(refused.code));
-    try jw.objectField("data");
-    try jw.write(refused);
-    try jw.endObject();
-    try jw.endObject();
+    try std.json.Stringify.value(.{
+        .jsonrpc = jsonrpc,
+        .id = told,
+        .@"error" = .{ .code = @backingInt(refused.code), .message = @tagName(refused.code), .data = refused },
+    }, .{ .emit_null_optional_fields = false }, writer);
 }
 
 pub fn encodeEvent(writer: *std.Io.Writer, occurred: Event) std.Io.Writer.Error!void {
@@ -249,12 +240,7 @@ pub fn encodeNotice(writer: *std.Io.Writer, given: Notice) std.Io.Writer.Error!v
 /// member that is unset is written as well, so a short request may hold a
 /// long value.
 pub fn lengthOf(value: anytype) u64 {
-    var counted: std.Io.Writer.Discarding = .init(&.{});
-
-    // What only counts has nothing that could fail.
-    std.json.Stringify.value(value, .{}, &counted.writer) catch unreachable;
-
-    return counted.fullCount();
+    return std.fmt.count("{f}", .{std.json.fmt(value, .{})});
 }
 
 const id = @import("id.zig");

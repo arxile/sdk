@@ -109,12 +109,9 @@ pub const Endpoint = struct {
     /// Whether a host is this machine. The name of a host holds no address
     /// of the sixth version, which an address writes in brackets.
     fn local(host: []const u8) bool {
-        const address = Io.net.IpAddress.parse(host, 0) catch return std.ascii.eqlIgnoreCase(host, "localhost");
+        const address = Io.net.Ip4Address.parse(host, 0) catch return std.ascii.eqlIgnoreCase(host, "localhost");
 
-        return switch (address) {
-            .ip4 => |ip4| ip4.bytes[0] == 127,
-            .ip6 => false,
-        };
+        return address.bytes[0] == 127;
     }
 };
 
@@ -151,22 +148,20 @@ fn graphical(text: []const u8) bool {
     return true;
 }
 
-/// Whether a segment of a path is one or two dots, each written as it is
-/// or as its code, which a server may take for the segment above.
+/// The segments of a path that lead nowhere or to the one above: one dot
+/// or two, each written as it is or as its code, which a server may read
+/// alike.
+const dots: std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
+    .{"."}, .{"%2e"}, .{".."}, .{".%2e"}, .{"%2e."}, .{"%2e%2e"},
+});
+
 fn climbs(target: []const u8) bool {
     const path, _ = std.mem.cutScalar(u8, target, '?') orelse .{ target, "" };
 
     var segments = std.mem.splitScalar(u8, path, '/');
 
     while (segments.next()) |segment| {
-        var dots: usize = 0;
-        var rest = segment;
-
-        while (std.mem.cutPrefix(u8, rest, ".") orelse
-            std.mem.cutPrefix(u8, rest, "%2e") orelse
-            std.mem.cutPrefix(u8, rest, "%2E")) |after| : (dots += 1) rest = after;
-
-        if (rest.len == 0 and (dots == 1 or dots == 2)) return true;
+        if (dots.has(segment)) return true;
     }
 
     return false;
