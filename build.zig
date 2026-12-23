@@ -117,7 +117,7 @@ pub fn build(b: *std.Build) void {
 
     b.installArtifact(cli);
 
-    const test_step = b.step("test", "Run the tests, the scenarios, the purity check, and the format check");
+    const test_step = b.step("test", "Run the tests, the scenarios, and the checks of purity, documents, and format");
     const check_step = b.step("check", "Compile everything without running or installing it");
 
     const tested = native.imports() ++ [_]std.Build.Module.Import{
