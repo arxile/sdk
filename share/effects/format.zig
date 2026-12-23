@@ -338,17 +338,10 @@ pub const check = if (@import("builtin").is_test) struct {
     /// An input for `fuzz`, as that takes it apart again: the length of
     /// the text, the text, and where it is cut.
     pub fn seed(comptime text: []const u8, comptime cut: u64) []const u8 {
-        const whole = comptime whole: {
-            var len: [4]u8 = undefined;
-            var at: [8]u8 = undefined;
+        const len = comptime std.mem.toBytes(std.mem.nativeToLittle(u32, text.len));
+        const at = comptime std.mem.toBytes(std.mem.nativeToLittle(u64, cut));
 
-            std.mem.writeInt(u32, &len, text.len, .little);
-            std.mem.writeInt(u64, &at, cut, .little);
-
-            break :whole len ++ text[0..text.len].* ++ at;
-        };
-
-        return &whole;
+        return comptime len ++ text ++ at;
     }
 
     /// The check that every format passes, which a test hands to

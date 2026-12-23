@@ -164,11 +164,8 @@ pub fn Measured(comptime rate: Rate) type {
 
         /// The tokens of `len` bytes of text, rounded up, and more than
         /// any window holds for a text too long to count.
-        fn estimate(len: usize) u32 {
-            const most = std.math.maxInt(u32);
-            const scaled = std.math.mul(usize, len, rate.tokens) catch return most;
-
-            return std.math.lossyCast(u32, @divCeil(scaled, rate.bytes));
+        fn estimate(len: u64) u32 {
+            return std.math.lossyCast(u32, @divCeil(len *| rate.tokens, rate.bytes));
         }
     };
 }
@@ -206,7 +203,7 @@ pub fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Genera
             const text = carried(request.speaker, turn, part) orelse continue;
 
             if (continues) {
-                const cut = &texts.items[texts.items.len - 1];
+                const cut = texts.lastPtr().?;
 
                 cut.* = try std.mem.concat(arena, u8, &.{ cut.*, pending, text });
                 pending = "";
@@ -241,7 +238,7 @@ pub fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Genera
     // The endpoint goes on in a reply cut short, and may refuse one that
     // ends with whitespace, which it writes again as it goes on.
     if (cut and quirks.prefill) {
-        const end = &texts.items[texts.items.len - 1];
+        const end = texts.lastPtr().?;
 
         end.* = trimmed(end.*);
     }
@@ -602,6 +599,6 @@ test "an estimate rounds up, and a text too long to count takes more than any wi
     try testing.expectEqual(effects.format.Cost{ .tokens = 3 + message_cost, .exact = false }, dense.measure.turn(bo, said(ann, "Hello.")));
     try testing.expectEqual(20 + message_cost, dense.measure.added.tokens);
 
-    // Only a length wider than the count can pass it.
-    if (@bitSizeOf(usize) > 32) try testing.expectEqual(std.math.maxInt(u32), Common.estimate(std.math.maxInt(usize)));
+    try testing.expectEqual(std.math.maxInt(u32), Common.estimate(std.math.maxInt(u64)));
+    try testing.expectEqual(std.math.maxInt(u32), dense.estimate(std.math.maxInt(u64)));
 }

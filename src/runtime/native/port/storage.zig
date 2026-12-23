@@ -210,9 +210,7 @@ pub const Key = union(Shelf) {
     }
 
     /// An id begins with the time it was made at.
-    fn precedes(context: void, a: Key, b: Key) bool {
-        _ = context;
-
+    fn precedes(_: void, a: Key, b: Key) bool {
         return std.mem.lessThan(u8, &a.bytes(), &b.bytes());
     }
 

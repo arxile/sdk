@@ -321,9 +321,7 @@ test "arbitrary bytes are read as a definition or refused" {
     try testing.fuzz({}, fuzzRead, .{ .corpus = &.{ log_zig.seed(kept), log_zig.seed(opening ++ first) } });
 }
 
-fn fuzzRead(context: void, smith: *testing.Smith) !void {
-    _ = context;
-
+fn fuzzRead(_: void, smith: *testing.Smith) !void {
     var buffer: [4096]u8 = undefined;
 
     const bytes = buffer[0..smith.slice(&buffer)];

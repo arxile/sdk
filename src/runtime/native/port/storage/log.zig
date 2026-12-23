@@ -216,13 +216,7 @@ pub fn shapeAround(comptime T: type, comptime Body: type) []const u8 {
 /// An input for a fuzz test that takes a slice: the length, then the
 /// bytes.
 pub fn seed(comptime bytes: []const u8) []const u8 {
-    const whole = comptime whole: {
-        var len: [4]u8 = undefined;
+    const len = comptime std.mem.toBytes(std.mem.nativeToLittle(u32, bytes.len));
 
-        std.mem.writeInt(u32, &len, bytes.len, .little);
-
-        break :whole len ++ bytes[0..bytes.len].*;
-    };
-
-    return &whole;
+    return comptime len ++ bytes;
 }

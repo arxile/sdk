@@ -36,7 +36,7 @@ const buffer_len: usize = 64 << 10;
 const FileName = [Key.text_len + extension.len]u8;
 
 fn fileName(key: Key) FileName {
-    return key.toText() ++ extension[0..extension.len].*;
+    return key.toText() ++ extension.*;
 }
 
 pub const Files = struct {

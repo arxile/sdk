@@ -300,9 +300,7 @@ test "arbitrary bytes are read as a tree or refused" {
     } });
 }
 
-fn fuzzRead(context: void, smith: *testing.Smith) !void {
-    _ = context;
-
+fn fuzzRead(_: void, smith: *testing.Smith) !void {
     var buffer: [4096]u8 = undefined;
 
     const bytes = buffer[0..smith.slice(&buffer)];
