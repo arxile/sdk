@@ -116,7 +116,7 @@ const written =
 ;
 
 comptime {
-    @setEvalBranchQuota(100_000);
+    @setEvalBranchQuota(10_000);
 
     form.expectShape(written, shapeOfRecords());
 }
