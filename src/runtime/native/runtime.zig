@@ -84,14 +84,6 @@ const Sink = struct {
     /// Set when a write failed. The client is gone, and the connection
     /// closes before the call of the host in hand returns.
     broken: bool = false,
-
-    fn send(sink: *Sink, message: Message) void {
-        if (sink.broken) return;
-
-        message.write(sink.writer) catch {
-            sink.broken = true;
-        };
-    }
 };
 
 /// One line to a client.
@@ -230,13 +222,7 @@ pub const Runtime = struct {
         const output = runtime.ask(.{ .connection = connection, .command = request.command }) catch |err|
             return runtime.refuse(connection, request.id, .{ .code = storage_zig.code(err) });
 
-        const asked: Asked = .{ .connection = connection, .id = request.id };
-
-        switch (output.answer.?) {
-            .reply, .refused => try runtime.settle(asked, output),
-            .lookup => |lookup| runtime.lookUp(asked, lookup),
-        }
-
+        try runtime.settle(.{ .connection = connection, .id = request.id }, output);
         try runtime.finish();
     }
 
@@ -286,61 +272,49 @@ pub const Runtime = struct {
 
     /// Writes a line to a client. One that is gone is passed over.
     fn send(runtime: *Runtime, connection: ConnectionId, message: Message) void {
-        if (runtime.sinks.getPtr(connection)) |sink| sink.send(message);
+        const sink = runtime.sinks.getPtr(connection) orelse return;
+
+        if (sink.broken) return;
+
+        message.write(sink.writer) catch {
+            sink.broken = true;
+        };
     }
 
-    /// Gives the kernel a command, and once more when the kernel has to
-    /// know first which versions a definition has.
+    /// Gives the kernel a command, and answers from the storage what only
+    /// the storage can answer. What it yields holds until the next step.
     fn ask(runtime: *Runtime, sent: Input.Sent) storage_zig.ReadError!Output {
         const output = try runtime.step(.{ .command = sent });
 
-        const definition = switch (output.answer.?) {
+        const lookup = switch (output.answer.?) {
             .reply, .refused => return output,
-            .lookup => |lookup| switch (lookup) {
-                .versions => |definition| definition,
-                .list, .open, .definitions, .definition => return output,
-            },
+            .lookup => |lookup| lookup,
         };
 
         _ = runtime.step_arena.reset(.{ .retain_with_limit = retained_len });
 
-        const known = try runtime.ports.storage.index(runtime.step_arena.allocator(), definition);
-
-        try runtime.kernel.know(definition, known.kind, known.labels);
-
-        return runtime.step(.{ .command = sent });
-    }
-
-    /// Answers a command from the storage.
-    fn lookUp(runtime: *Runtime, asked: Asked, lookup: kernel_zig.Answer.Lookup) void {
-        const reply = runtime.look(lookup) catch |err| return runtime.send(asked.connection, .{ .failure = .{
-            .id = asked.id,
-            .refused = .{ .code = storage_zig.code(err) },
-        } });
-
-        runtime.send(asked.connection, .{ .reply = .{ .id = asked.id, .accepted = reply } });
-    }
-
-    /// The reply holds until the next step.
-    fn look(runtime: *Runtime, lookup: kernel_zig.Answer.Lookup) storage_zig.ReadError!protocol.command.Reply {
+        const arena = runtime.step_arena.allocator();
         const storage = &runtime.ports.storage;
 
-        _ = runtime.step_arena.reset(.{ .retain_with_limit = retained_len });
-
-        const arena = runtime.step_arena.allocator();
-
-        switch (lookup) {
-            .list => return .{ .@"tree.list" = try storage.list(arena) },
-            .open => |tree| {
+        const reply: protocol.command.Reply = switch (lookup) {
+            .list => .{ .@"tree.list" = try storage.list(arena) },
+            .open => |tree| reply: {
                 try runtime.load(tree);
 
-                return .{ .@"tree.open" = .{} };
+                break :reply .{ .@"tree.open" = .{} };
             },
-            .definitions => return .{ .@"definition.list" = try storage.definitions(arena) },
-            .definition => |named| return .{ .@"definition.read" = try storage.find(arena, named.definition, named.version) },
-            // `ask` answers it, and the kernel does not ask again.
-            .versions => unreachable,
-        }
+            .definitions => .{ .@"definition.list" = try storage.definitions(arena) },
+            .definition => |named| .{ .@"definition.read" = try storage.find(arena, named.definition, named.version) },
+            .versions => |definition| {
+                const known = try storage.index(arena, definition);
+
+                try runtime.kernel.know(definition, known.kind, known.labels);
+
+                return runtime.ask(sent);
+            },
+        };
+
+        return .{ .answer = .{ .reply = reply } };
     }
 
     /// Brings a tree that is not in the state from the storage. When it
@@ -395,7 +369,7 @@ pub const Runtime = struct {
             runtime.send(command.connection, switch (answer) {
                 .reply => |accepted| .{ .reply = .{ .id = command.id, .accepted = accepted } },
                 .refused => |refused| .{ .failure = .{ .id = command.id, .refused = refused } },
-                // `receive` asks the storage, and no step follows.
+                // `ask` answered it from the storage.
                 .lookup => unreachable,
             });
         }
@@ -440,35 +414,30 @@ pub const Runtime = struct {
     /// it cannot be read either, it stays closed, and a client that needs
     /// it opens it. A definition is read again by the command that needs it.
     fn undo(runtime: *Runtime, asked: ?Asked, output: Output) Error!void {
-        if (output.change) |change| {
-            runtime.kernel.forget(switch (change) {
-                inline else => |changed| changed.definition,
-            });
-
-            const command = asked.?;
-
-            return runtime.send(command.connection, .{ .failure = .{ .id = command.id, .refused = .{ .code = .failed } } });
-        }
-
-        const tree = output.records[0].tree;
-        const last = output.records[0].seq - 1;
-
         // An answer that ended does not begin again, so its generation is
         // over although the storage did not take what it left.
         for (output.deliveries) |delivery| {
             const ended = endsGeneration(delivery.event.body) orelse continue;
 
-            runtime.send(delivery.connection, .{ .event = .{ .tree = tree, .seq = last, .body = .{ .@"generation.failed" = .{
-                .generation = ended,
-                .category = .internal,
-                .node = null,
-                .message = null,
-            } } } });
+            runtime.send(delivery.connection, .{ .event = .{
+                .tree = delivery.event.tree,
+                .seq = output.records[0].seq - 1,
+                .body = .{ .@"generation.failed" = .{
+                    .generation = ended,
+                    .category = .internal,
+                    .node = null,
+                    .message = null,
+                } },
+            } });
         }
 
         if (asked) |command| {
             runtime.send(command.connection, .{ .failure = .{ .id = command.id, .refused = .{ .code = .failed } } });
         }
+
+        if (output.change) |change| return runtime.kernel.forget(switch (change) {
+            inline else => |changed| changed.definition,
+        });
 
         for (output.effects) |request| switch (request) {
             // The generation ends with the tree, below.
@@ -476,13 +445,14 @@ pub const Runtime = struct {
             .cancel => |cancel| runtime.drop(cancel.generation),
         };
 
-        const dropped = try runtime.step(.{ .dropped = tree });
+        const first = output.records[0];
+        const dropped = try runtime.step(.{ .dropped = first.tree });
 
         try runtime.settle(null, dropped);
 
         // Before its first step a tree was not there, and one that is
         // stored under its id is another.
-        if (last != 0) runtime.load(tree) catch {};
+        if (first.seq != 1) runtime.load(first.tree) catch {};
     }
 
     fn begin(runtime: *Runtime, generate: effects.Request.Generate) transport_zig.Transport.StartError!void {
