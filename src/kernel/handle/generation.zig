@@ -70,11 +70,8 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
         .tree = tree,
         .chat = params.chat,
         .speaker = params.as,
-        .provenance = .{
-            .assembler = window_zig.version,
-            .first = assembled.first,
-            .input = .{ .estimate = assembled.window.total, .reported = null },
-        },
+        .first = assembled.first,
+        .input = .{ .estimate = assembled.window.total, .reported = null },
     };
 
     try kernel.generations.ensureUnusedCapacity(kernel.gpa, 1);
@@ -117,7 +114,7 @@ fn speakable(
     chat: protocol.id.ChatId,
     as: ParticipantId,
     budget: model.Budget,
-) HandleError!step_zig.Located {
+) error{ InvalidParams, NotFound }!step_zig.Located {
     const located = try step.locate(role, chat);
     const speaker = located.tree.participants.get(as) orelse return error.NotFound;
 
@@ -145,11 +142,9 @@ pub fn report(step: *Step, result: effects.Result) Allocator.Error!void {
 
     switch (result.item) {
         .delta => |delta| try receive(step, running, delta),
-        .input => |tokens| {
-            const input = &running.provenance.input.?;
-
-            // A provider that says it again says nothing new.
-            if (input.reported == null) input.reported = tokens;
+        // A provider that says it again says nothing new.
+        .input => |tokens| if (running.input.reported == null) {
+            running.input.reported = tokens;
         },
         .finished => try finish(step, running, .finished),
         .truncated => try finish(step, running, .truncated),
@@ -230,7 +225,7 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
         .author = running.speaker,
         .parts = try borrow(step.arena, running),
         .incomplete = outcome != .finished,
-        .provenance = running.provenance,
+        .provenance = .{ .assembler = window_zig.version, .first = running.first, .input = running.input },
     }) else null;
     errdefer if (added) |composed| composed.discard();
 
@@ -319,10 +314,9 @@ fn assemble(
     budget: model.Budget,
 ) Allocator.Error!Assembled {
     var seen: std.MultiArrayList(Seen) = .empty;
-    var began: ?model.Provenance = null;
-    // How many nodes the speaker sees from the head down to the node of
-    // that request, itself included.
-    var since: usize = 0;
+    // The last request of the speaker, and how many nodes the speaker sees
+    // from the head down to the node of that request, itself included.
+    var last: ?struct { made: model.Provenance, since: usize } = null;
     var at: ?NodeId = head;
 
     while (at) |id| {
@@ -332,12 +326,10 @@ fn assemble(
 
         const author = node.author orelse continue;
 
-        if (began == null and author.eql(speaker) and node.origin == .plain) {
-            began = node.provenance;
-
+        if (last == null and author.eql(speaker) and node.origin == .plain) {
             // A speaker sees every part of a node it generated, and such a
             // node has one, so the node enters `seen` below.
-            if (began != null) since = seen.len + 1;
+            if (node.provenance) |made| last = .{ .made = made, .since = seen.len + 1 };
         }
 
         const projected = try tree_zig.project(step.arena, node, .{ .participant = speaker });
@@ -355,7 +347,7 @@ fn assemble(
 
         // A request that held no node recorded none, and the walk then
         // goes to the root as it does without a request.
-        const first = (began orelse continue).first orelse continue;
+        const first = (last orelse continue).made.first orelse continue;
 
         if (first.eql(id)) break;
     }
@@ -367,9 +359,10 @@ fn assemble(
     // What the provider took for that request is everything before its
     // node, counted by the provider itself.
     const earlier: ?window_zig.Earlier = earlier: {
-        const input = (began orelse break :earlier null).input orelse break :earlier null;
+        const request = last orelse break :earlier null;
+        const input = request.made.input orelse break :earlier null;
 
-        break :earlier .{ .at = seen.len - since, .reported = input.reported orelse break :earlier null };
+        break :earlier .{ .at = seen.len - request.since, .reported = input.reported orelse break :earlier null };
     };
 
     const kernel = step.kernel;

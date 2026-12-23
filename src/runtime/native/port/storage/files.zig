@@ -333,7 +333,7 @@ pub const Files = struct {
 
     /// The logs that have a file on one shelf, in no order. A file with
     /// another name than this storage gives is none of its own.
-    pub fn list(files: *Files, arena: Allocator, shelf: Shelf) ReadError![]Key {
+    pub fn list(files: *Files, arena: Allocator, shelf: Shelf) log_zig.ListError![]Key {
         const io = files.io;
 
         const held = io.swapCancelProtection(.blocked);

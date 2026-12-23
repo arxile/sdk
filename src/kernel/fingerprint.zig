@@ -56,7 +56,7 @@ fn mixTree(hasher: *Wyhash, tree: *const Tree) void {
 fn mixGeneration(hasher: *Wyhash, running: *const Generation) void {
     inline for (comptime fields(Generation)) |field| switch (field) {
         .tree => mix(hasher, running.tree.id),
-        .id, .chat, .speaker, .provenance, .size => mix(hasher, @field(running, @tagName(field))),
+        .id, .chat, .speaker, .first, .input, .size => mix(hasher, @field(running, @tagName(field))),
         .parts => for (running.parts.items) |part| {
             inline for (comptime fields(Generation.Building)) |member| switch (member) {
                 .hidden => mix(hasher, part.hidden),

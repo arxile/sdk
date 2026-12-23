@@ -183,7 +183,6 @@ pub fn Measured(comptime rate: Rate) type {
 pub fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Generate) Allocator.Error![]const Message {
     var list: std.ArrayList(Message) = .empty;
     var texts: std.ArrayList([]const u8) = .empty;
-    var current: ?Role = null;
     // The turn that the last text is of.
     var spoke: ?usize = null;
     // The blank texts passed over since the last text. They stand before
@@ -219,21 +218,22 @@ pub fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Genera
                 continue;
             }
 
-            pending = "";
-            spoke = index;
+            if (spoke) |at| {
+                const before = role(request.speaker, request.transcript[at]);
 
-            if (current) |before| {
                 if (before != of) try list.append(arena, .{ .role = before, .texts = try texts.toOwnedSlice(arena) });
             }
 
-            current = of;
+            pending = "";
+            spoke = index;
 
             try texts.append(arena, text);
         }
     }
 
-    const last = current orelse return &.{.{ .role = .other, .texts = &.{opening} }};
-    const cut = last == .speaker and request.transcript[spoke.?].incomplete;
+    const ending = request.transcript[spoke orelse return &.{.{ .role = .other, .texts = &.{opening} }}];
+    const last = role(request.speaker, ending);
+    const cut = last == .speaker and ending.incomplete;
 
     // The endpoint goes on in a reply cut short, and may refuse one that
     // ends with whitespace, which it writes again as it goes on.

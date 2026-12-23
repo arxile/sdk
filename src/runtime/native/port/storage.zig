@@ -15,6 +15,7 @@ pub const Files = @import("storage/files.zig").Files;
 pub const Memory = @import("storage/memory.zig").Memory;
 
 pub const AppendError = log_zig.AppendError;
+pub const ListError = log_zig.ListError;
 pub const ReadError = log_zig.ReadError;
 pub const escape_len = log_zig.escape_len;
 pub const line_len = log_zig.line_len;
@@ -64,7 +65,7 @@ pub const Storage = union(enum) {
 
     /// The trees the storage holds, for a client to choose from. It takes
     /// the first step of each and lives in `arena`.
-    pub fn list(storage: *Storage, arena: Allocator) ReadError!TreeList {
+    pub fn list(storage: *Storage, arena: Allocator) ListError!TreeList {
         var trees: std.ArrayList(TreeList.Listed) = .empty;
         var unreadable: std.ArrayList(TreeList.Unreadable) = .empty;
 
@@ -145,7 +146,7 @@ pub const Storage = union(enum) {
 
     /// The definitions the storage holds, each by its latest version. It
     /// lives in `arena`.
-    pub fn definitions(storage: *Storage, arena: Allocator) ReadError!DefinitionList {
+    pub fn definitions(storage: *Storage, arena: Allocator) ListError!DefinitionList {
         var listed: std.ArrayList(DefinitionList.Listed) = .empty;
         var unreadable: std.ArrayList(DefinitionList.Unreadable) = .empty;
 
@@ -176,7 +177,7 @@ pub const Storage = union(enum) {
     }
 
     /// The logs on one shelf in the order in which they were begun.
-    fn keys(storage: *Storage, arena: Allocator, shelf: Shelf) ReadError![]Key {
+    fn keys(storage: *Storage, arena: Allocator, shelf: Shelf) ListError![]Key {
         const found = switch (storage.*) {
             inline else => |*chosen| try chosen.list(arena, shelf),
         };

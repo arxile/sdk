@@ -27,14 +27,19 @@ pub const AppendError = error{
     NotStored,
 };
 
-pub const ReadError = error{
-    Damaged,
+/// What a listing fails with. A log in it that cannot be read is no failure
+/// of the others.
+pub const ListError = error{
     /// The storage could not be read, whatever it holds.
     Failed,
+} || Allocator.Error;
+
+pub const ReadError = error{
+    Damaged,
     /// The version is above the one this core knows.
     Newer,
     NotFound,
-} || Allocator.Error;
+} || ListError;
 
 /// What the first line of a log says, as its JSON has it.
 pub const Form = struct {
