@@ -56,6 +56,9 @@ The address of an endpoint ends where the path of its format begins: `https://ap
 |---|---|
 | `prefill` | Continues a reply that ends its request, which a reply that was cut short then does |
 | `max_tokens` | Knows the limit of a reply only by that name, and not as `max_completion_tokens`; `chat_completions` alone reads it |
+| `repeat_penalty` | Knows the penalty of a repetition only by that name, and not as `repetition_penalty`; `chat_completions` alone reads it |
+| `sampling` | Speaks the Messages API and takes `temperature`, `top_p`, and `top_k`, which the API of Anthropic refuses; `anthropic` alone reads it |
+| `system_inside` | Takes a system text among the messages; without it such a text goes as a turn of the user. `generate_content` does not read it |
 
 - The address is `https`, or `http` to the machine itself.
 - The key is read from the environment and is never an argument. An endpoint that asks for none is given none.

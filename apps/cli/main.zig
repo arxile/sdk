@@ -44,7 +44,11 @@ const usage =
     \\  --quirk <name>         say what the endpoint does, once for each:
     \\                         prefill, it continues a reply that ends its
     \\                         request; max_tokens, it knows the limit of a
-    \\                         reply only by that name
+    \\                         reply only by that name; repeat_penalty, it
+    \\                         knows the penalty of a repetition only by that
+    \\                         name; sampling, it speaks anthropic and takes
+    \\                         temperature, top_p, and top_k; system_inside,
+    \\                         it takes a system text among the messages
     \\
 ;
 

@@ -16,6 +16,7 @@ const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
+const Fraction = transcript.Fraction;
 const Item = effects.Item;
 
 /// The tokenizer of the newest models was seen to take 2.8 bytes to a
@@ -32,18 +33,25 @@ pub const format: effects.format.Format = .{
     .refuse = fault_zig.Reader(Fault).refuse,
 };
 
+/// The members that are null are left out.
 const Body = struct {
     model: []const u8,
     max_tokens: u32,
     stream: bool = true,
+    system: ?[]const u8,
     messages: []const Message,
+    stop_sequences: ?[]const []const u8,
+    /// This version of the API refuses the three on every model.
+    temperature: ?Fraction,
+    top_p: ?Fraction,
+    top_k: ?u32,
 
     const Message = struct {
         role: Role,
         content: []const Block,
     };
 
-    const Role = enum { assistant, user };
+    const Role = enum { assistant, system, user };
 
     const Block = struct {
         type: enum { text } = .text,
@@ -53,9 +61,12 @@ const Body = struct {
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
     const written = try transcript.write(arena, target.quirks, request);
-    const messages = try arena.alloc(Body.Message, written.messages.len);
+    const turns = try settled(arena, written.messages);
+    const messages = try arena.alloc(Body.Message, turns.len);
+    const parameters = request.parameters;
+    const sampling = target.quirks.sampling;
 
-    for (written.messages, messages) |turn, *message| {
+    for (turns, messages) |turn, *message| {
         const content = try arena.alloc(Body.Block, turn.texts.len);
 
         for (turn.texts, content) |text, *block| block.* = .{ .text = text };
@@ -64,16 +75,29 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
             .role = switch (turn.role) {
                 .speaker => .assistant,
                 .other => .user,
+                .system => .system,
             },
             .content = content,
         };
     }
 
+    // The API takes no sequence of whitespace alone.
+    var stops: std.ArrayList([]const u8) = .empty;
+
+    for (parameters.stop) |stop| {
+        if (!effects.blank(stop)) try stops.append(arena, stop);
+    }
+
     const body = try std.json.Stringify.valueAlloc(arena, Body{
         .model = target.model,
         .max_tokens = request.reply,
+        .system = written.system,
         .messages = messages,
-    }, .{});
+        .stop_sequences = if (stops.items.len == 0) null else stops.items,
+        .temperature = if (sampling) Fraction.of(parameters.temperature) else null,
+        .top_p = if (sampling) Fraction.of(parameters.top_p) else null,
+        .top_k = if (sampling) parameters.top_k else null,
+    }, .{ .emit_null_optional_fields = false });
 
     return .{
         .path = "/v1/messages",
@@ -82,6 +106,23 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         .body = body,
         .resumes = written.resumes,
     };
+}
+
+/// The messages as the API takes them: a system text only after a turn of
+/// another, and before a reply or at the end. One that stands elsewhere is
+/// a turn of another.
+fn settled(arena: Allocator, messages: []const transcript.Message) Allocator.Error![]const transcript.Message {
+    var made: transcript.Messages = .{ .arena = arena };
+
+    for (messages, 0..) |message, index| {
+        const follows = index != 0 and messages[index - 1].role == .other;
+        const precedes = index + 1 == messages.len or messages[index + 1].role == .speaker;
+        const whose: transcript.Role = if (message.role == .system and !(follows and precedes)) .other else message.role;
+
+        for (message.texts) |text| try made.add(whose, text);
+    }
+
+    return made.finish();
 }
 
 /// What the format remembers of an answer from event to event.
@@ -288,6 +329,73 @@ test "a request becomes the body of a call that names how its key travels" {
             "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"You are early.\"}]}]}",
         call.body,
     );
+}
+
+test "a system text goes before the messages, and what stands among them is a turn of another or a message of its own" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const plain = try format.encode(arena.allocator(), .{ .model = "m" }, transcript.sample.full);
+
+    // The API refuses the parameters by which a model chooses its words,
+    // and a stop of whitespace alone.
+    try testing.expectEqualStrings(
+        "{\"model\":\"m\",\"max_tokens\":512,\"stream\":true,\"system\":\"Bo is tall.\\n\\nAnn is early.\",\"messages\":[" ++
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"It begins.\"},{\"type\":\"text\",\"text\":\"Hello.\"}]}," ++
+            "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Yes?\"}]}," ++
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"It rains.\"},{\"type\":\"text\",\"text\":\"Bo?\"},{\"type\":\"text\",\"text\":\"Be brief.\"}]}]," ++
+            "\"stop_sequences\":[\"\\nAnn:\"]}",
+        plain.body,
+    );
+
+    // The text that stands before the last turn follows a reply, where the
+    // API takes no system text.
+    const inside = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .system_inside = true, .sampling = true } }, transcript.sample.full);
+
+    try testing.expectStringEndsWith(
+        inside.body,
+        "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"It rains.\"},{\"type\":\"text\",\"text\":\"Bo?\"}]}," ++
+            "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"Be brief.\"}]}]," ++
+            "\"stop_sequences\":[\"\\nAnn:\"],\"temperature\":0.7,\"top_p\":0.95,\"top_k\":40}",
+    );
+}
+
+test "a system text stays one only after a turn of another, and before a reply or at the end" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const cases = [_]struct { []const transcript.Role, []const transcript.Role }{
+        .{ &.{ .other, .system }, &.{ .other, .system } },
+        .{ &.{ .other, .system, .speaker }, &.{ .other, .system, .speaker } },
+        .{ &.{ .other, .system, .other }, &.{.other} },
+        .{ &.{ .speaker, .system }, &.{ .speaker, .other } },
+        .{ &.{ .system, .speaker }, &.{ .other, .speaker } },
+        .{ &.{ .system, .other, .system }, &.{ .other, .system } },
+        .{ &.{ .other, .speaker, .system, .other, .system }, &.{ .other, .speaker, .other, .system } },
+    };
+
+    for (cases, 0..) |case, number| {
+        errdefer std.debug.print("case {d}\n", .{number});
+
+        const given, const expected = case;
+        const messages = try arena.allocator().alloc(transcript.Message, given.len);
+
+        for (given, messages) |whose, *message| message.* = .{ .role = whose, .texts = &.{"a"} };
+
+        const made = try settled(arena.allocator(), messages);
+
+        var texts: usize = 0;
+
+        try testing.expectEqual(expected.len, made.len);
+
+        for (expected, made) |whose, message| {
+            try testing.expectEqual(whose, message.role);
+
+            texts += message.texts.len;
+        }
+
+        try testing.expectEqual(given.len, texts);
+    }
 }
 
 test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply cut short" {

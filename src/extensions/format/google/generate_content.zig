@@ -18,6 +18,7 @@ const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
+const Fraction = transcript.Fraction;
 const Item = effects.Item;
 
 pub const format: effects.format.Format = .{
@@ -30,9 +31,21 @@ pub const format: effects.format.Format = .{
     .refuse = fault_zig.Reader(Fault).refuse,
 };
 
+/// The members that are null are left out.
 const Body = struct {
+    /// The system text, a content that names no role.
+    systemInstruction: ?struct { parts: []const Part },
     contents: []const Content,
-    generationConfig: struct { maxOutputTokens: u32 },
+    generationConfig: struct {
+        maxOutputTokens: u32,
+        temperature: ?Fraction,
+        topP: ?Fraction,
+        topK: ?u32,
+        frequencyPenalty: ?Fraction,
+        presencePenalty: ?Fraction,
+        seed: ?i32,
+        stopSequences: ?[]const []const u8,
+    },
 
     const Content = struct {
         role: enum { model, user },
@@ -45,8 +58,14 @@ const Body = struct {
 };
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
-    const written = try transcript.write(arena, target.quirks, request);
+    var quirks = target.quirks;
+
+    // The API has two roles, and a system text only before them.
+    quirks.system_inside = false;
+
+    const written = try transcript.write(arena, quirks, request);
     const contents = try arena.alloc(Body.Content, written.messages.len);
+    const parameters = request.parameters;
 
     for (written.messages, contents) |turn, *content| {
         const parts = try arena.alloc(Body.Part, turn.texts.len);
@@ -57,15 +76,28 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
             .role = switch (turn.role) {
                 .speaker => .model,
                 .other => .user,
+                .system => unreachable,
             },
             .parts = parts,
         };
     }
 
     const body = try std.json.Stringify.valueAlloc(arena, Body{
+        .systemInstruction = if (written.system) |system| .{ .parts = try arena.dupe(Body.Part, &.{.{ .text = system }}) } else null,
         .contents = contents,
-        .generationConfig = .{ .maxOutputTokens = request.reply },
-    }, .{});
+        .generationConfig = .{
+            .maxOutputTokens = request.reply,
+            .temperature = .of(parameters.temperature),
+            .topP = .of(parameters.top_p),
+            .topK = parameters.top_k,
+            .frequencyPenalty = .of(parameters.frequency_penalty),
+            .presencePenalty = .of(parameters.presence_penalty),
+            // The API takes a seed of 32 bits, and any part of a longer one
+            // tells it from another as well.
+            .seed = if (parameters.seed) |seed| @bitCast(@as(u32, @truncate(seed))) else null,
+            .stopSequences = if (parameters.stop.len == 0) null else parameters.stop,
+        },
+    }, .{ .emit_null_optional_fields = false });
 
     return .{
         .path = try path(arena, target.model),
@@ -329,6 +361,25 @@ test "a request becomes the body of a call whose path names the model" {
             "\"generationConfig\":{\"maxOutputTokens\":512}}",
         call.body,
     );
+}
+
+test "a system text is the instruction of the system, and none stands among the turns" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const expected = "{\"systemInstruction\":{\"parts\":[{\"text\":\"Bo is tall.\\n\\nAnn is early.\"}]},\"contents\":[" ++
+        "{\"role\":\"user\",\"parts\":[{\"text\":\"It begins.\"},{\"text\":\"Hello.\"}]}," ++
+        "{\"role\":\"model\",\"parts\":[{\"text\":\"Yes?\"}]}," ++
+        "{\"role\":\"user\",\"parts\":[{\"text\":\"It rains.\"},{\"text\":\"Bo?\"},{\"text\":\"Be brief.\"}]}]," ++
+        "\"generationConfig\":{\"maxOutputTokens\":512,\"temperature\":0.7,\"topP\":0.95,\"topK\":40," ++
+        "\"frequencyPenalty\":-0.5,\"presencePenalty\":0.25,\"seed\":-1,\"stopSequences\":[\"\\n\\n\",\"\\nAnn:\"]}}";
+
+    // Whatever is said of the endpoint, the API has no such turn.
+    for ([_]bool{ false, true }) |inside| {
+        const call = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .system_inside = inside } }, transcript.sample.full);
+
+        try testing.expectEqualStrings(expected, call.body);
+    }
 }
 
 test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply cut short" {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The scripted wire format, which answers a call from a script and not
-//! from a provider. A call carries the speaker, the limit of the reply,
-//! and the transcript as one JSON value. The answer is lines of JSON, one
+//! from a provider. A call carries the request as one JSON value, but for
+//! the generation it is of. The answer is lines of JSON, one
 //! item to a line, each written as the union it is:
 //! `{"delta":{"part":0,"hidden":false,"text":"Hello."}}`, `{"input":12}`,
 //! `{"finished":{}}`, `{"truncated":{}}`,
@@ -18,8 +18,7 @@ const Decoded = effects.format.Decoded;
 
 pub const format: effects.format.Format = .{
     .name = "scripted",
-    // A call carries the transcript and nothing of the format's own.
-    .measure = .{ .turn = measure, .added = .nothing },
+    .measure = .{ .turn = measure, .text = measureText, .added = addsNothing },
     .encode = encode,
     .frame = frame,
     .decode = decode,
@@ -35,7 +34,7 @@ const token_len: usize = 4;
 fn measure(speaker: effects.ParticipantId, turn: effects.Request.Turn) effects.format.Cost {
     _ = speaker;
 
-    var len: usize = 0;
+    var len: usize = turn.label.len;
 
     for (turn.parts) |part| {
         switch (part.content) {
@@ -43,8 +42,23 @@ fn measure(speaker: effects.ParticipantId, turn: effects.Request.Turn) effects.f
         }
     }
 
+    return estimate(len);
+}
+
+fn measureText(text: []const u8) effects.format.Cost {
+    return estimate(text.len);
+}
+
+fn estimate(len: usize) effects.format.Cost {
     // A text too long for the count takes more than any window holds.
     return .{ .tokens = std.math.lossyCast(u32, @divCeil(len, token_len)), .exact = false };
+}
+
+/// A call holds no words of the format, and none in their place.
+fn addsNothing(phrases: effects.Phrases) effects.format.Cost {
+    _ = phrases;
+
+    return .nothing;
 }
 
 /// The generation is left out: it names the call to the runtime layer, and
@@ -60,7 +74,10 @@ fn encode(
     const body = try std.json.Stringify.valueAlloc(arena, .{
         .speaker = request.speaker,
         .reply = request.reply,
+        .head = request.head,
         .transcript = request.transcript,
+        .tail = request.tail,
+        .parameters = request.parameters,
     }, .{});
 
     return .{ .body = body };
@@ -130,7 +147,7 @@ const answer_items = [_]effects.Item{
     .finished,
 };
 
-test "a call carries the speaker, the limit of the reply, and the transcript" {
+test "a call carries the request but for the generation it is of" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
@@ -138,19 +155,27 @@ test "a call carries the speaker, the limit of the reply, and the transcript" {
         .generation = .{ .bytes = @splat(0x9e) },
         .speaker = .{ .bytes = @splat(0xb0) },
         .reply = 512,
+        .head = &.{.{ .role = .system, .text = "Tall." }},
         .transcript = &.{.{
             .node = .{ .bytes = @splat(0x0e) },
             .author = .{ .bytes = @splat(0xa1) },
             .name = "Ann",
+            .label = "Ann: ",
             .parts = &.{.{ .visibility = .all, .content = .{ .text = "Hello." } }},
         }},
+        .tail = &.{.{ .depth = 1, .role = .user, .text = "It rains." }},
+        .parameters = .{ .top_k = 4 },
     });
 
     try testing.expectEqualStrings(
-        "{\"speaker\":\"b0b0b0b0-b0b0-b0b0-b0b0-b0b0b0b0b0b0\",\"reply\":512,\"transcript\":[{" ++
+        "{\"speaker\":\"b0b0b0b0-b0b0-b0b0-b0b0-b0b0b0b0b0b0\",\"reply\":512," ++
+            "\"head\":[{\"role\":\"system\",\"text\":\"Tall.\"}],\"transcript\":[{" ++
             "\"node\":\"0e0e0e0e-0e0e-0e0e-0e0e-0e0e0e0e0e0e\"," ++
-            "\"author\":\"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1\",\"name\":\"Ann\",\"incomplete\":false,\"resumes\":null," ++
-            "\"parts\":[{\"visibility\":{\"all\":{}},\"content\":{\"text\":\"Hello.\"}}]}]}",
+            "\"author\":\"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1\",\"name\":\"Ann\",\"label\":\"Ann: \",\"incomplete\":false,\"resumes\":null," ++
+            "\"parts\":[{\"visibility\":{\"all\":{}},\"content\":{\"text\":\"Hello.\"}}]}]," ++
+            "\"tail\":[{\"depth\":1,\"role\":\"user\",\"text\":\"It rains.\"}]," ++
+            "\"parameters\":{\"temperature\":null,\"top_p\":null,\"min_p\":null,\"frequency_penalty\":null,\"presence_penalty\":null," ++
+            "\"repetition_penalty\":null,\"top_k\":4,\"seed\":null,\"stop\":[]}}",
         call.body,
     );
 
@@ -170,7 +195,12 @@ test "a turn costs a token to every four bytes of its text" {
 
     try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, format.measure.turn(none.author, none));
     try testing.expectEqual(effects.format.Cost{ .tokens = 2, .exact = false }, format.measure.turn(two.author, two));
-    try testing.expectEqual(effects.format.Cost.nothing, format.measure.added);
+    try testing.expectEqual(effects.format.Cost{ .tokens = 2, .exact = false }, format.measure.text("Hello"));
+    try testing.expectEqual(effects.format.Cost.nothing, format.measure.added(.{ .begin = "Hello" }));
+
+    two.label = "Ann: ";
+
+    try testing.expectEqual(effects.format.Cost{ .tokens = 3, .exact = false }, format.measure.turn(two.author, two));
 }
 
 test "an answer decodes into its items, cut anywhere" {

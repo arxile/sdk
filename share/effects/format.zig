@@ -40,18 +40,21 @@ pub const Cost = struct {
     pub const nothing: Cost = .{ .tokens = 0, .exact = true };
 };
 
-/// How a format counts a request. The two travel together, so that the
-/// turns of one format are never counted with what another adds.
+/// How a format counts a request. The three travel together, so that the
+/// turns of one format are never counted with what another adds. Each is a
+/// pure function, because the kernel calls it and performs no input or
+/// output.
 pub const Measure = struct {
-    /// Counts a turn as a call by `speaker` would carry it. It is a pure
-    /// function, because the kernel calls it and performs no input or
-    /// output.
+    /// Counts a turn as a call by `speaker` would carry it.
     turn: *const fn (speaker: effects.ParticipantId, turn: effects.Request.Turn) Cost,
-    /// The most a format adds to a request beside its turns, such as a
-    /// turn of its own that opens or closes one. The kernel sees none of
-    /// that and counts it with every request, so what a format adds is
-    /// counted at its most, and a request that gets less is counted high.
-    added: Cost,
+    /// Counts a text that stands in the head or in the tail.
+    text: *const fn (text: []const u8) Cost,
+    /// The most a format adds to a request beside those, such as a turn of
+    /// its own that opens or closes one, in the words of `phrases` where
+    /// they have some. The kernel sees none of that and counts it with
+    /// every request, so what a format adds is counted at its most, and a
+    /// request that gets less is counted high.
+    added: *const fn (phrases: effects.Phrases) Cost,
 };
 
 /// What a call takes from the connection it is made over.
@@ -72,6 +75,16 @@ pub const Quirks = struct {
     /// The endpoint knows the limit of a reply only as `max_tokens`, the
     /// name that Chat Completions gave it first.
     max_tokens: bool = false,
+    /// The endpoint knows the penalty of a repetition only as
+    /// `repeat_penalty`.
+    repeat_penalty: bool = false,
+    /// The endpoint speaks the Messages API and takes the parameters by
+    /// which a model chooses its words, which that API refuses.
+    sampling: bool = false,
+    /// The endpoint takes a system text among the messages. Without it one
+    /// that stands there goes as a turn of another, since many servers
+    /// take such a text only before the first message.
+    system_inside: bool = false,
 };
 
 pub const Quirk = std.meta.FieldEnum(Quirks);

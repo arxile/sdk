@@ -40,10 +40,26 @@ pub fn byByte(speaker: ParticipantId, turn: effects.Request.Turn) effects.format
     return .{ .tokens = tokens, .exact = false };
 }
 
+fn textByByte(text: []const u8) effects.format.Cost {
+    return .{ .tokens = @intCast(text.len), .exact = false };
+}
+
+fn addsNothing(phrases: effects.Phrases) effects.format.Cost {
+    _ = phrases;
+
+    return .nothing;
+}
+
+fn addsFive(phrases: effects.Phrases) effects.format.Cost {
+    _ = phrases;
+
+    return .{ .tokens = 5, .exact = false };
+}
+
 /// What carries the calls of every test that does not say otherwise.
 pub const carrier: Input.Carrier = .{
     .named = .{ .format = "bytes", .model = "a-model" },
-    .measure = .{ .turn = byByte, .added = .nothing },
+    .measure = .{ .turn = byByte, .text = textByByte, .added = addsNothing },
 };
 
 /// A budget that no test here fills.
@@ -1328,7 +1344,7 @@ test "what a format adds to a request is counted, and alone can be more than the
     var bench: Bench = .init();
     defer bench.deinit();
 
-    bench.carrier.measure.added = .{ .tokens = 5, .exact = false };
+    bench.carrier.measure.added = addsFive;
 
     const scene = try Scene.set(&bench);
 

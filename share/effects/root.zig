@@ -11,8 +11,14 @@ pub const format = @import("format.zig");
 /// The kind of a fault that ends a generation.
 pub const Category = protocol.event.Body.GenerationFailed.Category;
 pub const NodeId = protocol.id.NodeId;
+pub const Parameters = protocol.definition.Parameters;
 pub const Part = protocol.model.Part;
 pub const ParticipantId = protocol.id.ParticipantId;
+pub const Phrases = protocol.definition.Prompt.Phrases;
+pub const Placed = protocol.definition.Placed;
+pub const Rendered = protocol.definition.Rendered;
+pub const Role = protocol.definition.Role;
+pub const blank = protocol.model.blank;
 pub const whitespace = protocol.model.whitespace;
 
 const GenerationId = protocol.id.GenerationId;
@@ -28,9 +34,20 @@ pub const Request = union(enum) {
         speaker: ParticipantId,
         /// The tokens the reply may take at most.
         reply: u32,
+        /// What stands before the history. No text of a definition is
+        /// blank, here and in the tail.
+        head: []const Rendered = &.{},
         /// The window of the path that the budget lets in, up to the head
-        /// and projected for the speaker.
+        /// of the chat and projected for the speaker.
         transcript: []const Turn,
+        /// What stands among the last turns and after them, from the
+        /// deepest. A request that goes on in a reply cut short has it
+        /// before that reply, but for what would begin one.
+        tail: []const Placed = &.{},
+        /// The words of the turns that a format adds, in the place of its
+        /// own.
+        phrases: Phrases = .{},
+        parameters: Parameters = .{},
     };
 
     pub const Turn = struct {
@@ -38,6 +55,9 @@ pub const Request = union(enum) {
         node: NodeId,
         author: ParticipantId,
         name: []const u8,
+        /// What a call writes before the text of the turn, so that the
+        /// speaker tells apart the others where there are several.
+        label: []const u8 = "",
         /// The node did not come to its own end, and what its author says
         /// in the next turn continues it.
         incomplete: bool = false,

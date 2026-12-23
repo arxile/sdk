@@ -386,7 +386,7 @@ fn assemble(
         break :earlier .{ .at = seen.len - request.since, .reported = input.reported orelse break :earlier null };
     };
 
-    const window = window_zig.assemble(seen.items(.cost), earlier, budget, step.kernel.limits.margin, step.carrier.measure.added);
+    const window = window_zig.assemble(seen.items(.cost), earlier, budget, step.kernel.limits.margin, step.carrier.measure.added(.{}));
 
     return .{
         .turns = seen.items(.turn)[window.start..],

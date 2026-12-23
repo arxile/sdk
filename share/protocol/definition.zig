@@ -66,6 +66,22 @@ pub const About = struct {
 /// Whose turn a text is sent as.
 pub const Role = enum { assistant, system, user };
 
+/// A text that a request holds before its history.
+pub const Rendered = struct {
+    role: Role,
+    text: []const u8,
+};
+
+/// A text that a request holds among the last messages of its history or
+/// after them.
+pub const Placed = struct {
+    /// How many messages stand after it. A reply and what continues it are
+    /// one, and a message of which the request holds nothing is none.
+    depth: u32,
+    role: Role,
+    text: []const u8,
+};
+
 /// A character.
 pub const Card = struct {
     nickname: ?[]const u8 = null,

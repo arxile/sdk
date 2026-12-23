@@ -19,6 +19,7 @@ const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
+const Fraction = transcript.Fraction;
 const Item = effects.Item;
 
 pub const format: effects.format.Format = .{
@@ -31,6 +32,8 @@ pub const format: effects.format.Format = .{
     .refuse = fault_zig.Reader(chat.Fault).refuse,
 };
 
+/// The members that are null are left out. Of the parameters by which a
+/// model chooses its words the API has two.
 const Body = struct {
     model: []const u8,
     /// The limit covers what the model thinks as well as what it replies.
@@ -39,7 +42,11 @@ const Body = struct {
     /// The provider keeps nothing of the conversation, which the request
     /// carries whole.
     store: bool = false,
+    /// The system text.
+    instructions: ?[]const u8,
     input: []const Entry,
+    temperature: ?Fraction,
+    top_p: ?Fraction,
 };
 
 /// A message of the history as an item of the input. The API reads a
@@ -61,8 +68,11 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
     const body = try std.json.Stringify.valueAlloc(arena, Body{
         .model = target.model,
         .max_output_tokens = request.reply,
+        .instructions = written.system,
         .input = input,
-    }, .{});
+        .temperature = .of(request.parameters.temperature),
+        .top_p = .of(request.parameters.top_p),
+    }, .{ .emit_null_optional_fields = false });
 
     return .{
         .path = "/responses",
@@ -210,6 +220,27 @@ test "a request becomes the body of a call that stores nothing at the provider" 
             "{\"type\":\"message\",\"role\":\"user\",\"content\":\"You are early.\"}]}",
         call.body,
     );
+}
+
+test "a system text is the instructions, and what stands among the messages is a turn of another or a message of its own" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const plain = try format.encode(arena.allocator(), .{ .model = "m" }, transcript.sample.full);
+
+    // The API has no place for the other parameters.
+    try testing.expectEqualStrings(
+        "{\"model\":\"m\",\"max_output_tokens\":512,\"stream\":true,\"store\":false,\"instructions\":\"Bo is tall.\\n\\nAnn is early.\",\"input\":[" ++
+            "{\"type\":\"message\",\"role\":\"user\",\"content\":\"It begins.\\n\\nHello.\"}," ++
+            "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"Yes?\"}," ++
+            "{\"type\":\"message\",\"role\":\"user\",\"content\":\"It rains.\\n\\nBo?\\n\\nBe brief.\"}]," ++
+            "\"temperature\":0.7,\"top_p\":0.95}",
+        plain.body,
+    );
+
+    const inside = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .system_inside = true } }, transcript.sample.full);
+
+    try testing.expect(std.mem.find(u8, inside.body, "{\"type\":\"message\",\"role\":\"system\",\"content\":\"Be brief.\"}],") != null);
 }
 
 /// An answer as a server writes one that tells a thought in two kinds of

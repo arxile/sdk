@@ -17,6 +17,7 @@ const Allocator = std.mem.Allocator;
 const Call = effects.format.Call;
 const Category = effects.Category;
 const DecodeError = effects.format.DecodeError;
+const Fraction = transcript.Fraction;
 const Item = effects.Item;
 
 pub const format: effects.format.Format = .{
@@ -29,6 +30,7 @@ pub const format: effects.format.Format = .{
     .refuse = fault_zig.Reader(Fault).refuse,
 };
 
+/// The members that are null are left out.
 const Body = struct {
     model: []const u8,
     /// The limit of the reply under its current name, or else under the
@@ -39,6 +41,20 @@ const Body = struct {
     /// Asks for what the request took, which a chunk before the end tells.
     stream_options: struct { include_usage: bool = true } = .{},
     messages: []const Message,
+
+    temperature: ?Fraction,
+    top_p: ?Fraction,
+    frequency_penalty: ?Fraction,
+    presence_penalty: ?Fraction,
+    /// The API takes 64 bits with a sign.
+    seed: ?i64,
+    stop: ?[]const []const u8,
+    /// The API of OpenAI has none of these, and the servers of other
+    /// models do. The last has one of two names.
+    top_k: ?u32,
+    min_p: ?Fraction,
+    repetition_penalty: ?Fraction,
+    repeat_penalty: ?Fraction,
 };
 
 /// A message as this API and the Responses API after it write one.
@@ -46,11 +62,10 @@ pub const Message = struct {
     role: Role,
     content: []const u8,
 
-    pub const Role = enum { assistant, user };
+    pub const Role = enum { assistant, system, user };
 };
 
-/// The messages of a request, each as one string of its texts, which an
-/// empty line parts. The result lives in `arena`.
+/// Messages, each as one string of its texts.
 pub fn joined(arena: Allocator, turns: []const transcript.Message) Allocator.Error![]const Message {
     const messages = try arena.alloc(Message, turns.len);
 
@@ -59,8 +74,9 @@ pub fn joined(arena: Allocator, turns: []const transcript.Message) Allocator.Err
             .role = switch (turn.role) {
                 .speaker => .assistant,
                 .other => .user,
+                .system => .system,
             },
-            .content = try std.mem.join(arena, "\n\n", turn.texts),
+            .content = try transcript.paragraphs(arena, turn.texts),
         };
     }
 
@@ -69,12 +85,29 @@ pub fn joined(arena: Allocator, turns: []const transcript.Message) Allocator.Err
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
     const written = try transcript.write(arena, target.quirks, request);
+    const messages = try joined(arena, written.messages);
+    const parameters = request.parameters;
+    const quirks = target.quirks;
 
     const body = try std.json.Stringify.valueAlloc(arena, Body{
         .model = target.model,
-        .max_completion_tokens = if (target.quirks.max_tokens) null else request.reply,
-        .max_tokens = if (target.quirks.max_tokens) request.reply else null,
-        .messages = try joined(arena, written.messages),
+        .max_completion_tokens = if (quirks.max_tokens) null else request.reply,
+        .max_tokens = if (quirks.max_tokens) request.reply else null,
+        .messages = if (written.system) |system|
+            try std.mem.concat(arena, Message, &.{ &.{.{ .role = .system, .content = system }}, messages })
+        else
+            messages,
+
+        .temperature = .of(parameters.temperature),
+        .top_p = .of(parameters.top_p),
+        .frequency_penalty = .of(parameters.frequency_penalty),
+        .presence_penalty = .of(parameters.presence_penalty),
+        .seed = if (parameters.seed) |seed| @bitCast(seed) else null,
+        .stop = if (parameters.stop.len == 0) null else parameters.stop,
+        .top_k = parameters.top_k,
+        .min_p = .of(parameters.min_p),
+        .repetition_penalty = if (quirks.repeat_penalty) null else .of(parameters.repetition_penalty),
+        .repeat_penalty = if (quirks.repeat_penalty) .of(parameters.repetition_penalty) else null,
     }, .{ .emit_null_optional_fields = false });
 
     return .{
@@ -259,6 +292,30 @@ test "a request becomes the body of a call that names how its key travels" {
     const older = try format.encode(arena.allocator(), .{ .model = "a-model", .quirks = .{ .max_tokens = true } }, asked(bo, &turns));
 
     try testing.expectStringStartsWith(older.body, "{\"model\":\"a-model\",\"max_tokens\":512,\"stream\":true,");
+}
+
+test "a system text is the first message, and what stands among the others is a turn of another or a message of its own" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const plain = try format.encode(arena.allocator(), .{ .model = "m" }, transcript.sample.full);
+
+    try testing.expectEqualStrings(
+        "{\"model\":\"m\",\"max_completion_tokens\":512,\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[" ++
+            "{\"role\":\"system\",\"content\":\"Bo is tall.\\n\\nAnn is early.\"}," ++
+            "{\"role\":\"user\",\"content\":\"It begins.\\n\\nHello.\"}," ++
+            "{\"role\":\"assistant\",\"content\":\"Yes?\"}," ++
+            "{\"role\":\"user\",\"content\":\"It rains.\\n\\nBo?\\n\\nBe brief.\"}]," ++
+            "\"temperature\":0.7,\"top_p\":0.95,\"frequency_penalty\":-0.5,\"presence_penalty\":0.25,\"seed\":-1,\"stop\":[\"\\n\\n\",\"\\nAnn:\"]," ++
+            "\"top_k\":40,\"min_p\":0.05,\"repetition_penalty\":1.1}",
+        plain.body,
+    );
+
+    const other = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .repeat_penalty = true, .system_inside = true } }, transcript.sample.full);
+
+    try testing.expect(std.mem.find(u8, other.body, "{\"role\":\"assistant\",\"content\":\"Yes?\"}," ++
+        "{\"role\":\"system\",\"content\":\"It rains.\"},{\"role\":\"user\",\"content\":\"Bo?\"},{\"role\":\"system\",\"content\":\"Be brief.\"}],") != null);
+    try testing.expectStringEndsWith(other.body, "\"min_p\":0.05,\"repeat_penalty\":1.1}");
 }
 
 test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply cut short" {

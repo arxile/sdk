@@ -118,6 +118,32 @@ pub fn whitespace(codepoint: u21) bool {
     };
 }
 
+/// Whether a text is of whitespace alone. It stops at the first character
+/// that is none. Bytes that are no text are not blank.
+pub fn blank(text: []const u8) bool {
+    var rest = text;
+
+    while (rest.len != 0) {
+        const len = std.unicode.utf8ByteSequenceLength(rest[0]) catch return false;
+
+        if (len > rest.len) return false;
+
+        const codepoint: u21 = switch (len) {
+            1 => rest[0],
+            2 => std.unicode.utf8Decode2(rest[0..2].*) catch return false,
+            3 => std.unicode.utf8Decode3(rest[0..3].*) catch return false,
+            // No whitespace takes four bytes.
+            else => return false,
+        };
+
+        if (!whitespace(codepoint)) return false;
+
+        rest = rest[len..];
+    }
+
+    return true;
+}
+
 /// What carried the request of a generation.
 pub const Carrier = struct {
     /// The name of the wire format.
