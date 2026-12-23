@@ -207,14 +207,17 @@ fn addScenarios(b: *std.Build, test_step: *std.Build.Step, cli: *std.Build.Step.
 /// does compile, becomes an import and is caught there.
 fn addPurityCheck(b: *std.Build, test_step: *std.Build.Step, check_step: *std.Build.Step) void {
     const bare_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
-    const bare: Pure = .create(b, bare_target, .safe);
+
+    // An optimizer could drop a call to the host before anyone sees it.
+    const optimize: std.lang.Optimize = .debug;
+    const bare: Pure = .create(b, bare_target, optimize);
 
     const linked = b.addExecutable(.{
         .name = "purity",
         .root_module = b.createModule(.{
             .root_source_file = b.path(source.purity),
             .target = bare_target,
-            .optimize = .safe,
+            .optimize = optimize,
             .imports = &bare.imports(),
         }),
     });
