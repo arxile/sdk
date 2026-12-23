@@ -51,7 +51,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
 
     // The generation ends where it began: it makes no call, holds no chat,
     // and leaves nothing in the state.
-    if (assembled.window.overflows) {
+    if (assembled.window.overflows()) {
         try step.emit(tree, .@"generation.failed", .{
             .generation = id,
             .category = .context_overflow,
@@ -106,7 +106,7 @@ pub fn preview(step: *Step, role: Role, params: Command.GenerationPreview) Handl
         .total = assembled.window.total,
         .estimated = assembled.window.estimated,
         .limit = assembled.window.limit,
-        .overflows = assembled.window.overflows,
+        .overflows = assembled.window.overflows(),
     };
 }
 

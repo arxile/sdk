@@ -43,9 +43,12 @@ pub const Window = struct {
     estimated: bool,
     /// The most the total may be.
     limit: u64,
-    /// The last node with what the format adds to a request, or that
-    /// alone where no node enters, is more than the limit.
-    overflows: bool,
+
+    /// Whether the last node with what the format adds to a request, or
+    /// that alone where no node enters, is more than the limit.
+    pub fn overflows(window: Window) bool {
+        return window.total > window.limit;
+    }
 };
 
 /// `costs` run from where the window began last time to the head, and hold
@@ -76,13 +79,7 @@ pub fn assemble(costs: []const Cost, earlier: ?Earlier, budget: Budget, margin: 
 
     // Without a node the total is what the format adds, and nothing can
     // be cut.
-    if (total <= limit or costs.len == 0) return .{
-        .start = 0,
-        .total = total,
-        .estimated = estimated,
-        .limit = limit,
-        .overflows = total > limit,
-    };
+    if (total <= limit or costs.len == 0) return .{ .start = 0, .total = total, .estimated = estimated, .limit = limit };
 
     // The last node stays whatever it costs.
     const last = costs.len - 1;
@@ -92,13 +89,7 @@ pub fn assemble(costs: []const Cost, earlier: ?Earlier, budget: Budget, margin: 
     estimated = !costs[last].exact or !added.exact;
     limit = rest - if (estimated) held else 0;
 
-    var window: Window = .{
-        .start = last,
-        .total = total,
-        .estimated = estimated,
-        .limit = limit,
-        .overflows = total > limit,
-    };
+    var window: Window = .{ .start = last, .total = total, .estimated = estimated, .limit = limit };
 
     // The start moves forward, so the first cost stays out. The sum grows
     // toward the root and the limit does not, so the walk ends at the first
@@ -113,7 +104,7 @@ pub fn assemble(costs: []const Cost, earlier: ?Earlier, budget: Budget, margin: 
 
         if (total > @min(kept, limit)) break;
 
-        window = .{ .start = at, .total = total, .estimated = estimated, .limit = limit, .overflows = false };
+        window = .{ .start = at, .total = total, .estimated = estimated, .limit = limit };
     }
 
     return window;
@@ -147,44 +138,44 @@ test "a budget leaves room for a history and keeps a share of it" {
 test "a total at the limit enters whole" {
     const window = assemble(&estimates(&.{ 30, 30, 30 }), null, hundred, tenth, .nothing);
 
-    try testing.expectEqual(Window{ .start = 0, .total = 90, .estimated = true, .limit = 90, .overflows = false }, window);
+    try testing.expectEqual(Window{ .start = 0, .total = 90, .estimated = true, .limit = 90 }, window);
 }
 
 test "a total above the limit is cut down to the kept share" {
     const window = assemble(&estimates(&.{ 40, 20, 20, 11 }), null, hundred, tenth, .nothing);
 
-    try testing.expectEqual(Window{ .start = 2, .total = 31, .estimated = true, .limit = 90, .overflows = false }, window);
+    try testing.expectEqual(Window{ .start = 2, .total = 31, .estimated = true, .limit = 90 }, window);
 }
 
 test "the last node stays when it is more than the kept share" {
     const window = assemble(&estimates(&.{ 50, 60 }), null, hundred, tenth, .nothing);
 
-    try testing.expectEqual(Window{ .start = 1, .total = 60, .estimated = true, .limit = 90, .overflows = false }, window);
+    try testing.expectEqual(Window{ .start = 1, .total = 60, .estimated = true, .limit = 90 }, window);
 }
 
 test "a last node above the limit overflows" {
     const window = assemble(&estimates(&.{ 10, 91 }), null, hundred, tenth, .nothing);
 
-    try testing.expect(window.overflows);
+    try testing.expect(window.overflows());
     try testing.expectEqual(1, window.start);
 
     // Alone on its path it overflows as well.
-    try testing.expect(assemble(&estimates(&.{91}), null, hundred, tenth, .nothing).overflows);
-    try testing.expect(!assemble(&estimates(&.{90}), null, hundred, tenth, .nothing).overflows);
+    try testing.expect(assemble(&estimates(&.{91}), null, hundred, tenth, .nothing).overflows());
+    try testing.expect(!assemble(&estimates(&.{90}), null, hundred, tenth, .nothing).overflows());
 }
 
 test "exact costs take no margin" {
     const costs = [_]Cost{ .{ .tokens = 50, .exact = true }, .{ .tokens = 50, .exact = true } };
     const window = assemble(&costs, null, hundred, tenth, .nothing);
 
-    try testing.expectEqual(Window{ .start = 0, .total = 100, .estimated = false, .limit = 100, .overflows = false }, window);
+    try testing.expectEqual(Window{ .start = 0, .total = 100, .estimated = false, .limit = 100 }, window);
 }
 
 test "a cut that keeps the whole share still ends within the limit" {
     const all: Budget = .{ .window = 110, .reserve = 10, .keep = 1000 };
     const window = assemble(&estimates(&.{ 30, 30, 30, 30 }), null, all, tenth, .nothing);
 
-    try testing.expectEqual(Window{ .start = 1, .total = 90, .estimated = true, .limit = 90, .overflows = false }, window);
+    try testing.expectEqual(Window{ .start = 1, .total = 90, .estimated = true, .limit = 90 }, window);
 }
 
 test "a reported input stands for the costs before its node" {
@@ -194,12 +185,12 @@ test "a reported input stands for the costs before its node" {
     // the first two.
     const within = assemble(&costs, .{ .at = 2, .reported = 20 }, hundred, tenth, .nothing);
 
-    try testing.expectEqual(Window{ .start = 0, .total = 60, .estimated = true, .limit = 90, .overflows = false }, within);
+    try testing.expectEqual(Window{ .start = 0, .total = 60, .estimated = true, .limit = 90 }, within);
 
     // After a cut the total is a sum of the costs again.
     const above = assemble(&costs, .{ .at = 2, .reported = 70 }, hundred, tenth, .nothing);
 
-    try testing.expectEqual(Window{ .start = 2, .total = 40, .estimated = true, .limit = 90, .overflows = false }, above);
+    try testing.expectEqual(Window{ .start = 2, .total = 40, .estimated = true, .limit = 90 }, above);
 
     const huge = assemble(&costs, .{ .at = 2, .reported = std.math.maxInt(u64) }, hundred, tenth, .nothing);
 
@@ -210,7 +201,7 @@ test "a reported input is exact and takes no margin" {
     const costs = [_]Cost{ .{ .tokens = 50, .exact = true }, .{ .tokens = 30, .exact = true } };
     const window = assemble(&costs, .{ .at = 1, .reported = 65 }, hundred, tenth, .nothing);
 
-    try testing.expectEqual(Window{ .start = 0, .total = 95, .estimated = false, .limit = 100, .overflows = false }, window);
+    try testing.expectEqual(Window{ .start = 0, .total = 95, .estimated = false, .limit = 100 }, window);
 }
 
 test "a cut moves the start forward even when the costs would fit" {
@@ -218,13 +209,13 @@ test "a cut moves the start forward even when the costs would fit" {
     // all the costs is within the kept share and the total is not.
     const window = assemble(&estimates(&.{ 10, 10 }), .{ .at = 1, .reported = 85 }, hundred, tenth, .nothing);
 
-    try testing.expectEqual(Window{ .start = 1, .total = 10, .estimated = true, .limit = 90, .overflows = false }, window);
+    try testing.expectEqual(Window{ .start = 1, .total = 10, .estimated = true, .limit = 90 }, window);
 }
 
 test "a path of which the speaker sees nothing gives an empty window" {
     const window = assemble(&.{}, null, hundred, tenth, .nothing);
 
-    try testing.expectEqual(Window{ .start = 0, .total = 0, .estimated = false, .limit = 100, .overflows = false }, window);
+    try testing.expectEqual(Window{ .start = 0, .total = 0, .estimated = false, .limit = 100 }, window);
 }
 
 /// What a format adds to a request, as an estimate of ten tokens.
@@ -233,13 +224,13 @@ const ten: Cost = .{ .tokens = 10, .exact = false };
 test "a request costs what its format adds beside its turns" {
     const within = assemble(&estimates(&.{ 30, 30, 20 }), null, hundred, tenth, ten);
 
-    try testing.expectEqual(Window{ .start = 0, .total = 90, .estimated = true, .limit = 90, .overflows = false }, within);
+    try testing.expectEqual(Window{ .start = 0, .total = 90, .estimated = true, .limit = 90 }, within);
 
     // A token more is cut down to the kept share, which holds what the
     // format adds as well.
     const above = assemble(&estimates(&.{ 30, 30, 21 }), null, hundred, tenth, ten);
 
-    try testing.expectEqual(Window{ .start = 2, .total = 31, .estimated = true, .limit = 90, .overflows = false }, above);
+    try testing.expectEqual(Window{ .start = 2, .total = 31, .estimated = true, .limit = 90 }, above);
 }
 
 test "what a format adds as an estimate takes the margin from exact costs, and an exact count of it takes none" {
@@ -247,18 +238,18 @@ test "what a format adds as an estimate takes the margin from exact costs, and a
 
     const estimated = assemble(&costs, null, hundred, tenth, ten);
 
-    try testing.expectEqual(Window{ .start = 0, .total = 90, .estimated = true, .limit = 90, .overflows = false }, estimated);
+    try testing.expectEqual(Window{ .start = 0, .total = 90, .estimated = true, .limit = 90 }, estimated);
 
     const exact = assemble(&costs, null, hundred, tenth, .{ .tokens = 20, .exact = true });
 
-    try testing.expectEqual(Window{ .start = 0, .total = 100, .estimated = false, .limit = 100, .overflows = false }, exact);
+    try testing.expectEqual(Window{ .start = 0, .total = 100, .estimated = false, .limit = 100 }, exact);
 }
 
 test "what a format adds is counted beside a reported input" {
     const costs = estimates(&.{ 30, 30, 30, 10 });
     const window = assemble(&costs, .{ .at = 2, .reported = 20 }, hundred, tenth, ten);
 
-    try testing.expectEqual(Window{ .start = 0, .total = 70, .estimated = true, .limit = 90, .overflows = false }, window);
+    try testing.expectEqual(Window{ .start = 0, .total = 70, .estimated = true, .limit = 90 }, window);
 
     const huge = assemble(&costs, .{ .at = 2, .reported = std.math.maxInt(u64) }, hundred, tenth, ten);
 
@@ -266,28 +257,28 @@ test "what a format adds is counted beside a reported input" {
 }
 
 test "a last node fits only with what the format adds to its request" {
-    try testing.expect(!assemble(&estimates(&.{80}), null, hundred, tenth, ten).overflows);
-    try testing.expect(assemble(&estimates(&.{81}), null, hundred, tenth, ten).overflows);
+    try testing.expect(!assemble(&estimates(&.{80}), null, hundred, tenth, ten).overflows());
+    try testing.expect(assemble(&estimates(&.{81}), null, hundred, tenth, ten).overflows());
 
     const after = assemble(&estimates(&.{ 10, 81 }), null, hundred, tenth, ten);
 
-    try testing.expectEqual(Window{ .start = 1, .total = 91, .estimated = true, .limit = 90, .overflows = true }, after);
+    try testing.expectEqual(Window{ .start = 1, .total = 91, .estimated = true, .limit = 90 }, after);
 
     // An exact node keeps the margin when what the format adds is an
     // estimate, so ninety-five tokens are too many where a hundred fit.
     const exact = [_]Cost{ .{ .tokens = 50, .exact = true }, .{ .tokens = 85, .exact = true } };
     const held = assemble(&exact, null, hundred, tenth, ten);
 
-    try testing.expectEqual(Window{ .start = 1, .total = 95, .estimated = true, .limit = 90, .overflows = true }, held);
+    try testing.expectEqual(Window{ .start = 1, .total = 95, .estimated = true, .limit = 90 }, held);
 }
 
 test "a window of no node costs what the format adds, and overflows when that alone does not fit" {
     const window = assemble(&.{}, null, hundred, tenth, ten);
 
-    try testing.expectEqual(Window{ .start = 0, .total = 10, .estimated = true, .limit = 90, .overflows = false }, window);
+    try testing.expectEqual(Window{ .start = 0, .total = 10, .estimated = true, .limit = 90 }, window);
 
     const tiny: Budget = .{ .window = 20, .reserve = 10 };
     const over = assemble(&.{}, null, tiny, tenth, ten);
 
-    try testing.expectEqual(Window{ .start = 0, .total = 10, .estimated = true, .limit = 9, .overflows = true }, over);
+    try testing.expectEqual(Window{ .start = 0, .total = 10, .estimated = true, .limit = 9 }, over);
 }
