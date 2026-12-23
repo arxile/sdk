@@ -35,34 +35,26 @@ pub const Memory = struct {
 
     pub fn append(memory: *Memory, key: Key, step: anytype) AppendError!void {
         const gpa = memory.gpa;
-        const opens = step.opens();
+        const held = memory.logs.getPtr(key);
 
         // The first step makes a log that is not there, and every other
         // adds to one that is.
-        if (opens == memory.logs.contains(key)) return error.NotStored;
-        if (opens) memory.logs.put(gpa, key, .empty) catch return error.NotStored;
+        if (step.opens() == (held != null)) return error.NotStored;
 
-        const log = memory.logs.getPtr(key).?;
-        const before = log.items.len;
+        var writer: Io.Writer.Allocating = .init(gpa);
+        defer writer.deinit();
 
-        var writer: Io.Writer.Allocating = .fromArrayList(gpa, log);
+        step.write(&writer.writer) catch return error.NotStored;
 
-        const written = step.write(&writer.writer);
+        const grown = writer.written().len;
 
-        log.* = writer.toArrayList();
+        if (grown > log_zig.line_len or grown > memory.capacity - memory.size) return error.NotStored;
 
-        const grown = log.items.len - before;
-        const fits = grown <= log_zig.line_len and grown <= memory.capacity - memory.size;
-
-        if (std.meta.isError(written) or !fits) {
-            log.shrinkRetainingCapacity(before);
-
-            if (opens) {
-                log.deinit(gpa);
-                _ = memory.logs.orderedRemove(key);
-            }
-
-            return error.NotStored;
+        if (held) |log| {
+            log.appendSlice(gpa, writer.written()) catch return error.NotStored;
+        } else {
+            memory.logs.ensureUnusedCapacity(gpa, 1) catch return error.NotStored;
+            memory.logs.putAssumeCapacityNoClobber(key, writer.toArrayList());
         }
 
         memory.size += grown;
