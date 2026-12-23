@@ -78,9 +78,14 @@ pub const Provider = struct {
 /// runtime layer.
 pub const Error = Allocator.Error;
 
-/// What the step arena keeps between steps, so that one large command does
-/// not hold its memory for good.
-const retained_len: usize = 1 << 20;
+/// Takes back what an arena gave out for the last step or message. It keeps
+/// a part for the next, so that one large command does not hold its memory
+/// for good.
+fn emptied(arena: *std.heap.ArenaAllocator) Allocator {
+    _ = arena.reset(.{ .retain_with_limit = 1 << 20 });
+
+    return arena.allocator();
+}
 
 const Sink = struct {
     writer: *Writer,
@@ -207,11 +212,9 @@ pub const Runtime = struct {
     pub fn receive(runtime: *Runtime, connection: ConnectionId, line: []const u8) Error!void {
         if (line.len > runtime.options.line_len) return runtime.refuse(connection, null, .{ .code = .invalid_request });
 
-        _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
-
         var diagnostics: wire.Diagnostics = .{};
 
-        const request = wire.decode(runtime.scratch.allocator(), line, &diagnostics) catch |err| {
+        const request = wire.decode(emptied(&runtime.scratch), line, &diagnostics) catch |err| {
             const refused: Failure = switch (err) {
                 error.OutOfMemory => .{ .code = .failed },
                 else => |malformed| wire.refusal(malformed),
@@ -294,10 +297,8 @@ pub const Runtime = struct {
             .lookup => |lookup| lookup,
         };
 
-        _ = runtime.step_arena.reset(.{ .retain_with_limit = retained_len });
-
-        const arena = runtime.step_arena.allocator();
         const storage = &runtime.ports.storage;
+        const arena = emptied(&runtime.step_arena);
 
         const reply: protocol.command.Reply = switch (lookup) {
             .list => .{ .@"tree.list" = try storage.list(arena) },
@@ -343,13 +344,11 @@ pub const Runtime = struct {
     /// One step of the kernel, with the time and the entropy of the ports.
     /// What it yields holds until the next step.
     fn step(runtime: *Runtime, what: Input.What) Allocator.Error!Output {
-        _ = runtime.step_arena.reset(.{ .retain_with_limit = retained_len });
-
         var entropy: [kernel_zig.entropy_len]u8 = undefined;
 
         runtime.ports.entropy.fill(&entropy);
 
-        return runtime.kernel.step(runtime.step_arena.allocator(), .{
+        return runtime.kernel.step(emptied(&runtime.step_arena), .{
             .now = runtime.ports.clock.now(),
             .entropy = entropy,
             .what = what,
@@ -399,7 +398,7 @@ pub const Runtime = struct {
             error.TooManyCalls => try runtime.fail(generation, .unavailable),
             // The format broke its word, which is no fault of the provider.
             error.InvalidCall => try runtime.fail(generation, .internal),
-            error.OutOfMemory, error.ConcurrencyUnavailable => try runtime.abandon(generation),
+            error.ConcurrencyUnavailable, error.OutOfMemory => try runtime.abandon(generation),
         }
     }
 
@@ -489,11 +488,9 @@ pub const Runtime = struct {
             .ended => try runtime.end(generation, call),
             .failed => |category| try runtime.fail(generation, .{ .category = category }),
             .refused => |refused| {
-                _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
-
                 // The words of the fault lie in the scratch arena and in
                 // the body, which both outlast the step that takes them.
-                const fault = call.format.refuse(runtime.scratch.allocator(), refused.status, refused.body);
+                const fault = call.format.refuse(emptied(&runtime.scratch), refused.status, refused.body);
 
                 try runtime.fail(generation, fault);
             },
@@ -502,11 +499,9 @@ pub const Runtime = struct {
 
     /// `call` is gone once an item of the chunk ended it.
     fn decode(runtime: *Runtime, generation: GenerationId, call: *Call, bytes: []const u8) Error!void {
-        _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
-
         const limit = runtime.options.pending_len;
 
-        const next = call.stream.next(runtime.gpa, runtime.scratch.allocator(), call.format, bytes, limit) catch |err| switch (err) {
+        const next = call.stream.next(runtime.gpa, emptied(&runtime.scratch), call.format, bytes, limit) catch |err| switch (err) {
             error.OutOfMemory => return runtime.abandon(generation),
             error.Malformed => return runtime.fail(generation, .invalid_response),
         };
@@ -535,9 +530,7 @@ pub const Runtime = struct {
     /// Ends a generation whose stream ended before an item ended its
     /// answer, as its format says such an answer ends.
     fn end(runtime: *Runtime, generation: GenerationId, call: *Call) Error!void {
-        _ = runtime.scratch.reset(.{ .retain_with_limit = retained_len });
-
-        const ended = call.stream.end(runtime.scratch.allocator(), call.format) catch |err| switch (err) {
+        const ended = call.stream.end(emptied(&runtime.scratch), call.format) catch |err| switch (err) {
             error.OutOfMemory => return runtime.abandon(generation),
             // What a format remembers is its own writing, so the fault is
             // none of the provider.

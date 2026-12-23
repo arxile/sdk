@@ -29,10 +29,9 @@ const Reply = protocol.command.Reply;
 const Role = protocol.model.Role;
 const Tree = tree_zig.Tree;
 
-/// Why a command is refused. Each becomes a code of the protocol.
-pub const Refusal = error{ Busy, Conflict, Forbidden, Full, InvalidParams, NotFound };
-
-pub const HandleError = Refusal || Allocator.Error;
+/// Why a command is refused, each a code of the protocol, and the want of
+/// memory, which fails the step.
+pub const HandleError = error{ Busy, Conflict, Forbidden, Full, InvalidParams, NotFound } || Allocator.Error;
 
 pub const Located = struct {
     tree: *Tree,
@@ -157,7 +156,7 @@ pub const Step = struct {
         }
 
         const reply: Reply = switch (command) {
-            .hello => |params| .{ .hello = try session.hello(step, state, params) },
+            .hello => |params| .{ .hello = try session.hello(state, params) },
             .@"tree.create" => |params| .{ .@"tree.create" = try session.treeCreate(step, params) },
             .@"tree.list" => return .{ .lookup = .list },
             .@"tree.open" => |params| if (step.kernel.trees.contains(params.tree))
@@ -210,12 +209,12 @@ pub const Step = struct {
     }
 
     /// Finds a tree for `role`.
-    pub fn find(step: *Step, role: Role, id: protocol.id.TreeId) Refusal!*Tree {
+    pub fn find(step: *Step, role: Role, id: protocol.id.TreeId) error{NotFound}!*Tree {
         return admitted(step.kernel.trees.get(id), role);
     }
 
     /// Finds a chat for `role`.
-    pub fn locate(step: *Step, role: Role, id: protocol.id.ChatId) Refusal!Located {
+    pub fn locate(step: *Step, role: Role, id: protocol.id.ChatId) error{NotFound}!Located {
         const tree = try admitted(step.kernel.chats.get(id), role);
 
         return .{ .tree = tree, .chat = tree.chats.getPtr(id).? };
@@ -223,7 +222,7 @@ pub const Step = struct {
 
     /// Refuses a change of a chat that is generating, or whose head is not
     /// the one the client expects.
-    pub fn expectIdle(step: *Step, chat: *const Tree.Chat, expect: protocol.id.NodeId) Refusal!void {
+    pub fn expectIdle(step: *Step, chat: *const Tree.Chat, expect: protocol.id.NodeId) error{ Busy, Conflict }!void {
         if (chat.state != .idle) return error.Busy;
 
         if (!chat.chat.head.eql(expect)) {
@@ -435,7 +434,7 @@ fn sender(name: protocol.command.Name) Sender {
 
 /// The tree as `role` may find it. A tree that does not admit the role
 /// looks as if it did not exist, so that its ids tell nothing.
-fn admitted(found: ?*Tree, role: Role) Refusal!*Tree {
+fn admitted(found: ?*Tree, role: Role) error{NotFound}!*Tree {
     const tree = found orelse return error.NotFound;
 
     if (!tree.admits(role)) return error.NotFound;

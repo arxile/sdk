@@ -22,9 +22,7 @@ const Step = step_zig.Step;
 const Tree = tree_zig.Tree;
 const model = protocol.model;
 
-pub fn hello(step: *Step, connection: *kernel_zig.Connection, params: Command.Hello) HandleError!Reply.Hello {
-    _ = step;
-
+pub fn hello(connection: *kernel_zig.Connection, params: Command.Hello) HandleError!Reply.Hello {
     if (std.mem.findScalar(u32, params.versions, protocol.version) == null) return error.InvalidParams;
 
     connection.stage = .ready;
