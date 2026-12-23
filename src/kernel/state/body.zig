@@ -32,7 +32,7 @@ pub const Walk = struct {
         if (std.meta.hasFn(T, "jsonStringify")) return value;
 
         switch (@typeInfo(T)) {
-            .bool, .int, .@"enum", .void => return value,
+            .bool, .@"enum", .int, .void => return value,
             .optional => return if (value) |present| try walk.take(present) else null,
             .pointer => |info| {
                 if (info.child != u8) return walk.list(info.child, value);

@@ -109,7 +109,7 @@ fn mentionsIo(comptime T: type, comptime depth: usize) bool {
     if (depth == max_depth) return false;
 
     const children: []const type = switch (@typeInfo(T)) {
-        inline .pointer, .optional, .array => |info| &.{info.child},
+        inline .array, .optional, .pointer => |info| &.{info.child},
         .error_union => |info| &.{info.payload},
         inline .@"struct", .@"union" => |info| info.field_types,
         .@"fn" => |info| {

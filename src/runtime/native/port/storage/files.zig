@@ -8,8 +8,8 @@
 //! middle would leave a file half changed, and the next wait of the host
 //! hears of it as well.
 
-const builtin = @import("builtin");
 const std = @import("std");
+const builtin = @import("builtin");
 
 const log_zig = @import("log.zig");
 const storage_zig = @import("../storage.zig");
@@ -56,7 +56,7 @@ pub const Files = struct {
     pub const InitError = error{
         /// Another process holds the directory.
         InUse,
-    } || Io.Dir.OpenError || Io.Dir.CreateDirError || Io.Dir.DeleteFileError || Io.File.OpenError || Io.File.SyncError;
+    } || Io.Dir.CreateDirError || Io.Dir.DeleteFileError || Io.Dir.OpenError || Io.File.OpenError || Io.File.SyncError;
 
     /// Keeps the logs under `path` in `parent`, and makes the directories
     /// that are missing.

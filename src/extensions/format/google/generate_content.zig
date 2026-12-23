@@ -34,7 +34,7 @@ const Body = struct {
     generationConfig: struct { maxOutputTokens: u32 },
 
     const Content = struct {
-        role: enum { user, model },
+        role: enum { model, user },
         parts: []const Part,
     };
 

@@ -135,7 +135,7 @@ pub fn build(b: *std.Build) void {
     check_step.dependOn(&cli.step);
 
     const format = b.addFmt(.{
-        .paths = b.pathList(&.{ "build.zig", "build.zig.zon", "apps", "share", "src", "tests" }),
+        .paths = b.pathList(&.{ "apps", "build.zig", "build.zig.zon", "share", "src", "tests" }),
         .check = true,
     });
 

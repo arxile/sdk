@@ -42,7 +42,7 @@ const Body = struct {
         content: []const Block,
     };
 
-    const Role = enum { user, assistant };
+    const Role = enum { assistant, user };
 
     const Block = struct {
         type: enum { text } = .text,

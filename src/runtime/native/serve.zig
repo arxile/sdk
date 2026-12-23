@@ -14,7 +14,7 @@ const ConnectionId = kernel_zig.ConnectionId;
 const Io = std.Io;
 const Runtime = runtime_zig.Runtime;
 
-pub const Error = runtime_zig.Error || Io.ConcurrentError || Io.Cancelable || error{ ReadFailed, WriteFailed };
+pub const Error = runtime_zig.Error || Io.Cancelable || Io.ConcurrentError || error{ ReadFailed, WriteFailed };
 
 /// The bytes that end a line at most: a carriage return and a line feed.
 pub const line_end_len: usize = 2;

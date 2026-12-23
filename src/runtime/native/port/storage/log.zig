@@ -85,7 +85,7 @@ pub fn legible(value: anytype) bool {
     if (std.meta.hasFn(T, "jsonStringify")) return true;
 
     switch (@typeInfo(T)) {
-        .bool, .int, .@"enum", .void => return true,
+        .bool, .@"enum", .int, .void => return true,
         .optional => return if (value) |present| legible(present) else true,
         .pointer => |info| {
             if (info.child == u8) return std.unicode.utf8ValidateSlice(value);

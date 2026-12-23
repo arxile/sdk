@@ -668,6 +668,12 @@ const Bench = struct {
         bench.arena = .init(testing.allocator);
     }
 
+    fn deinit(bench: *Bench) void {
+        bench.http.deinit();
+        bench.peer.deinit();
+        bench.arena.deinit();
+    }
+
     /// Waits until the transport has freed every call that the host
     /// ended, which a keeper does beside the thread of the test.
     fn settled(bench: *Bench) !void {
@@ -677,12 +683,6 @@ const Bench = struct {
             try testing.expect(began.untilNow(testing.io, clock).toMilliseconds() < 5000);
             try testing.io.sleep(.fromMilliseconds(1), clock);
         }
-    }
-
-    fn deinit(bench: *Bench) void {
-        bench.http.deinit();
-        bench.peer.deinit();
-        bench.arena.deinit();
     }
 
     fn call(bench: *Bench) !void {

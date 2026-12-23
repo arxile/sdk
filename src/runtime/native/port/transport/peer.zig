@@ -78,15 +78,15 @@ pub const Peer = struct {
         peer.serving = try io.concurrent(run, .{peer});
     }
 
-    /// Ends the task, after which what the peer saw may be read.
-    pub fn stop(peer: *Peer) void {
-        peer.serving.cancel(peer.io);
-    }
-
     pub fn deinit(peer: *Peer) void {
         peer.stop();
         peer.listener.deinit(peer.io);
         peer.arena.deinit();
+    }
+
+    /// Ends the task, after which what the peer saw may be read.
+    pub fn stop(peer: *Peer) void {
+        peer.serving.cancel(peer.io);
     }
 
     fn run(peer: *Peer) void {

@@ -24,11 +24,11 @@ pub const entropy_len = @import("ids.zig").entropy_len;
 test {
     std.testing.refAllDecls(@This());
 
-    _ = @import("ids.zig");
     _ = @import("context/window.zig");
+    _ = @import("ids.zig");
     _ = @import("state/tree.zig");
-    _ = @import("test/scenes.zig");
     _ = @import("test/allocation.zig");
     _ = @import("test/defining.zig");
     _ = @import("test/restoring.zig");
+    _ = @import("test/scenes.zig");
 }

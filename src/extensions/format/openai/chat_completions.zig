@@ -45,7 +45,7 @@ pub const Message = struct {
     role: Role,
     content: []const u8,
 
-    pub const Role = enum { user, assistant };
+    pub const Role = enum { assistant, user };
 };
 
 /// The messages of a request, each as one string of its texts, which an
