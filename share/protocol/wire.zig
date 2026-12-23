@@ -45,10 +45,38 @@ pub const Diagnostics = struct {
     id: ?RequestId = null,
 };
 
-/// How deep the values of a request may nest. The deepest request of the
-/// protocol, a card whose lorebook has a filter with a pattern, nests
-/// twelve levels.
+/// How deep the values of a request may nest.
 pub const max_depth: usize = 16;
+
+comptime {
+    @setEvalBranchQuota(10_000);
+
+    // The parameters lie in a request as a command does in its union.
+    const deepest = depth(Command);
+
+    if (deepest > max_depth) {
+        @compileError(std.fmt.comptimePrint("a request of the protocol nests {d} levels deep, and `max_depth` lets {d} in", .{ deepest, max_depth }));
+    }
+}
+
+/// How deep a `T` nests at most when it is written.
+fn depth(comptime T: type) usize {
+    if (std.meta.hasFn(T, "jsonStringify")) return 0;
+
+    return switch (@typeInfo(T)) {
+        .optional => |info| depth(info.child),
+        .pointer => |info| if (info.child == u8) 0 else 1 + depth(info.child),
+        .void => 1,
+        inline .@"struct", .@"union" => |info| {
+            var most: usize = 0;
+
+            for (info.field_types) |Field| most = @max(most, depth(Field));
+
+            return 1 + most;
+        },
+        else => 0,
+    };
+}
 
 /// Decodes one request. The result lives in `arena` and keeps no pointer
 /// into `line`. A request is taken only in the form the protocol writes:
