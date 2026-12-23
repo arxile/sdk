@@ -44,13 +44,24 @@ pub const Tree = struct {
         };
     };
 
-    /// The kernel and the generations point at the tree, and the allocator
-    /// of its arena points into it, so the tree lives on the heap and never
-    /// moves.
-    pub fn create(gpa: Allocator, id: TreeId, root: NodeId) Allocator.Error!*Tree {
+    /// A tree of its root alone. The kernel and the generations point at the
+    /// tree, and the allocator of its arena points into it, so the tree
+    /// lives on the heap and never moves.
+    pub fn create(gpa: Allocator, id: TreeId, root: NodeId, created: i64) Allocator.Error!*Tree {
         const tree = try gpa.create(Tree);
 
         tree.* = .{ .gpa = gpa, .arena = .init(gpa), .id = id, .root = root };
+        errdefer tree.destroy();
+
+        try tree.nodes.put(gpa, root, .{
+            .id = root,
+            .parent = null,
+            .author = null,
+            .parts = &.{},
+            .created = created,
+            .origin = .plain,
+            .incomplete = false,
+        });
 
         return tree;
     }

@@ -43,7 +43,7 @@ pub fn treeCreate(step: *Step, params: Command.TreeCreate) HandleError!Reply.Tre
         if (!validName(limits, new.name)) return error.InvalidParams;
     }
 
-    const tree = try Tree.create(kernel.gpa, step.fresh(protocol.id.TreeId, kernel.trees), step.ids.next(NodeId));
+    const tree = try Tree.create(kernel.gpa, step.fresh(protocol.id.TreeId, kernel.trees), step.ids.next(NodeId), step.now);
     errdefer tree.destroy();
 
     const owned = tree.arena.allocator();
@@ -62,34 +62,16 @@ pub fn treeCreate(step: *Step, params: Command.TreeCreate) HandleError!Reply.Tre
         });
     }
 
-    const root: model.Node = .{
-        .id = tree.root,
-        .parent = null,
-        .author = null,
-        .parts = &.{},
-        .created = step.now,
-        .origin = .plain,
-        .incomplete = false,
-    };
-
     const chat: model.Chat = .{
         .id = step.fresh(protocol.id.ChatId, kernel.chats),
         .name = try owned.dupe(u8, params.chat),
         .head = tree.root,
     };
 
-    try tree.nodes.put(tree.gpa, tree.root, root);
     try tree.chats.append(tree.gpa, .{ .chat = chat });
-    try kernel.trees.ensureUnusedCapacity(kernel.gpa, 1);
-    try kernel.chats.ensureUnusedCapacity(kernel.gpa, 1);
-    try kernel.participants.ensureUnusedCapacity(kernel.gpa, created.len);
-    try step.emit(tree, .@"tree.created", .{ .participants = tree.participants.items, .root = root });
+    try step.emit(tree, .@"tree.created", .{ .participants = tree.participants.items, .root = tree.node(tree.root) });
     try step.emit(tree, .@"chat.created", .{ .chat = chat });
-
-    kernel.trees.putAssumeCapacityNoClobber(tree.id, tree);
-    kernel.chats.putAssumeCapacityNoClobber(chat.id, tree);
-
-    for (created) |id| kernel.participants.putAssumeCapacityNoClobber(id, tree);
+    try kernel.adopt(tree);
 
     step.commit(tree);
 

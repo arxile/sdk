@@ -221,6 +221,20 @@ pub const Kernel = struct {
         return work.output();
     }
 
+    /// Takes a tree into the state, with its chats and its participants,
+    /// whose ids the state does not have. When it fails, the state is as it
+    /// was.
+    pub fn adopt(kernel: *Kernel, tree: *Tree) Allocator.Error!void {
+        try kernel.trees.ensureUnusedCapacity(kernel.gpa, 1);
+        try kernel.chats.ensureUnusedCapacity(kernel.gpa, tree.chats.items.len);
+        try kernel.participants.ensureUnusedCapacity(kernel.gpa, tree.participants.items.len);
+
+        kernel.trees.putAssumeCapacityNoClobber(tree.id, tree);
+
+        for (tree.chats.items) |entry| kernel.chats.putAssumeCapacityNoClobber(entry.chat.id, tree);
+        for (tree.participants.items) |participant| kernel.participants.putAssumeCapacityNoClobber(participant.id, tree);
+    }
+
     /// Tells which versions the storage has of a definition that is not in
     /// the state. When it fails, the state is as it was.
     pub fn know(

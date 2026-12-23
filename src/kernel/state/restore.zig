@@ -116,18 +116,7 @@ pub const Restore = struct {
     pub fn commit(restore: *Restore) Allocator.Error!void {
         std.debug.assert(restore.completed);
 
-        const kernel = restore.kernel;
-        const gpa = kernel.gpa;
-        const tree = restore.tree.?;
-
-        try kernel.trees.ensureUnusedCapacity(gpa, 1);
-        try kernel.chats.ensureUnusedCapacity(gpa, restore.chats.count());
-        try kernel.participants.ensureUnusedCapacity(gpa, restore.participants.count());
-
-        kernel.trees.putAssumeCapacityNoClobber(tree.id, tree);
-
-        for (restore.chats.keys()) |id| kernel.chats.putAssumeCapacityNoClobber(id, tree);
-        for (restore.participants.keys()) |id| kernel.participants.putAssumeCapacityNoClobber(id, tree);
+        try restore.kernel.adopt(restore.tree.?);
 
         restore.tree = null;
     }
@@ -141,7 +130,7 @@ pub const Restore = struct {
 
         if (!bare or data.participants.len == 0) return error.Damaged;
 
-        const tree: *Tree = try .create(gpa, restore.id, root.id);
+        const tree: *Tree = try .create(gpa, restore.id, root.id, root.created);
 
         restore.tree = tree;
 
@@ -161,16 +150,6 @@ pub const Restore = struct {
                 .name = try owned.dupe(u8, participant.name),
             });
         }
-
-        try tree.nodes.put(gpa, root.id, .{
-            .id = root.id,
-            .parent = null,
-            .author = null,
-            .parts = &.{},
-            .created = root.created,
-            .origin = .plain,
-            .incomplete = false,
-        });
 
         tree.seq = 1;
     }
