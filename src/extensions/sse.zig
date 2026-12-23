@@ -229,10 +229,7 @@ const Data = struct {
 
         if (data.joined.items.len == 0) try data.joined.appendSlice(arena, first);
 
-        try data.joined.ensureUnusedCapacity(arena, 1 + line.len);
-
-        data.joined.appendAssumeCapacity('\n');
-        data.joined.appendSliceAssumeCapacity(line);
+        try data.joined.print(arena, "\n{s}", .{line});
     }
 
     /// Null for an event without a `data` field.

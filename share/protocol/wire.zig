@@ -230,17 +230,18 @@ pub fn encodeReply(writer: *std.Io.Writer, request_id: RequestId, reply: Reply) 
 
 /// `request_id` is null when the request was too malformed to have one.
 pub fn encodeFailure(writer: *std.Io.Writer, request_id: ?RequestId, refused: Failure) std.Io.Writer.Error!void {
-    // The data of an error names only what applies to its code. An id that
-    // is missing is told as null, so it is no optional here.
-    const told: std.json.Value = if (request_id) |present| switch (present) {
-        inline else => |value, tag| @unionInit(std.json.Value, @tagName(tag), value),
-    } else .null;
+    // The data of an error names only what applies to its code.
+    var jw: std.json.Stringify = .{ .writer = writer, .options = .{ .emit_null_optional_fields = false } };
 
-    try std.json.Stringify.value(.{
-        .jsonrpc = jsonrpc,
-        .id = told,
-        .@"error" = .{ .code = @backingInt(refused.code), .message = @tagName(refused.code), .data = refused },
-    }, .{ .emit_null_optional_fields = false }, writer);
+    // Member by member, because the id is written when it is null too.
+    try jw.beginObject();
+    try jw.objectField("jsonrpc");
+    try jw.write(jsonrpc);
+    try jw.objectField("id");
+    try jw.write(request_id);
+    try jw.objectField("error");
+    try jw.write(.{ .code = @backingInt(refused.code), .message = @tagName(refused.code), .data = refused });
+    try jw.endObject();
 }
 
 pub fn encodeEvent(writer: *std.Io.Writer, occurred: Event) std.Io.Writer.Error!void {
