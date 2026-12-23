@@ -470,17 +470,15 @@ test "an event is a notification" {
 test "decoding arbitrary bytes does not crash" {
     // Random bytes seldom pass for JSON, so the search starts from requests.
     try testing.fuzz({}, fuzzDecode, .{ .corpus = &.{
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{\"versions\":[0]}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"chat.read\",\"params\":{\"chat\":\"" ++ chat_text ++ "\",\"limit\":5}}",
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"node.append\",\"params\":{\"chat\":\"" ++ chat_text ++
+        seed("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{\"versions\":[0]}}"),
+        seed("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"chat.read\",\"params\":{\"chat\":\"" ++ chat_text ++ "\",\"limit\":5}}"),
+        seed("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"node.append\",\"params\":{\"chat\":\"" ++ chat_text ++
             "\",\"expect\":\"" ++ node_text ++ "\",\"author\":\"" ++ author_text ++
-            "\",\"parts\":[{\"visibility\":{\"only\":[\"" ++ author_text ++ "\"]},\"content\":{\"text\":\"a\"}}]}}",
+            "\",\"parts\":[{\"visibility\":{\"only\":[\"" ++ author_text ++ "\"]},\"content\":{\"text\":\"a\"}}]}}"),
     } });
 }
 
-fn fuzzDecode(context: void, smith: *testing.Smith) !void {
-    _ = context;
-
+fn fuzzDecode(_: void, smith: *testing.Smith) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
@@ -490,4 +488,12 @@ fn fuzzDecode(context: void, smith: *testing.Smith) !void {
     const len = smith.slice(&line);
 
     _ = decode(arena.allocator(), line[0..len], &diagnostics) catch return;
+}
+
+/// An input for `fuzzDecode`, which takes a slice: the length, then the
+/// bytes.
+fn seed(comptime line: []const u8) []const u8 {
+    const len = comptime std.mem.toBytes(std.mem.nativeToLittle(u32, line.len));
+
+    return comptime len ++ line;
 }
