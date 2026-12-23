@@ -88,7 +88,7 @@ const storage_len: usize = 1 << 30;
 /// a wrong path from filling the memory.
 const script_len: usize = 64 << 20;
 
-const Flag = enum {
+pub const Flag = enum {
     @"--data",
     @"--script",
     @"--time",

@@ -9,6 +9,7 @@
         "apps",
         "build.zig",
         "build.zig.zon",
+        "docs",
         "share",
         "src",
         "tests",

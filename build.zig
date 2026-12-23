@@ -11,6 +11,7 @@ const source = struct {
     const runtime = "src/runtime/root.zig";
     const cli = "apps/cli/main.zig";
 
+    const docs = "tests/docs.zig";
     const imports = "tests/imports.zig";
     const purity = "tests/purity.zig";
 };
@@ -145,6 +146,28 @@ pub fn build(b: *std.Build) void {
     });
 
     test_step.dependOn(&format.step);
+
+    // The documents lie outside every module, so the check is handed them
+    // by name.
+    const docs = b.addObject(.{
+        .name = "docs",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path(source.docs),
+            .target = target,
+            .optimize = .debug,
+            .imports = &.{
+                .{ .name = "protocol", .module = native.protocol },
+                .{ .name = "runtime", .module = runtime },
+                .{ .name = "cli", .module = cli.root_module },
+            },
+        }),
+    });
+
+    docs.root_module.addAnonymousImport("readme.md", .{ .root_source_file = b.path("docs/readme.md") });
+    docs.root_module.addAnonymousImport("cli.md", .{ .root_source_file = b.path("docs/cli.md") });
+
+    test_step.dependOn(&docs.step);
+    check_step.dependOn(&docs.step);
 
     addPurityCheck(b, test_step, check_step);
     addScenarios(b, test_step, cli);

@@ -12,7 +12,7 @@ The core of Arxile, a harness for roleplay with language models. It is a library
 | `src/extensions/` | Pure transforms: the wire formats, scripted and those of four provider APIs, and what they share |
 | `src/runtime/` | The runtime layer: it drives the kernel, stores its changes, writes to the clients, and executes the effects, a call to a provider among them |
 | `apps/cli/` | The command-line client |
-| `tests/` | The purity check and the scenarios of the command-line client |
+| `tests/` | The purity check, the check of these documents, and the scenarios of the command-line client |
 
 Dependencies run from `apps/` through `src/` to `share/`, and never back.
 
