@@ -30,7 +30,8 @@ pub fn bind(step: *Step, role: Role, params: Command.ChatBind) HandleError!Reply
     if (!try tree_zig.soundBinding(step.arena, participant.kind, params.binding)) return error.InvalidParams;
     if (chat.state != .idle) return error.Busy;
 
-    const seq: ?u64 = if (chat.bindings.get(params.participant)) |held| held.value.seq else null;
+    const replaced: ?model.Bound = if (chat.bindings.get(params.participant)) |held| held.value else null;
+    const seq: ?u64 = if (replaced) |bound| bound.seq else null;
 
     if (seq != params.expect) {
         step.refused.seq = seq;
@@ -38,14 +39,16 @@ pub fn bind(step: *Step, role: Role, params: Command.ChatBind) HandleError!Reply
         return error.Conflict;
     }
 
-    var references = tree_zig.references(params.binding);
+    const wanted = tree_zig.references(params.binding);
+    const freed = if (replaced) |bound| tree_zig.references(bound.binding) else 0;
 
-    for (chat.bindings.values()) |held| {
-        // What this binding replaces makes room for it.
-        if (!held.value.participant.eql(params.participant)) references += tree_zig.references(held.value.binding);
-    }
+    var held_now: usize = 0;
 
-    if (references > step.kernel.limits.references) return error.Full;
+    for (chat.bindings.values()) |held| held_now += tree_zig.references(held.value.binding);
+
+    // A tree of a host with more room may hold more than this one allows,
+    // and is only kept from growing.
+    if (wanted > freed and held_now - freed + wanted > step.kernel.limits.references) return error.Full;
 
     for (try names(step.arena, params.binding)) |name| try expectKept(step, name, error.NotFound);
 
@@ -130,7 +133,7 @@ fn names(arena: Allocator, binding: model.Binding) Allocator.Error![]const Name 
     return list.items;
 }
 
-/// Refuses with `refusal` a version that is gone.
+/// Refuses with `refusal` a version that cannot be had.
 fn expectKept(step: *Step, name: Name, refusal: step_zig.Refusal) HandleError!void {
     const reference = name.reference;
 
@@ -139,11 +142,15 @@ fn expectKept(step: *Step, name: Name, refusal: step_zig.Refusal) HandleError!vo
         .needs = reference,
     });
 
-    if (definition.kind != name.kind) return error.InvalidParams;
+    const fits = definition.kind == name.kind;
 
-    if (!definition.versions.contains(reference.version)) {
-        step.refused.needs = reference;
+    if (fits and definition.versions.contains(reference.version)) return;
 
-        return refusal;
-    }
+    // Whoever binds a book in the place of a card made a mistake. A
+    // generation did not choose what it is bound to, and lacks a card.
+    if (!fits and refusal == error.NotFound) return error.InvalidParams;
+
+    step.refused.needs = reference;
+
+    return refusal;
 }

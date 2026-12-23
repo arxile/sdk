@@ -174,6 +174,17 @@ test "a binding that a chat cannot take is refused and leaves the state as it wa
     // The binding that is replaced makes room for the one that comes.
     _ = try bench.reply(operator, scene.bind(scene.cy, (try scene.bound(&bench, scene.cy)).seq, playing(card)));
     _ = try bench.reply(operator, scene.bind(scene.bo, seq, .{ .character = .{ .card = card, .lorebooks = &.{book}, .budget = roomy } }));
+
+    // Under a tighter host the chat holds more than it may. It takes a
+    // binding that names no more than the one before, and none that does.
+    bench.kernel.limits.references = 1;
+
+    const held = (try scene.bound(&bench, scene.bo)).seq;
+    const wider: model.Binding = .{ .character = .{ .card = card, .prompt = card, .lorebooks = &.{book}, .budget = roomy } };
+
+    try testing.expectEqualDeep(Failure{ .code = .full }, try bench.refusal(operator, scene.bind(scene.bo, held, wider)));
+
+    _ = try bench.reply(operator, scene.bind(scene.bo, held, playing(card)));
 }
 
 test "a definition that the state does not know is asked for, and each that a command names in its turn" {
@@ -247,6 +258,27 @@ test "a generation is refused while a version that it takes is gone, and asks fo
     _ = try scene.generate(&bench, scene.bo);
 }
 
+test "a generation that finds a book in the place of its card lacks the card" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+
+    try know(&bench, .card, card);
+
+    _ = try bench.reply(operator, scene.bind(scene.bo, (try scene.bound(&bench, scene.bo)).seq, playing(card)));
+
+    // The storage may hold another definition under the id by now.
+    bench.kernel.forget(card.definition);
+
+    try know(&bench, .lorebook, card);
+
+    try testing.expectEqualDeep(
+        Failure{ .code = .unbound, .needs = card },
+        try bench.refusal(operator, scene.start(scene.root, scene.bo)),
+    );
+}
+
 test "a generation needs a binding of its speaker, and says so after what else is wrong with the command" {
     var bench: Bench = .init();
     defer bench.deinit();
@@ -268,6 +300,12 @@ test "a generation needs a binding of its speaker, and says so after what else i
     try testing.expectEqualDeep(Failure{ .code = .unbound }, try bench.refusal(operator, start));
     try testing.expectEqualDeep(Failure{ .code = .unbound }, try bench.refusal(operator, .{ .@"generation.preview" = .{ .chat = chat, .as = bo } }));
     try testing.expectEqualDeep(Failure{ .code = .conflict, .head = root }, try bench.refusal(operator, late));
+
+    bench.kernel.limits.nodes = 1;
+
+    try testing.expectEqualDeep(Failure{ .code = .full }, try bench.refusal(operator, start));
+
+    bench.kernel.limits.nodes = 2;
 
     _ = try bench.reply(operator, .{ .@"chat.bind" = .{ .chat = chat, .participant = bo, .binding = .{ .character = .{ .budget = roomy } } } });
 

@@ -227,6 +227,9 @@ pub const Restore = struct {
             if (!tree.nodes.contains(first)) return false;
         }
 
+        // Whether the reply lies on the way to the root is not asked: that
+        // takes the whole way for each node, and one that lies elsewhere is
+        // joined to nothing.
         if (made.resumes) |resumed| {
             const reply = tree.nodes.get(resumed) orelse return false;
 

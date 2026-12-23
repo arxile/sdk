@@ -253,8 +253,8 @@ pub fn references(binding: model.Binding) usize {
 }
 
 /// What a node counts for in the size of its tree: the bytes of its text,
-/// and those of the names and the references by which it says how it was
-/// made. Each is bounded for one node, and here for all.
+/// and those of the names and the bindings by which it says how it was made.
+/// Each is bounded for one node, and here for all.
 pub fn sizeOf(node: model.Node) usize {
     var size: usize = 0;
 
@@ -268,7 +268,7 @@ pub fn sizeOf(node: model.Node) usize {
 
     if (made.carrier) |carrier| size += carrier.format.len + carrier.model.len;
 
-    for (made.bindings orelse &.{}) |bound| size += references(bound.binding) * @sizeOf(model.Reference);
+    for (made.bindings orelse &.{}) |bound| size += @sizeOf(model.Bound) + references(bound.binding) * @sizeOf(model.Reference);
 
     return size;
 }
@@ -524,5 +524,5 @@ test "a node counts for its text and for what it says of how it was made" {
         .{ .participant = .{ .bytes = @splat(2) }, .seq = 4, .binding = .{ .human = .{ .persona = book } } },
     };
 
-    try testing.expectEqual(9 + 12 + 4 * 32, sizeOf(node));
+    try testing.expectEqual(9 + 12 + 2 * @sizeOf(model.Bound) + 4 * 32, sizeOf(node));
 }
