@@ -130,9 +130,11 @@ fn expectNamed(b: *std.Build) void {
     var files = src.walk(arena) catch @panic("OOM");
 
     while (files.next(io) catch |err| std.process.fatal("cannot list src: {t}", .{err})) |entry| {
-        if (entry.kind == .directory) b.dependOnDirectoryContents(b.path(b.fmt("src/{s}", .{entry.path})));
+        const path = std.mem.replaceOwned(u8, arena, entry.path, std.fs.path.sep_str, "/") catch @panic("OOM");
 
-        const owner, const file = std.mem.cut(u8, entry.path, "/test/") orelse continue;
+        if (entry.kind == .directory) b.dependOnDirectoryContents(b.path(b.fmt("src/{s}", .{path})));
+
+        const owner, const file = std.mem.cut(u8, path, "/test/") orelse continue;
 
         if (!std.mem.endsWith(u8, file, ".zig") or std.mem.eql(u8, file, "scenes.zig")) continue;
 
@@ -163,6 +165,9 @@ fn addScenarios(b: *std.Build, steps: Steps, cli: *std.Build.Step.Compile) void 
 
     steps.check.dependOn(&limit.step);
 
+    // The build puts an emulator before a client of another system, and
+    // only where it runs that client itself.
+    const native = cli.root_module.resolved_target.?.query.isNative();
     const sessions = b.path(scenarios_path);
 
     b.dependOnDirectoryContents(sessions);
@@ -177,10 +182,11 @@ fn addScenarios(b: *std.Build, steps: Steps, cli: *std.Build.Step.Compile) void 
         if (entry.kind != .directory) continue;
 
         const session = sessions.path(b, entry.name);
-        const run = b.addRunArtifact(limit);
+        const run = b.addRunArtifact(if (native) limit else cli);
+
+        if (native) run.addArtifactArg2(cli, .{});
 
         run.setName(b.fmt("scenario {s}", .{entry.name}));
-        run.addArtifactArg2(cli, .{});
         run.addArgs(&.{ "--time", "1700000000000", "--seed", "1", "--script" });
         run.addFileArg2(session.path(b, "script.json"), .{});
         run.setStdIn(.{ .lazy_path = session.path(b, "input.jsonl") });
