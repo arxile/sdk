@@ -42,7 +42,7 @@ pub fn serve(runtime: *Runtime, role: protocol.model.Role, reader: *Io.Reader, w
 
     // The task ends before the reader and the feed go away. The word to
     // stop goes first, as the inbox asks.
-    feed.stop.store(true, .release);
+    feed.stop.set(io);
     reading.cancel(io);
 
     // The connection closes however the conversation ended, and the first
@@ -84,7 +84,7 @@ const Feed = struct {
     inbox: *inbox_zig.Inbox,
     connection: ConnectionId,
     reader: *Io.Reader,
-    stop: inbox_zig.Stop = .init(false),
+    stop: inbox_zig.Stop = .unset,
 
     fn run(feed: *Feed) void {
         // The task was told to stop.

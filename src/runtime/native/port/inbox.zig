@@ -70,7 +70,7 @@ pub const Call = struct {
 /// before the task is canceled: a read that is canceled may tell its task
 /// of a failure and nothing of the cancelation, and the task would then
 /// wait to report it to the thread that waits for the task to end.
-pub const Stop = std.atomic.Value(bool);
+pub const Stop = Io.Event;
 
 pub const Inbox = struct {
     /// Owns the bytes of every arrival. Tasks allocate from it beside the
@@ -86,7 +86,7 @@ pub const Inbox = struct {
     pub fn post(inbox: *Inbox, stop: *const Stop, arrival: Arrival) Io.Cancelable!void {
         errdefer inbox.free(arrival);
 
-        if (stop.load(.acquire)) return error.Canceled;
+        if (stop.isSet()) return error.Canceled;
 
         inbox.queue.putOne(inbox.io, arrival) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
@@ -132,7 +132,7 @@ test "a task hands over what it brings in order, and waits for the thread to tak
     const io = testing.io;
 
     var inbox: Inbox = .{ .gpa = testing.allocator, .io = io };
-    var stop: Stop = .init(false);
+    var stop: Stop = .unset;
     var feeding = try io.concurrent(feed, .{ &inbox, &stop, &.{ "one", "two", "three" } });
     defer feeding.cancel(io);
 
@@ -145,12 +145,12 @@ test "a task hands over what it brings in order, and waits for the thread to tak
 
     // The task waits with the third, and gives its bytes back when it is
     // told to stop.
-    stop.store(true, .release);
+    stop.set(io);
 }
 
 test "a task that was told to stop posts nothing" {
     var inbox: Inbox = .{ .gpa = testing.allocator, .io = testing.io };
-    var stop: Stop = .init(true);
+    var stop: Stop = .is_set;
 
     const bytes = try testing.allocator.dupe(u8, "late");
     const generation: GenerationId = .{ .bytes = @splat(1) };

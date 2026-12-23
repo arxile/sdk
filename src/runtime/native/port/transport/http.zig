@@ -329,14 +329,14 @@ const Task = struct {
     /// connection hold others.
     secret: []u8,
     body: []u8,
-    stop: inbox_zig.Stop = .init(false),
     /// When the provider was last heard, in milliseconds of `clock`.
     heard: std.atomic.Value(i64),
     /// The task that carries the call; none until one is started. After
     /// the start of the call only the keeper touches it.
     calling: Io.Future(void) = .{ .any_future = null, .result = {} },
-    /// Set once by the host, when it ends the call.
-    ended: Io.Event = .unset,
+    /// Set once by the host, when it ends the call. It stops the task that
+    /// carries the call, and wakes the keeper to cancel it.
+    ended: inbox_zig.Stop = .unset,
     /// The host and the keeper each hold the call, and the one that lets
     /// go of it last frees it.
     holders: std.atomic.Value(u8) = .init(2),
@@ -404,11 +404,8 @@ const Task = struct {
     }
 
     /// Ends the call for the host, whose thread never waits here: the
-    /// keeper ends the task of the call and frees it. The word to stop
-    /// goes first, since a task that was canceled inside a read hears of
-    /// a failure and would wait to report it.
+    /// keeper ends the task of the call and frees it.
     fn end(task: *Task) void {
-        task.stop.store(true, .release);
         task.ended.set(task.http.io);
         task.release();
     }
@@ -422,7 +419,7 @@ const Task = struct {
     }
 
     fn post(task: *Task, what: Call.What) Io.Cancelable!void {
-        return task.inbox.post(&task.stop, .{ .call = .{ .generation = task.generation, .what = what } });
+        return task.inbox.post(&task.ended, .{ .call = .{ .generation = task.generation, .what = what } });
     }
 
     fn run(task: *Task) void {
@@ -461,7 +458,7 @@ const Task = struct {
         // A call that the host ended while it connected sends nothing: a
         // lookup hears no cancelation, and the key and the conversation
         // would leave after the user took the request back.
-        if (task.stop.load(.acquire)) return error.Canceled;
+        if (task.ended.isSet()) return error.Canceled;
 
         task.hear();
 
