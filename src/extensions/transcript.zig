@@ -174,7 +174,8 @@ pub fn Measured(comptime rate: Rate) type {
 /// message, and a turn of which the call carries nothing forms none. A
 /// blank text is passed over, unless it parts two pieces of a reply cut
 /// short. A turn that continues a reply cut short begins where that reply
-/// stopped, in the same text. A request that would end with a reply of the
+/// stopped, in the same text, and a turn between them that says nothing
+/// does not part them. A request that would end with a reply of the
 /// speaker is closed with a message of its own. One reply ends its request:
 /// the one cut short, for an endpoint that continues a reply, `prefill`,
 /// and it goes without the whitespace at its end. A request that would
@@ -185,18 +186,20 @@ pub fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Genera
     var texts: std.ArrayList([]const u8) = .empty;
     // The turn that the last text is of.
     var spoke: ?usize = null;
-    // The blank texts passed over since the last text. They stand before
-    // what goes on in it.
+    // The blank texts that its author said since. They stand before what
+    // goes on in it.
     var pending: []const u8 = "";
 
     for (request.transcript, 0..) |turn, index| {
         const of = role(request.speaker, turn);
 
-        // The turn before was cut short by this author, and its text is
-        // the last, so the first text here goes on in it.
-        var continues = index != 0 and spoke == index - 1 and
-            request.transcript[index - 1].incomplete and
-            request.transcript[index - 1].author.eql(turn.author);
+        // The last text is of a reply in which this author was cut short,
+        // so the first text here goes on in it. The request for this turn
+        // asked for that, whatever silent turns stood behind the reply.
+        var continues = if (spoke) |at|
+            request.transcript[at].incomplete and request.transcript[at].author.eql(turn.author)
+        else
+            false;
 
         for (turn.parts) |part| {
             const text = carried(request.speaker, turn, part) orelse continue;
@@ -213,7 +216,9 @@ pub fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Genera
             }
 
             if (blank(text)) {
-                pending = try std.mem.concat(arena, u8, &.{ pending, text });
+                if (spoke) |at| {
+                    if (request.transcript[at].author.eql(turn.author)) pending = try std.mem.concat(arena, u8, &.{ pending, text });
+                }
 
                 continue;
             }
@@ -547,15 +552,23 @@ test "a turn that continues a reply cut short goes on in its text" {
 
     try expectTexts(&.{"Good mor, Ann. Sit."}, twice[0]);
 
+    var unspoken = silent;
+
+    unspoken.incomplete = true;
+
+    // A turn between that says nothing parts nothing, whether it is a
+    // thought, one that was cut short as well, or a blank of someone else.
+    for ([_]Turn{ silent, unspoken, said(ann, " ") }) |between| {
+        const across = try messages(arena.allocator(), .{}, asked(bo, &.{ cut, between, said(bo, "ning.") }));
+
+        try expectTexts(&.{"Good morning."}, across[0]);
+    }
+
     // A reply that came to its end is not continued, and neither is one
     // that another author follows or of which the call carries nothing.
     const whole = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ said(bo, "Good morning."), said(bo, "Sit.") }));
 
     try expectTexts(&.{ "Good morning.", "Sit." }, whole[0]);
-
-    var unspoken = silent;
-
-    unspoken.incomplete = true;
 
     const apart = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ cut, said(ann, "Yes?"), said(bo, "Hm."), unspoken, said(bo, "Sit.") }));
 
