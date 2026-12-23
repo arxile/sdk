@@ -87,13 +87,6 @@ fn emptied(arena: *std.heap.ArenaAllocator) Allocator {
     return arena.allocator();
 }
 
-const Sink = struct {
-    writer: *Writer,
-    /// Set when a write failed. The client is gone, and the connection
-    /// closes before the call of the host in hand returns.
-    broken: bool = false,
-};
-
 /// One line to a client.
 const Message = union(enum) {
     event: protocol.event.Event,
@@ -144,7 +137,10 @@ pub const Runtime = struct {
     step_arena: std.heap.ArenaAllocator,
     /// Holds what one message or one chunk of an answer decodes into.
     scratch: std.heap.ArenaAllocator,
-    sinks: std.array_hash_map.Auto(ConnectionId, Sink) = .empty,
+    /// Where the lines for each client go. Null once a write failed: the
+    /// client is gone, and its connection closes before the call of the
+    /// host in hand returns.
+    sinks: std.array_hash_map.Auto(ConnectionId, ?*Writer) = .empty,
     calls: std.array_hash_map.Auto(GenerationId, Call) = .empty,
     /// The number the last connection took.
     last_connection: u32 = 0,
@@ -186,7 +182,7 @@ pub const Runtime = struct {
         const connection = runtime.freshConnection();
         const output = try runtime.step(.{ .opened = .{ .connection = connection, .role = role } });
 
-        runtime.sinks.putAssumeCapacityNoClobber(connection, .{ .writer = sink });
+        runtime.sinks.putAssumeCapacityNoClobber(connection, sink);
 
         try runtime.settle(null, output);
         try runtime.finish();
@@ -279,11 +275,10 @@ pub const Runtime = struct {
     /// Writes a line to a client. One that is gone is passed over.
     fn send(runtime: *Runtime, connection: ConnectionId, message: Message) void {
         const sink = runtime.sinks.getPtr(connection) orelse return;
+        const writer = sink.* orelse return;
 
-        if (sink.broken) return;
-
-        message.write(sink.writer) catch {
-            sink.broken = true;
+        message.write(writer) catch {
+            sink.* = null;
         };
     }
 
@@ -585,17 +580,17 @@ pub const Runtime = struct {
     /// connections whose clients are gone close.
     fn finish(runtime: *Runtime) Error!void {
         for (runtime.sinks.values()) |*sink| {
-            if (sink.broken) continue;
+            const writer = sink.* orelse continue;
 
-            sink.writer.flush() catch {
-                sink.broken = true;
+            writer.flush() catch {
+                sink.* = null;
             };
         }
 
         var index: usize = 0;
 
         while (index < runtime.sinks.count()) {
-            if (runtime.sinks.values()[index].broken) {
+            if (runtime.sinks.values()[index] == null) {
                 try runtime.close(runtime.sinks.keys()[index]);
             } else {
                 index += 1;
