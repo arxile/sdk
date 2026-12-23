@@ -115,7 +115,7 @@ test "a failure among the allocations of a restore leaves nothing of the tree" {
 
     const attempt = struct {
         fn attempt(gpa: Allocator, id: TreeId, steps: []const []const Event) !void {
-            var kernel: kernel_zig.Kernel = .init(gpa, .{}, .{ .turn = scenes.byByte, .added = .nothing });
+            var kernel: kernel_zig.Kernel = .init(gpa, .{});
             defer kernel.deinit();
 
             const before = kernel.fingerprint();
@@ -137,6 +137,7 @@ const node_id: NodeId = .{ .bytes = @splat(0x21) };
 const chat_id: ChatId = .{ .bytes = @splat(0x30) };
 const ann: ParticipantId = .{ .bytes = @splat(0x40) };
 const bo: ParticipantId = .{ .bytes = @splat(0x41) };
+const cy: ParticipantId = .{ .bytes = @splat(0x42) };
 
 /// Ids that no record of the tree brings.
 const strange_node: NodeId = .{ .bytes = @splat(0xee) };
@@ -179,6 +180,17 @@ fn otherwise(comptime changes: anytype) Body {
     var node = said;
 
     inline for (@typeInfo(@TypeOf(changes)).@"struct".field_names) |name| @field(node, name) = @field(changes, name);
+
+    return .{ .@"node.added" = .{ .node = node } };
+}
+
+/// `said` as a generation of Bo adds it, with `changes` in how it was made.
+fn by(comptime changes: anytype) Body {
+    var node = said;
+
+    node.provenance = .{ .assembler = 1, .first = root_id, .input = null };
+
+    inline for (@typeInfo(@TypeOf(changes)).@"struct".field_names) |name| @field(node.provenance.?, name) = @field(changes, name);
 
     return .{ .@"node.added" = .{ .node = node } };
 }
@@ -289,6 +301,20 @@ test "records that no kernel wrote are refused and leave the state as it was" {
         &.{ created, chatted, otherwise(.{ .origin = model.Origin{ .copy_of = strange_node } }) },
         &.{ created, chatted, otherwise(.{ .origin = model.Origin{ .edit_of = strange_node } }) },
         &.{ created, chatted, otherwise(.{ .provenance = model.Provenance{ .assembler = 1, .first = strange_node, .input = null } }) },
+        &.{ created, chatted, by(.{ .carrier = model.Carrier{ .format = "\xff", .model = "" } }) },
+        &.{ created, chatted, by(.{ .carrier = model.Carrier{ .format = "", .model = "\xff" } }) },
+
+        // Bo is the author, and the node is the third record.
+        &.{ created, chatted, by(.{ .bindings = &[_]model.Bound{.{ .participant = stranger, .seq = 1, .binding = .{ .human = .{} } }} }) },
+        &.{ created, chatted, by(.{ .bindings = &[_]model.Bound{.{ .participant = ann, .seq = 4, .binding = .{ .human = .{} } }} }) },
+        &.{ created, chatted, by(.{ .bindings = &[_]model.Bound{.{ .participant = bo, .seq = 1, .binding = .{ .human = .{} } }} }) },
+        &.{ created, chatted, by(.{ .bindings = &[_]model.Bound{
+            .{ .participant = ann, .seq = 1, .binding = .{ .human = .{} } },
+            .{ .participant = ann, .seq = 1, .binding = .{ .human = .{} } },
+        } }) },
+        &.{ peopled(&.{ both[0], both[1], .{ .id = cy, .kind = .character, .name = "Cy" } }), chatted, by(.{
+            .bindings = &[_]model.Bound{.{ .participant = cy, .seq = 1, .binding = .{ .character = .{ .budget = scenes.roomy } } }},
+        }) },
 
         // A generated node that its own speaker does not see.
         &.{ created, chatted, otherwise(.{ .parts = comptime text("For Ann.", .{ .only = &.{ann} }), .provenance = made }) },
@@ -305,6 +331,16 @@ test "records that no kernel wrote are refused and leave the state as it was" {
     }
 
     // The bodies the cases are made from are sound themselves.
+    const generated = comptime by(.{
+        .carrier = model.Carrier{ .format = "bytes", .model = "" },
+        .bindings = &[_]model.Bound{
+            .{ .participant = bo, .seq = 3, .binding = .{ .character = .{ .budget = scenes.roomy } } },
+            .{ .participant = ann, .seq = 1, .binding = .{ .human = .{} } },
+        },
+    });
+
+    try restoreBodies(&bench.kernel, &.{ created, chatted, generated });
+    _ = try bench.feed(.{ .dropped = tree_id });
     try restoreBodies(&bench.kernel, &.{ created, chatWith(&.{.{ .participant = ann, .seq = 2, .binding = .{ .human = .{} } }}), added, moved, bound });
     try testing.expectEqual(1, bench.kernel.trees.count());
 }

@@ -130,7 +130,8 @@ const Arguments = struct {
                 .@"--seed" => arguments.seed = std.fmt.parseInt(u64, value, 10) catch return error.Invalid,
                 .@"--endpoint" => arguments.endpoint = value,
                 .@"--format" => arguments.format = std.meta.stringToEnum(native.Dialect, value) orelse return error.Invalid,
-                .@"--model" => arguments.target.model = value,
+                // The nodes keep the name, so it has to be text.
+                .@"--model" => arguments.target.model = if (std.unicode.utf8ValidateSlice(value)) value else return error.Invalid,
                 .@"--key-env" => arguments.key_env = value,
                 .@"--key-header" => arguments.key_header = value,
                 .@"--quirk" => switch (std.meta.stringToEnum(native.Quirk, value) orelse return error.Invalid) {
@@ -337,6 +338,8 @@ test "flags that do not go together are refused" {
         &.{ "--endpoint", "https://api.example.com", "--key-header", "api-key" },
         // A script and a provider for the same generations.
         &.{ "--endpoint", "https://api.example.com", "--script", "answers.json" },
+        // A model whose name is no text.
+        &.{ "--model", "\xff" },
         // A format of a provider without a model.
         &.{ "--endpoint", "https://api.example.com", "--format", "anthropic" },
     };

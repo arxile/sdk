@@ -38,20 +38,16 @@ pub fn bind(step: *Step, role: Role, params: Command.ChatBind) HandleError!Reply
         return error.Conflict;
     }
 
-    const wanted = try names(step.arena, params.binding);
-
-    var references = wanted.len;
+    var references = tree_zig.references(params.binding);
 
     for (chat.bindings.values()) |held| {
         // What this binding replaces makes room for it.
-        if (held.value.participant.eql(params.participant)) continue;
-
-        references += (try names(step.arena, held.value.binding)).len;
+        if (!held.value.participant.eql(params.participant)) references += tree_zig.references(held.value.binding);
     }
 
     if (references > step.kernel.limits.references) return error.Full;
 
-    for (wanted) |name| try expectKept(step, name, error.NotFound);
+    for (try names(step.arena, params.binding)) |name| try expectKept(step, name, error.NotFound);
 
     try chat.bindings.ensureUnusedCapacity(gpa, 1);
 
@@ -111,26 +107,25 @@ const Name = struct {
 /// Every version that `binding` names. A member that holds one is called
 /// for its kind, so a kind that a binding gains is found here by itself.
 fn names(arena: Allocator, binding: model.Binding) Allocator.Error![]const Name {
-    var list: std.ArrayList(Name) = .empty;
+    var list: std.ArrayList(Name) = try .initCapacity(arena, tree_zig.references(binding));
 
     switch (binding) {
         inline else => |members| {
             const info = @typeInfo(@TypeOf(members)).@"struct";
 
-            inline for (info.field_names, info.field_types) |member, Member| switch (Member) {
-                ?model.Reference => if (@field(members, member)) |reference| {
-                    try list.append(arena, .{ .kind = @field(Kind, member), .reference = reference });
-                },
-                []const model.Reference => for (@field(members, member)) |reference| {
-                    comptime std.debug.assert(std.mem.eql(u8, member, "lorebooks"));
+            inline for (info.field_names, info.field_types) |member, Member| {
+                if (Member != ?model.Reference) continue;
 
-                    try list.append(arena, .{ .kind = .lorebook, .reference = reference });
-                },
-                model.Budget => {},
-                else => @compileError("nothing says whether `" ++ member ++ "` of a binding names a version"),
-            };
+                if (@field(members, member)) |reference| {
+                    list.appendAssumeCapacity(.{ .kind = @field(Kind, member), .reference = reference });
+                }
+            }
+
+            for (members.lorebooks) |reference| list.appendAssumeCapacity(.{ .kind = .lorebook, .reference = reference });
         },
     }
+
+    std.debug.assert(list.items.len == list.capacity);
 
     return list.items;
 }

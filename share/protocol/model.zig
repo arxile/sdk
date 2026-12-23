@@ -2,6 +2,8 @@
 
 //! The things a client sees: participants, chats, nodes, and their parts.
 
+const std = @import("std");
+
 const id = @import("id.zig");
 
 /// The role of a connection decides what it sees and what it may do.
@@ -107,10 +109,22 @@ pub const Budget = struct {
     keep: u32 = 500,
 };
 
-/// How the request of a generated node was made. A receiver that is
-/// neither an operator nor the author learns only the version: the counts
-/// measure what the author sees, hidden parts included, and where the
-/// history begins depends on them.
+/// What carried the request of a generation.
+pub const Carrier = struct {
+    /// The name of the wire format.
+    format: []const u8,
+    /// The model that was asked for; empty where none was.
+    model: []const u8,
+
+    pub fn eql(a: Carrier, b: Carrier) bool {
+        return std.mem.eql(u8, a.format, b.format) and std.mem.eql(u8, a.model, b.model);
+    }
+};
+
+/// How a generated node was made. A receiver that is neither an operator
+/// nor the author learns only the version: the counts measure what the
+/// author sees, hidden parts included, where the history begins depends on
+/// them, and what the author is bound to no other knows.
 pub const Provenance = struct {
     /// The version of the assembler that made the request.
     assembler: u32,
@@ -119,14 +133,21 @@ pub const Provenance = struct {
     first: ?id.NodeId,
     /// Null for such a receiver.
     input: ?Input,
+    /// Null for every receiver that is no operator, and where the core that
+    /// added the node did not say.
+    carrier: ?Carrier = null,
+    /// What the speaker and the humans of the chat were bound to when the
+    /// generation began. Null for such a receiver, and where the core that
+    /// added the node did not say.
+    bindings: ?[]const Bound = null,
 
     /// The tokens of the request.
     pub const Input = struct {
         /// What the core counted before the call: the history, and the
         /// most the wire format adds to a request. The count starts from
         /// what the provider reported for the last request of the
-        /// speaker, when it reported, and estimates only what was added
-        /// since.
+        /// speaker, when it reported and the carrier is still the same,
+        /// and estimates only what was added since.
         estimate: u64,
         /// What the provider said it took. Null when it said nothing.
         reported: ?u64,

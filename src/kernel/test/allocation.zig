@@ -53,7 +53,7 @@ const Rig = struct {
             .sweep = sweep,
         };
 
-        rig.kernel = .init(rig.state.allocator(), .{}, .{ .turn = scenes.byByte, .added = .nothing });
+        rig.kernel = .init(rig.state.allocator(), .{});
     }
 
     fn tearDown(rig: *Rig) void {
@@ -85,6 +85,7 @@ const Rig = struct {
             const output = rig.kernel.step(for_step.allocator(), .{
                 .now = rig.now,
                 .entropy = @splat(rig.tick),
+                .carrier = scenes.carrier,
                 .what = what,
             }) catch |err| {
                 try testing.expectEqual(error.OutOfMemory, err);

@@ -56,7 +56,8 @@ pub const Measure = struct {
 
 /// What a call takes from the connection it is made over.
 pub const Target = struct {
-    /// The model, as the endpoint names it.
+    /// The model, as the endpoint names it. It is text, which the nodes
+    /// that a generation adds keep.
     model: []const u8 = "",
     quirks: Quirks = .{},
 };
@@ -108,6 +109,10 @@ pub const Call = struct {
 };
 
 pub const Format = struct {
+    /// The name by which a host chooses the format, and a node remembers
+    /// what its request was written in.
+    name: []const u8,
+
     measure: Measure,
 
     /// The result lives in `arena`.
@@ -380,6 +385,7 @@ const Lines = struct {
     var decoded: usize = 0;
 
     const format: Format = .{
+        .name = "a format",
         .measure = undefined,
         .encode = undefined,
         .frame = frame,

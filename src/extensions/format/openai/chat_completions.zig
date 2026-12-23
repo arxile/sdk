@@ -20,6 +20,7 @@ const DecodeError = effects.format.DecodeError;
 const Item = effects.Item;
 
 pub const format: effects.format.Format = .{
+    .name = "chat_completions",
     .measure = transcript.measure,
     .encode = encode,
     .frame = sse.frame,

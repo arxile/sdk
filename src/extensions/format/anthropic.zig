@@ -23,6 +23,7 @@ const Item = effects.Item;
 const rate: transcript.Rate = .{ .bytes = 5, .tokens = 2 };
 
 pub const format: effects.format.Format = .{
+    .name = "anthropic",
     .measure = transcript.Measured(rate).measure,
     .encode = encode,
     .frame = sse.frame,

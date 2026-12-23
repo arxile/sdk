@@ -18,6 +18,7 @@ const Body = protocol.event.Body;
 const ChatId = protocol.id.ChatId;
 const Event = protocol.event.Event;
 const NodeId = protocol.id.NodeId;
+const ParticipantId = protocol.id.ParticipantId;
 const Tree = tree_zig.Tree;
 const TreeId = protocol.id.TreeId;
 const model = protocol.model;
@@ -70,7 +71,7 @@ pub const Restore = struct {
                 .@"chat.created" => |data| try addChat(tree, data.chat, record.seq),
                 .@"chat.moved" => |data| try moveChat(tree, data.chat, data.head),
                 .@"chat.bound" => |data| try bindChat(tree, data, record.seq),
-                .@"node.added" => |data| try addNode(tree, data.node),
+                .@"node.added" => |data| try addNode(tree, data.node, record.seq),
                 // A tree is created once, by the first record.
                 .@"tree.created" => return error.Damaged,
                 inline else => |_, name| {
@@ -156,11 +157,11 @@ pub const Restore = struct {
         const added = tree.chats.getPtr(chat.id).?;
 
         // Only a receiver that is no operator is told of none.
-        for (chat.bindings orelse return error.Damaged) |bound| {
-            if (bound.seq > seq or added.bindings.contains(bound.participant)) return error.Damaged;
+        const bindings = chat.bindings orelse return error.Damaged;
 
-            try setBinding(tree, added, bound);
-        }
+        if (!try soundBindings(tree, bindings, seq)) return error.Damaged;
+
+        for (bindings) |bound| try setBinding(tree, added, bound);
     }
 
     fn moveChat(tree: *Tree, id: ChatId, head: NodeId) error{Damaged}!void {
@@ -175,40 +176,70 @@ pub const Restore = struct {
     fn bindChat(tree: *Tree, data: Body.ChatBound, seq: u64) Error!void {
         const chat = tree.chats.getPtr(data.chat) orelse return error.Damaged;
 
-        try setBinding(tree, chat, .{
+        const bound: model.Bound = .{
             .participant = data.participant orelse return error.Damaged,
             .seq = seq,
             .binding = data.binding orelse return error.Damaged,
-        });
+        };
+
+        if (!try soundBindings(tree, &.{bound}, seq)) return error.Damaged;
+
+        try setBinding(tree, chat, bound);
     }
 
-    fn setBinding(tree: *Tree, chat: *Tree.Chat, bound: model.Bound) Error!void {
-        const participant = tree.participants.get(bound.participant) orelse return error.Damaged;
-
-        if (!try tree_zig.soundBinding(tree.gpa, participant.kind, bound.binding)) return error.Damaged;
-
+    fn setBinding(tree: *Tree, chat: *Tree.Chat, bound: model.Bound) Allocator.Error!void {
         try chat.bindings.ensureUnusedCapacity(tree.gpa, 1);
 
         chat.bind(tree.gpa, try tree_zig.own(tree.gpa, bound));
     }
 
-    fn addNode(tree: *Tree, node: model.Node) Error!void {
+    /// Whether `bindings` can be what participants of the tree were bound to
+    /// at the change `seq`, each by itself and by that change or one before.
+    fn soundBindings(tree: *const Tree, bindings: []const model.Bound, seq: u64) Allocator.Error!bool {
+        var seen: std.array_hash_map.Auto(ParticipantId, void) = .empty;
+        defer seen.deinit(tree.gpa);
+
+        for (bindings) |bound| {
+            const participant = tree.participants.get(bound.participant) orelse return false;
+
+            if (bound.seq > seq or (try seen.getOrPut(tree.gpa, bound.participant)).found_existing) return false;
+            if (!try tree_zig.soundBinding(tree.gpa, participant.kind, bound.binding)) return false;
+        }
+
+        return true;
+    }
+
+    /// `seq` is the number of the change that added the node.
+    fn addNode(tree: *Tree, node: model.Node, seq: u64) Error!void {
         if (!sound(tree, node)) return error.Damaged;
+        if (node.provenance) |made| if (!try soundProvenance(tree, made, node.author.?, seq)) return error.Damaged;
 
-        const parts = try tree_zig.own(tree.arena.allocator(), node.parts);
+        const owned = try tree_zig.own(tree.arena.allocator(), node);
 
-        try tree.nodes.put(tree.gpa, node.id, .{
-            .id = node.id,
-            .parent = node.parent,
-            .author = node.author,
-            .parts = parts.value,
-            .created = node.created,
-            .origin = node.origin,
-            .incomplete = node.incomplete,
-            .provenance = node.provenance,
-        });
+        try tree.nodes.put(tree.gpa, node.id, owned.value);
 
-        tree.size += tree_zig.textLen(node.parts);
+        tree.size += tree_zig.sizeOf(node);
+    }
+
+    /// Whether a node of `author` can have been made so.
+    fn soundProvenance(tree: *const Tree, made: model.Provenance, author: ParticipantId, seq: u64) Allocator.Error!bool {
+        if (made.first) |first| {
+            if (!tree.nodes.contains(first)) return false;
+        }
+
+        if (made.carrier) |carrier| {
+            if (!tree_zig.soundCarrier(carrier)) return false;
+        }
+
+        const bindings = made.bindings orelse return true;
+
+        // The author is shown them all, and what another character is bound
+        // to is not its to know.
+        for (bindings) |bound| {
+            if (bound.binding == .character and !bound.participant.eql(author)) return false;
+        }
+
+        return soundBindings(tree, bindings, seq);
     }
 
     /// Whether `node` may join the tree: it is new, all it names is there,
@@ -246,15 +277,9 @@ pub const Restore = struct {
             .copy_of, .edit_of => |source| if (!tree.nodes.contains(source)) return false,
         }
 
-        const made = node.provenance orelse return true;
-
-        if (made.first) |first| {
-            if (!tree.nodes.contains(first)) return false;
-        }
-
         // The assembly of a request counts on a generated node being seen
         // by the participant that spoke it.
-        return seen;
+        return node.provenance == null or seen;
     }
 };
 

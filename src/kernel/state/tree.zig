@@ -30,7 +30,7 @@ pub const Tree = struct {
     root: NodeId,
     /// The number of the last event that changed the tree.
     seq: u64 = 0,
-    /// The bytes of text in the nodes.
+    /// What the nodes come to, as `sizeOf` counts each.
     size: usize = 0,
     participants: std.array_hash_map.Auto(ParticipantId, model.Participant) = .empty,
     nodes: std.array_hash_map.Auto(NodeId, model.Node) = .empty,
@@ -151,15 +151,6 @@ pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.E
         if (sees(viewer, part.visibility)) try visible.append(arena, part);
     }
 
-    // The counts of a request measure what its speaker sees, hidden parts
-    // included, and where its window begins depends on them, so another
-    // participant could take the size of what is hidden from it out of
-    // either.
-    const provenance: ?model.Provenance = if (node.provenance) |made|
-        if (viewer.eql(node.author.?)) made else .{ .assembler = made.assembler, .first = null, .input = null }
-    else
-        null;
-
     // Named field by field and not copied whole: a field that a node gains
     // does not compile here, or is withheld when it has a default, until
     // someone decides that a participant may see it.
@@ -171,7 +162,22 @@ pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.E
         .created = node.created,
         .origin = node.origin,
         .incomplete = node.incomplete,
-        .provenance = provenance,
+        .provenance = if (node.provenance) |made| projectProvenance(made, viewer.eql(node.author.?)) else null,
+    };
+}
+
+/// What a participant learns of how a node was made. The counts of a request
+/// measure what its speaker sees, hidden parts included, and where its
+/// window begins depends on them, so another could take the size of what is
+/// hidden from it out of either. What the speaker is bound to is no more for
+/// another to know. What carries the calls is the operator's alone.
+fn projectProvenance(made: model.Provenance, own_node: bool) model.Provenance {
+    return .{
+        .assembler = made.assembler,
+        .first = if (own_node) made.first else null,
+        .input = if (own_node) made.input else null,
+        .carrier = null,
+        .bindings = if (own_node) made.bindings else null,
     };
 }
 
@@ -214,17 +220,51 @@ pub fn soundBinding(gpa: Allocator, kind: model.Participant.Kind, binding: model
     return true;
 }
 
-/// The bytes of text in the parts of a node.
-pub fn textLen(parts: []const model.Part) usize {
-    var len: usize = 0;
+/// Whether the names of `carrier` are text. A log that held others could
+/// not be read back.
+pub fn soundCarrier(carrier: model.Carrier) bool {
+    return std.unicode.utf8ValidateSlice(carrier.format) and std.unicode.utf8ValidateSlice(carrier.model);
+}
 
-    for (parts) |part| {
+/// How many versions `binding` names.
+pub fn references(binding: model.Binding) usize {
+    var count: usize = 0;
+
+    switch (binding) {
+        inline else => |members| inline for (@typeInfo(@TypeOf(members)).@"struct".field_names) |name| {
+            const member = @field(members, name);
+
+            switch (@TypeOf(member)) {
+                ?model.Reference => count += @intFromBool(member != null),
+                []const model.Reference => count += member.len,
+                model.Budget => {},
+                else => @compileError("nothing says whether `" ++ name ++ "` of a binding names a version"),
+            }
+        },
+    }
+
+    return count;
+}
+
+/// What a node counts for in the size of its tree: the bytes of its text,
+/// and those of the names and the references by which it says how it was
+/// made. Each is bounded for one node, and here for all.
+pub fn sizeOf(node: model.Node) usize {
+    var size: usize = 0;
+
+    for (node.parts) |part| {
         switch (part.content) {
-            .text => |text| len += text.len,
+            .text => |text| size += text.len,
         }
     }
 
-    return len;
+    const made = node.provenance orelse return size;
+
+    if (made.carrier) |carrier| size += carrier.format.len + carrier.model.len;
+
+    for (made.bindings orelse &.{}) |bound| size += references(bound.binding) * @sizeOf(model.Reference);
+
+    return size;
 }
 
 /// A value of the protocol whose memory is its own.
@@ -320,7 +360,6 @@ test "a value is copied into one allocation, which an arena takes back" {
     const first = try own(arena.allocator(), parts);
 
     try testing.expectEqualDeep(parts, first.value);
-    try testing.expectEqual(15, textLen(first.value));
 
     // The copy shares nothing with its source.
     try testing.expect(first.value.ptr != parts.ptr);
@@ -397,6 +436,7 @@ test "what is hidden in a node and what its provenance tells reach its author an
     const author: ParticipantId = .{ .bytes = @splat(1) };
     const other: ParticipantId = .{ .bytes = @splat(2) };
     const first: NodeId = .{ .bytes = @splat(8) };
+    const bindings: []const model.Bound = &.{.{ .participant = other, .seq = 3, .binding = .{ .human = .{} } }};
 
     const node: model.Node = .{
         .id = .{ .bytes = @splat(9) },
@@ -409,7 +449,13 @@ test "what is hidden in a node and what its provenance tells reach its author an
         .created = 7,
         .origin = .{ .copy_of = first },
         .incomplete = true,
-        .provenance = .{ .assembler = 1, .first = first, .input = .{ .estimate = 40, .reported = 44 } },
+        .provenance = .{
+            .assembler = 1,
+            .first = first,
+            .input = .{ .estimate = 40, .reported = 44 },
+            .carrier = .{ .format = "bytes", .model = "a-model" },
+            .bindings = bindings,
+        },
     };
 
     const for_operator = try project(arena.allocator(), node, .operator);
@@ -418,12 +464,49 @@ test "what is hidden in a node and what its provenance tells reach its author an
 
     // Every other member is the same for all, and none here has the value
     // that a member left out would have.
+    var uncarried = node;
     var withheld = node;
 
+    uncarried.provenance.?.carrier = null;
     withheld.parts = node.parts[1..];
     withheld.provenance = .{ .assembler = 1, .first = null, .input = null };
 
     try testing.expectEqualDeep(node, for_operator);
-    try testing.expectEqualDeep(node, for_author);
+    try testing.expectEqualDeep(uncarried, for_author);
     try testing.expectEqualDeep(withheld, for_other);
+}
+
+test "a node counts for its text and for what it says of how it was made" {
+    const book: model.Reference = .{ .definition = .{ .bytes = @splat(2) }, .version = .{ .bytes = @splat(3) } };
+
+    var node: model.Node = .{
+        .id = .{ .bytes = @splat(9) },
+        .parent = .{ .bytes = @splat(8) },
+        .author = .{ .bytes = @splat(1) },
+        .parts = &.{
+            .{ .visibility = .all, .content = .{ .text = "Hello." } },
+            .{ .visibility = .all, .content = .{ .text = "Bo?" } },
+        },
+        .created = 7,
+        .origin = .plain,
+        .incomplete = false,
+    };
+
+    try testing.expectEqual(9, sizeOf(node));
+
+    node.provenance = .{ .assembler = 1, .first = null, .input = null };
+
+    try testing.expectEqual(9, sizeOf(node));
+
+    node.provenance.?.carrier = .{ .format = "bytes", .model = "a-model" };
+    node.provenance.?.bindings = &.{
+        .{ .participant = .{ .bytes = @splat(1) }, .seq = 3, .binding = .{ .character = .{
+            .card = book,
+            .lorebooks = &.{ book, book },
+            .budget = .{ .window = 8, .reserve = 1 },
+        } } },
+        .{ .participant = .{ .bytes = @splat(2) }, .seq = 4, .binding = .{ .human = .{ .persona = book } } },
+    };
+
+    try testing.expectEqual(9 + 12 + 4 * 32, sizeOf(node));
 }

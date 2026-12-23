@@ -17,6 +17,7 @@ const DecodeError = effects.format.DecodeError;
 const Decoded = effects.format.Decoded;
 
 pub const format: effects.format.Format = .{
+    .name = "scripted",
     // A call carries the transcript and nothing of the format's own.
     .measure = .{ .turn = measure, .added = .nothing },
     .encode = encode,

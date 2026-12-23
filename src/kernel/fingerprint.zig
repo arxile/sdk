@@ -18,8 +18,8 @@ pub fn fingerprint(kernel: *const Kernel) u64 {
     var hasher: Wyhash = .init(0);
 
     inline for (comptime fields(Kernel)) |field| switch (field) {
-        // The first holds memory, and the others are set once.
-        .gpa, .limits, .measure => {},
+        // The one holds memory, and the other is set once.
+        .gpa, .limits => {},
         .connections => {
             mix(&hasher, kernel.connections.keys());
             mix(&hasher, kernel.connections.values());
@@ -65,7 +65,7 @@ fn mixChat(hasher: *Wyhash, chat: Tree.Chat) void {
 fn mixGeneration(hasher: *Wyhash, running: *const Generation) void {
     inline for (comptime fields(Generation)) |field| switch (field) {
         .tree => mix(hasher, running.tree.id),
-        .id, .chat, .speaker, .first, .input, .size => mix(hasher, @field(running, @tagName(field))),
+        .id, .chat, .speaker, .carrier, .first, .input, .size => mix(hasher, @field(running, @tagName(field))),
         .parts => for (running.parts.items) |part| {
             inline for (comptime fields(Generation.Building)) |member| switch (member) {
                 .hidden => mix(hasher, part.hidden),

@@ -21,6 +21,7 @@ const DecodeError = effects.format.DecodeError;
 const Item = effects.Item;
 
 pub const format: effects.format.Format = .{
+    .name = "generate_content",
     .measure = transcript.measure,
     .encode = encode,
     .frame = sse.frame,

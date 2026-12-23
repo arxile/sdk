@@ -48,8 +48,9 @@ pub const Limits = struct {
     generated_len: usize = 8 << 20,
     /// The nodes of one tree.
     nodes: usize = 1 << 20,
-    /// The bytes of text in the nodes of one tree. A generation that began
-    /// under the bound may end above it by what it produced.
+    /// The bytes of text in the nodes of one tree, and of what they say of
+    /// how they were made. A generation that began under the bound may end
+    /// above it by what it produced.
     tree_len: usize = 256 << 20,
     /// The share of a budget held back while a count in it is an estimate,
     /// in thousandths and at most a thousand.
@@ -75,7 +76,19 @@ pub const Input = struct {
     now: i64,
     /// Fresh for every step: the ids the step creates derive from it.
     entropy: [ids.entropy_len]u8,
+    /// What carries the call of a generation that starts now. The host may
+    /// change it from one step to the next.
+    carrier: Carrier,
     what: What,
+
+    pub const Carrier = struct {
+        /// As a node remembers it. The names are text, and outlive the
+        /// kernel.
+        named: protocol.model.Carrier,
+        /// Counts a turn for the format that will carry it. It is pure, so
+        /// a step that calls it stays a function of its input.
+        measure: effects.format.Measure,
+    };
 
     pub const What = union(enum) {
         opened: Opened,
@@ -174,9 +187,6 @@ pub const Output = struct {
 pub const Kernel = struct {
     gpa: Allocator,
     limits: Limits,
-    /// Counts a turn for the format that will carry it. It is pure, so a
-    /// step that calls it stays a function of its input.
-    measure: effects.format.Measure,
     connections: std.array_hash_map.Auto(ConnectionId, Connection) = .empty,
     trees: std.array_hash_map.Auto(protocol.id.TreeId, *Tree) = .empty,
     /// The tree of each chat and of each participant.
@@ -187,8 +197,8 @@ pub const Kernel = struct {
     /// from the storage.
     definitions: std.array_hash_map.Auto(protocol.id.DefinitionId, Definition) = .empty,
 
-    pub fn init(gpa: Allocator, limits: Limits, measure: effects.format.Measure) Kernel {
-        return .{ .gpa = gpa, .limits = limits, .measure = measure };
+    pub fn init(gpa: Allocator, limits: Limits) Kernel {
+        return .{ .gpa = gpa, .limits = limits };
     }
 
     pub fn deinit(kernel: *Kernel) void {
@@ -207,7 +217,7 @@ pub const Kernel = struct {
     /// Takes one input and yields what follows from it. When it fails,
     /// the state is as it was.
     pub fn step(kernel: *Kernel, arena: Allocator, input: Input) Allocator.Error!Output {
-        var work: Step = .init(kernel, arena, input.now, input.entropy);
+        var work: Step = .init(kernel, arena, input);
 
         switch (input.what) {
             // A connection keeps the role it was opened with, so an id that

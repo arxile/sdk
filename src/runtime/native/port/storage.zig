@@ -279,7 +279,7 @@ fn steps(comptime tree: TreeId) [2][]const Event {
 /// Reads a tree into a kernel of its own and returns the number of its
 /// last change.
 fn changes(storage: *Storage, tree: TreeId) !u64 {
-    var kernel: kernel_zig.Kernel = .init(testing.allocator, .{}, undefined);
+    var kernel: kernel_zig.Kernel = .init(testing.allocator, .{});
     defer kernel.deinit();
 
     var restore: kernel_zig.Restore = .init(&kernel, tree);

@@ -14,8 +14,9 @@ pub const Generation = struct {
     tree: *Tree,
     chat: protocol.id.ChatId,
     speaker: protocol.id.ParticipantId,
-    /// The first node of its request and what the request took, for the
-    /// provenance of the node it will add.
+    /// What carries its request, the first node of that, and what it took,
+    /// for the provenance of the node the generation will add.
+    carrier: protocol.model.Carrier,
     first: ?protocol.id.NodeId,
     input: protocol.model.Provenance.Input,
     parts: std.ArrayList(Building) = .empty,

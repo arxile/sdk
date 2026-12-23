@@ -26,6 +26,7 @@ const Body = protocol.event.Body;
 const Command = protocol.command.Command;
 const ConnectionId = kernel_zig.ConnectionId;
 const Failure = protocol.failure.Failure;
+const Input = kernel_zig.Input;
 const Kernel = kernel_zig.Kernel;
 const Name = protocol.event.Name;
 const Reply = protocol.command.Reply;
@@ -44,8 +45,8 @@ pub const Located = struct {
     chat: *Tree.Chat,
 };
 
-/// What a node is made of. The parts are borrowed, and the node takes a
-/// copy of them.
+/// What a node is made of. All it points to is borrowed, and the node takes
+/// a copy.
 pub const Draft = struct {
     author: protocol.id.ParticipantId,
     parts: []const protocol.model.Part,
@@ -60,8 +61,6 @@ pub const Draft = struct {
 pub const Composed = struct {
     located: Located,
     node: protocol.model.Node,
-    /// The bytes of text in the node.
-    size: usize,
     /// The one allocation that holds what the node points to.
     block: []u8,
 
@@ -71,7 +70,7 @@ pub const Composed = struct {
         const tree = composed.located.tree;
 
         tree.nodes.putAssumeCapacityNoClobber(composed.node.id, composed.node);
-        tree.size += composed.size;
+        tree.size += tree_zig.sizeOf(composed.node);
         composed.located.chat.head = composed.node.id;
     }
 
@@ -101,6 +100,7 @@ pub const Step = struct {
     arena: Allocator,
     ids: ids.Source,
     now: i64,
+    carrier: Input.Carrier,
     answer: ?Answer = null,
     /// What a refusal tells beside its code, set by who refuses. The code
     /// is that of the error that ends the step.
@@ -116,8 +116,14 @@ pub const Step = struct {
     change: ?kernel_zig.Change = null,
     announcements: std.ArrayList(kernel_zig.Announcement) = .empty,
 
-    pub fn init(kernel: *Kernel, arena: Allocator, now: i64, entropy: [ids.entropy_len]u8) Step {
-        return .{ .kernel = kernel, .arena = arena, .ids = .init(now, entropy), .now = now };
+    pub fn init(kernel: *Kernel, arena: Allocator, input: Input) Step {
+        return .{
+            .kernel = kernel,
+            .arena = arena,
+            .ids = .init(input.now, input.entropy),
+            .now = input.now,
+            .carrier = input.carrier,
+        };
     }
 
     pub fn output(step: *const Step) kernel_zig.Output {
@@ -235,7 +241,7 @@ pub const Step = struct {
         }
     }
 
-    /// Composes a node at the head of a chat: its copy of the parts, room
+    /// Composes a node at the head of a chat: its copy of the draft, room
     /// for it among the nodes, and the events that tell of it and of the
     /// head moving to it. The tree changes only when the node is attached.
     pub fn compose(step: *Step, located: Located, draft: Draft) Allocator.Error!Composed {
@@ -247,24 +253,22 @@ pub const Step = struct {
         // Nothing else is taken from the arena of the tree until the node
         // is attached, so the copy stays the allocation made last and can
         // be given back.
-        const copy = try tree_zig.own(owned, draft.parts);
-        errdefer owned.free(copy.block);
-
-        const node: protocol.model.Node = .{
+        const node = try tree_zig.own(owned, @as(protocol.model.Node, .{
             .id = step.fresh(protocol.id.NodeId, tree.nodes),
             .parent = located.chat.head,
             .author = draft.author,
-            .parts = copy.value,
+            .parts = draft.parts,
             .created = step.now,
             .origin = .plain,
             .incomplete = draft.incomplete,
             .provenance = draft.provenance,
-        };
+        }));
+        errdefer owned.free(node.block);
 
-        try step.emit(tree, .@"node.added", .{ .node = node });
-        try step.emit(tree, .@"chat.moved", .{ .chat = located.chat.id, .head = node.id });
+        try step.emit(tree, .@"node.added", .{ .node = node.value });
+        try step.emit(tree, .@"chat.moved", .{ .chat = located.chat.id, .head = node.value.id });
 
-        return .{ .located = located, .node = node, .size = tree_zig.textLen(node.parts), .block = copy.block };
+        return .{ .located = located, .node = node.value, .block = node.block };
     }
 
     /// The number that the next change of `tree` takes.

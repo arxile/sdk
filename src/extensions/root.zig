@@ -24,8 +24,15 @@ pub const Dialect = enum {
     }
 };
 
-// A file of a format that is public below has its name above.
+// A file of a format that is public below has its name above, and the format
+// has it as well.
 comptime {
+    for (std.enums.values(Dialect)) |dialect| {
+        if (!std.mem.eql(u8, dialect.format().name, @tagName(dialect))) {
+            @compileError("the format in `" ++ @tagName(dialect) ++ "` calls itself `" ++ dialect.format().name ++ "`");
+        }
+    }
+
     for (@typeInfo(extensions).@"struct".decl_names) |name| {
         const declared = @field(extensions, name);
 

@@ -40,6 +40,12 @@ pub fn byByte(speaker: ParticipantId, turn: effects.Request.Turn) effects.format
     return .{ .tokens = tokens, .exact = false };
 }
 
+/// What carries the calls of every test that does not say otherwise.
+pub const carrier: Input.Carrier = .{
+    .named = .{ .format = "bytes", .model = "a-model" },
+    .measure = .{ .turn = byByte, .added = .nothing },
+};
+
 /// A budget that no test here fills.
 pub const roomy: model.Budget = .{ .window = 1 << 20, .reserve = 1 << 10 };
 
@@ -58,6 +64,7 @@ pub const Bench = struct {
     shelf: std.heap.ArenaAllocator,
     /// The records of each step that had some, as a storage keeps them.
     stored: std.ArrayList([]const protocol.event.Event) = .empty,
+    carrier: Input.Carrier = carrier,
     now: i64 = 1_700_000_000_000,
     tick: u8 = 0,
     /// While set, the time and the entropy stand still, as they would if
@@ -70,7 +77,7 @@ pub const Bench = struct {
 
     pub fn initWith(limits: kernel_zig.Limits) Bench {
         return .{
-            .kernel = .init(testing.allocator, limits, .{ .turn = byByte, .added = .nothing }),
+            .kernel = .init(testing.allocator, limits),
             .arena = .init(testing.allocator),
             .shelf = .init(testing.allocator),
         };
@@ -94,6 +101,7 @@ pub const Bench = struct {
         const output = try bench.kernel.step(bench.arena.allocator(), .{
             .now = bench.now,
             .entropy = @splat(bench.tick),
+            .carrier = bench.carrier,
             .what = what,
         });
 
@@ -711,7 +719,12 @@ test "a composed node that is discarded leaves the arena of its tree where it wa
 
     const scene = try Scene.set(&bench);
 
-    var work: step_zig.Step = .init(&bench.kernel, bench.arena.allocator(), bench.now, @splat(0));
+    var work: step_zig.Step = .init(&bench.kernel, bench.arena.allocator(), .{
+        .now = bench.now,
+        .entropy = @splat(0),
+        .carrier = carrier,
+        .what = undefined,
+    });
 
     const located = try work.locate(.operator, scene.chat);
 
@@ -1064,6 +1077,35 @@ test "the input a provider reported stands for the estimates in the next total" 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 50, .reported = null }, three.provenance.input.?);
 }
 
+test "a reported input counts for the next request while the same format and model carry it" {
+    const cases = [_]struct { model.Carrier, u64 }{
+        // What the provider took, the answer, and what Ann said since.
+        .{ carrier.named, 30 + 10 + 20 },
+        .{ .{ .format = "words", .model = "a-model" }, 20 + 10 + 20 },
+        .{ .{ .format = "bytes", .model = "another" }, 20 + 10 + 20 },
+    };
+
+    for (cases) |case| {
+        const named, const expected = case;
+
+        var bench: Bench = .init();
+        defer bench.deinit();
+
+        const scene = try Scene.set(&bench);
+
+        _ = try scene.annSays(&bench, filled('a', 20));
+        _ = try scene.answerReporting(&bench, scene.bo, roomy, ten, &.{30});
+        _ = try scene.annSays(&bench, filled('b', 20));
+
+        bench.carrier.named = named;
+
+        const next = try scene.answer(&bench, scene.bo, roomy, ten);
+
+        try testing.expectEqual(expected, next.provenance.input.?.estimate);
+        try testing.expectEqualDeep(named, next.provenance.carrier.?);
+    }
+}
+
 test "a reported input is counted from its node past what the speaker does not see" {
     var bench: Bench = .init();
     defer bench.deinit();
@@ -1230,7 +1272,7 @@ test "what a format adds to a request is counted, and alone can be more than the
     var bench: Bench = .init();
     defer bench.deinit();
 
-    bench.kernel.measure.added = .{ .tokens = 5, .exact = false };
+    bench.carrier.measure.added = .{ .tokens = 5, .exact = false };
 
     const scene = try Scene.set(&bench);
 
@@ -1316,6 +1358,9 @@ test "what a provenance tells of its request reaches an operator and not another
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
+
+    _ = try bench.reply(operator, scene.bind(scene.ann, null, .{ .human = .{} }));
+
     const said = try scene.annSays(&bench, "Hello.");
     const generation = try scene.generate(&bench, scene.bo);
 
@@ -1323,7 +1368,18 @@ test "what a provenance tells of its request reaches an operator and not another
 
     const done = try bench.report(generation, .finished);
 
-    const whole: model.Provenance = .{ .assembler = 1, .first = said, .input = .{ .estimate = 6, .reported = null } };
+    const whole: model.Provenance = .{
+        .assembler = 1,
+        .first = said,
+        .input = .{ .estimate = 6, .reported = null },
+        .carrier = carrier.named,
+        // What Cy is bound to made nothing of it.
+        .bindings = &.{
+            .{ .participant = scene.bo, .seq = 3, .binding = .{ .character = .{ .budget = roomy } } },
+            .{ .participant = scene.ann, .seq = 5, .binding = .{ .human = .{} } },
+        },
+    };
+
     const without: model.Provenance = .{ .assembler = 1, .first = null, .input = null };
 
     try testing.expectEqualDeep(whole, (try first(done, operator, .@"node.added")).node.provenance.?);

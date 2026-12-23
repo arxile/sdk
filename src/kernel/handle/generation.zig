@@ -66,6 +66,8 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
         return .{ .generation = id };
     }
 
+    std.debug.assert(tree_zig.soundCarrier(step.carrier.named));
+
     const running = try kernel.gpa.create(Generation);
     errdefer kernel.gpa.destroy(running);
 
@@ -74,6 +76,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
         .tree = tree,
         .chat = params.chat,
         .speaker = params.as,
+        .carrier = step.carrier.named,
         .first = assembled.first,
         .input = .{ .estimate = assembled.window.total, .reported = null },
     };
@@ -228,7 +231,15 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
         .author = running.speaker,
         .parts = try borrow(step.arena, running),
         .incomplete = outcome != .finished,
-        .provenance = .{ .assembler = window_zig.version, .first = running.first, .input = running.input },
+        .provenance = .{
+            .assembler = window_zig.version,
+            .first = running.first,
+            .input = running.input,
+            .carrier = running.carrier,
+            // A chat that generates takes no other binding, so these are
+            // the ones the generation began with.
+            .bindings = try binding.taken(step.arena, chat, running.speaker),
+        },
     }) else null;
     errdefer if (added) |composed| composed.discard();
 
@@ -345,7 +356,7 @@ fn assemble(
                 .parts = projected.parts,
             };
 
-            try seen.append(step.arena, .{ .node = id, .turn = turn, .cost = step.kernel.measure.turn(speaker, turn) });
+            try seen.append(step.arena, .{ .node = id, .turn = turn, .cost = step.carrier.measure.turn(speaker, turn) });
         }
 
         // A request that held no node recorded none, and the walk then
@@ -360,16 +371,19 @@ fn assemble(
     std.mem.reverse(effects.format.Cost, seen.items(.cost));
 
     // What the provider took for that request is everything before its
-    // node, counted by the provider itself.
+    // node, counted by the provider itself. Another format or another model
+    // takes something else for the same text.
     const earlier: ?window_zig.Earlier = earlier: {
         const request = last orelse break :earlier null;
+        const carrier = request.made.carrier orelse break :earlier null;
         const input = request.made.input orelse break :earlier null;
+
+        if (!carrier.eql(step.carrier.named)) break :earlier null;
 
         break :earlier .{ .at = seen.len - request.since, .reported = input.reported orelse break :earlier null };
     };
 
-    const kernel = step.kernel;
-    const window = window_zig.assemble(seen.items(.cost), earlier, budget, kernel.limits.margin, kernel.measure.added);
+    const window = window_zig.assemble(seen.items(.cost), earlier, budget, step.kernel.limits.margin, step.carrier.measure.added);
 
     return .{
         .turns = seen.items(.turn)[window.start..],

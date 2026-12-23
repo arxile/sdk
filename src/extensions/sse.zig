@@ -248,6 +248,7 @@ const check = effects.format.check;
 /// a visible delta of the data, after a hidden one of the name when the
 /// event has one. An event named `end` ends the answer.
 const echo: effects.format.Format = .{
+    .name = "echo",
     .measure = undefined,
     .encode = undefined,
     .frame = frame,

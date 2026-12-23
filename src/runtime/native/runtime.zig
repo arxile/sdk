@@ -70,6 +70,14 @@ pub const Ports = struct {
 pub const Provider = struct {
     format: effects.format.Format = extensions.scripted.format,
     target: effects.format.Target = .{},
+
+    /// The provider as the kernel knows it.
+    fn carrier(provider: Provider) Input.Carrier {
+        return .{
+            .named = .{ .format = provider.format.name, .model = provider.target.model },
+            .measure = provider.format.measure,
+        };
+    }
 };
 
 /// A failure that leaves a step half carried out: memory ran out where not
@@ -126,8 +134,6 @@ pub const Runtime = struct {
     gpa: Allocator,
     options: Options,
     ports: Ports,
-    /// The kernel counts with the measure of the format that carries the
-    /// calls, so the two are set together.
     provider: Provider,
     kernel: kernel_zig.Kernel,
     /// Where the tasks beside the thread of the host hand over what they
@@ -153,7 +159,7 @@ pub const Runtime = struct {
             .options = options,
             .ports = ports,
             .provider = provider,
-            .kernel = .init(gpa, options.limits, provider.format.measure),
+            .kernel = .init(gpa, options.limits),
             .inbox = .{ .gpa = gpa, .io = io },
             .step_arena = .init(gpa),
             .scratch = .init(gpa),
@@ -363,6 +369,7 @@ pub const Runtime = struct {
         return runtime.kernel.step(emptied(&runtime.step_arena), .{
             .now = runtime.ports.clock.now(),
             .entropy = entropy,
+            .carrier = runtime.provider.carrier(),
             .what = what,
         });
     }
