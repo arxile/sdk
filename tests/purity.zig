@@ -57,7 +57,7 @@ fn declNames(comptime Namespace: type) ?[]const [:0]const u8 {
 /// A namespace that names one above it, as `@This()` does, is not entered
 /// again.
 fn entered(comptime Namespace: type, comptime ancestors: []const type) bool {
-    return ancestors.len == max_depth or std.mem.findScalar(type, ancestors, Namespace) != null;
+    return std.mem.findScalar(type, ancestors, Namespace) != null;
 }
 
 /// `path` names the namespace from its module down, for the error message.
@@ -65,6 +65,8 @@ fn walk(comptime path: []const u8, comptime Namespace: type, comptime ancestors:
     if (entered(Namespace, ancestors)) return;
 
     const names = declNames(Namespace) orelse return;
+
+    if (ancestors.len == max_depth) @compileError("`" ++ path ++ "` lies deeper than the walk goes");
 
     for (names) |name| {
         const Value = @TypeOf(@field(Namespace, name));
@@ -85,7 +87,8 @@ fn walk(comptime path: []const u8, comptime Namespace: type, comptime ancestors:
 }
 
 fn keep(comptime Namespace: type, comptime ancestors: []const type) void {
-    if (comptime entered(Namespace, ancestors)) return;
+    // Where this stops, the walk has failed.
+    if (comptime ancestors.len == max_depth or entered(Namespace, ancestors)) return;
 
     const names = comptime declNames(Namespace) orelse &.{};
 
