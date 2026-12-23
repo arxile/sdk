@@ -33,9 +33,12 @@ pub const Answer = []const Step;
 
 pub const ParseError = error{InvalidScript} || Allocator.Error;
 
-/// How deep a script may nest. What it sends is written anew, and the writer
+/// How deep what a script sends may nest. It is written anew, and the writer
 /// of the standard library has room for so many levels.
 const max_depth: usize = 256;
+
+/// The levels that lie around it: the script, the answer, and the step.
+const around: usize = 3;
 
 /// A step as a script writes it.
 pub const Written = union(enum) {
@@ -52,7 +55,7 @@ pub const Written = union(enum) {
 /// or `{"fail": category}`, or `{"refuse": {"status": number, "body":
 /// string}}`. The result lives in `arena`.
 pub fn parse(arena: Allocator, text: []const u8) ParseError![]const Answer {
-    const shallow = protocol.wire.nestsWithin(arena, text, max_depth) catch |err| switch (err) {
+    const shallow = protocol.wire.nestsWithin(arena, text, around + max_depth) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidScript,
     };
@@ -228,9 +231,8 @@ test "a script nests as deep as what it sends can be written, and no deeper" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    // The script, the answer, and the step lie around what is sent.
-    const open: [max_depth - 3]u8 = @splat('[');
-    const close: [max_depth - 3]u8 = @splat(']');
+    const open: [max_depth]u8 = @splat('[');
+    const close: [max_depth]u8 = @splat(']');
 
     const script = try parse(arena.allocator(), "[[{\"send\":" ++ open ++ close ++ "}]]");
 
