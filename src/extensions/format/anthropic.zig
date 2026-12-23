@@ -253,6 +253,7 @@ const testing = std.testing;
 const ann = transcript.sample.ann;
 const bo = transcript.sample.bo;
 const asked = transcript.sample.asked;
+const began = transcript.sample.began;
 const said = transcript.sample.said;
 
 /// A turn of Bo that begins with a thought.
@@ -291,14 +292,8 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const turns = [_]effects.Request.Turn{ said(ann, "Hello."), said(bo, "Good mor") };
-
-    var cut = turns;
-
-    cut[1].incomplete = true;
-
-    const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(bo, &turns));
-    const open = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .prefill = true } }, asked(bo, &cut));
+    const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(bo, &.{said(bo, "Good mor")}));
+    const open = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .prefill = true } }, asked(bo, &.{began(bo, "Good mor")}));
 
     try testing.expectStringEndsWith(closed.body, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" ++
         transcript.closing ++ "\"}]}]}");

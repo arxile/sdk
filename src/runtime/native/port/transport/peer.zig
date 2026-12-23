@@ -134,52 +134,46 @@ pub const Peer = struct {
 
         peer.seen.body = try request.readerExpectNone(&body).allocRemaining(arena, .limited(64 << 10));
 
-        const w = &writer.interface;
-        const streaming = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
-        const end = "0\r\n\r\n";
-
         switch (behavior) {
             .drop => unreachable,
             .stream => {
-                try w.writeAll(streaming);
-                try chunk(w, one);
+                var streaming = try begin(&request, one);
+
                 try io.sleep(.fromMilliseconds(20), clock);
-                try chunk(w, two);
-                try w.writeAll(end);
-                try w.flush();
+                try streaming.writer.writeAll(two);
+                try streaming.end();
             },
             .say => |text| {
-                try w.writeAll(streaming);
-                try chunk(w, text);
-                try w.writeAll(end);
-                try w.flush();
+                var streaming = try begin(&request, text);
+
+                try streaming.end();
             },
             .stall => {
-                try w.writeAll(streaming);
-                try chunk(w, one);
+                _ = try begin(&request, one);
+
                 try io.sleep(.fromSeconds(60), clock);
             },
             .silent => try io.sleep(.fromSeconds(60), clock),
-            .refuse => {
-                try w.print("HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ncontent-length: {d}\r\n\r\n{s}", .{
-                    refusal.len,
-                    refusal,
-                });
-                try w.flush();
-            },
+            .refuse => try request.respond(refusal, .{ .status = .too_many_requests }),
             .redirect => {
-                try w.print("HTTP/1.1 302 Found\r\nlocation: {s}/elsewhere\r\ncontent-length: 0\r\n\r\n", .{peer.address});
-                try w.flush();
+                const elsewhere = try arena.print("{s}/elsewhere", .{peer.address});
+
+                try request.respond("", .{ .status = .found, .extra_headers = &.{.{ .name = "location", .value = elsewhere }} });
             },
-            .cut => {
-                try w.writeAll(streaming);
-                try chunk(w, one);
-            },
+            .cut => _ = try begin(&request, one),
         }
     }
 
-    fn chunk(w: *Io.Writer, data: []const u8) !void {
-        try w.print("{x}\r\n{s}\r\n", .{ data.len, data });
-        try w.flush();
+    /// Begins an answer in chunks, whose first is on its way. Without a
+    /// buffer each write is a chunk of its own.
+    fn begin(request: *std.http.Server.Request, first: []const u8) !std.http.BodyWriter {
+        var streaming = try request.respondStreaming(&.{}, .{ .respond_options = .{
+            .extra_headers = &.{.{ .name = "content-type", .value = "text/event-stream" }},
+        } });
+
+        try streaming.writer.writeAll(first);
+        try streaming.flush();
+
+        return streaming;
     }
 };

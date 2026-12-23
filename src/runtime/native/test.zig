@@ -12,6 +12,7 @@ const protocol = @import("protocol");
 
 const Peer = @import("port/transport/peer.zig").Peer;
 const Storage = @import("port/storage.zig").Storage;
+const Transport = @import("port/transport.zig").Transport;
 const runtime_zig = @import("runtime.zig");
 const serve = @import("serve.zig").serve;
 const transport = @import("port/transport/scripted.zig");
@@ -40,45 +41,44 @@ const Bench = struct {
     arena: std.heap.ArenaAllocator,
     runtime: Runtime,
 
-    fn init(gpa: Allocator, script: []const transport.Answer) Bench {
-        return .initWith(gpa, .{}, roomy_len, script);
-    }
+    /// What a test sets otherwise than the rest.
+    const Setup = struct {
+        gpa: Allocator = testing.allocator,
+        options: runtime_zig.Options = .{},
+        /// Null for one in memory that no test here fills.
+        storage: ?Storage = null,
+        /// Null for one that answers from `script`.
+        transport: ?Transport = null,
+        script: []const transport.Answer = &.{},
+        provider: runtime_zig.Provider = .{},
+    };
 
-    fn initWith(gpa: Allocator, options: runtime_zig.Options, storage_len: usize, script: []const transport.Answer) Bench {
-        return .initFor(gpa, options, storage_len, script, .{});
-    }
-
-    fn initFor(
-        gpa: Allocator,
-        options: runtime_zig.Options,
-        storage_len: usize,
-        script: []const transport.Answer,
-        provider: runtime_zig.Provider,
-    ) Bench {
-        return .initOver(gpa, options, .{ .memory = .init(gpa, storage_len) }, script, provider);
-    }
-
-    fn initOver(
-        gpa: Allocator,
-        options: runtime_zig.Options,
-        storage: Storage,
-        script: []const transport.Answer,
-        provider: runtime_zig.Provider,
-    ) Bench {
+    fn init(setup: Setup) Bench {
         return .{
             .arena = .init(testing.allocator),
-            .runtime = .init(gpa, testing.io, options, .{
+            .runtime = .init(setup.gpa, testing.io, setup.options, .{
                 .clock = .{ .stepping = began },
                 .entropy = .{ .seeded = .init(seed) },
-                .storage = storage,
-                .transport = .{ .scripted = .init(gpa, script) },
-            }, provider),
+                .storage = setup.storage orelse .{ .memory = .init(setup.gpa, roomy_len) },
+                .transport = setup.transport orelse .{ .scripted = .init(setup.gpa, setup.script) },
+            }, setup.provider),
         };
     }
 
     fn deinit(bench: *Bench) void {
         bench.runtime.deinit();
         bench.arena.deinit();
+    }
+
+    /// Serves a client that sends `asked`, and returns the lines it is
+    /// given until its generation has ended.
+    fn serveAsked(bench: *Bench) ![]const u8 {
+        var reader: std.Io.Reader = .fixed(asked);
+        var written: std.Io.Writer.Allocating = .init(bench.arena.allocator());
+
+        try serve(&bench.runtime, .operator, &reader, &written.writer);
+
+        return written.writer.buffered();
     }
 };
 
@@ -259,7 +259,7 @@ test "a streamed generation reaches each client as it may see it" {
         .{ .chunk = "den\":false,\"text\":\"Good morning.\"}}\n{\"input\":99}\n{\"finished\":{}}\n" },
     }};
 
-    var bench: Bench = .init(testing.allocator, &script);
+    var bench: Bench = .init(.{ .script = &script });
     defer bench.deinit();
 
     const arena = bench.arena.allocator();
@@ -352,7 +352,7 @@ test "a canceled generation keeps the text it received and none when none arrive
         &.{.hold},
     };
 
-    var bench: Bench = .init(testing.allocator, &script);
+    var bench: Bench = .init(.{ .script = &script });
     defer bench.deinit();
 
     const arena = bench.arena.allocator();
@@ -412,7 +412,7 @@ test "a generation that cannot go on fails by the kind of its fault" {
         .{ .category = "unavailable", .keeps = false },
     };
 
-    var bench: Bench = .init(testing.allocator, &script);
+    var bench: Bench = .init(.{ .script = &script });
     defer bench.deinit();
 
     const arena = bench.arena.allocator();
@@ -439,7 +439,7 @@ test "a generation that cannot go on fails by the kind of its fault" {
 }
 
 test "what is not a message is refused and changes nothing" {
-    var bench: Bench = .initWith(testing.allocator, .{ .line_len = 96 }, roomy_len, &.{});
+    var bench: Bench = .init(.{ .options = .{ .line_len = 96 } });
     defer bench.deinit();
 
     var operator: Client = try .open(&bench, .operator);
@@ -475,7 +475,7 @@ test "a stream is served a line to a message, and a line too long is passed over
         " \r\n" ++
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tree.read\",\"params\":{\"tree\":\"0193a5c0-7e11-7a2b-8f00-000000000000\"}}";
 
-    var bench: Bench = .init(testing.allocator, &.{});
+    var bench: Bench = .init(.{});
     defer bench.deinit();
 
     // The stream arrives in pieces that end anywhere.
@@ -507,7 +507,7 @@ test "a stream is served a line to a message, and a line too long is passed over
 }
 
 test "a stream whose client takes no more is served no longer" {
-    var bench: Bench = .init(testing.allocator, &.{});
+    var bench: Bench = .init(.{});
     defer bench.deinit();
 
     var reader: std.Io.Reader = .fixed(
@@ -530,7 +530,7 @@ test "the text before an answer that runs on without an item is kept" {
         .{ .chunk = "{\"delta\":{\"part\":0,\"hidden\":false,\"text\":\"Hi\"}}\n" ++ runaway },
     }};
 
-    var bench: Bench = .initWith(testing.allocator, .{ .pending_len = 32 }, roomy_len, &script);
+    var bench: Bench = .init(.{ .options = .{ .pending_len = 32 }, .script = &script });
     defer bench.deinit();
 
     const arena = bench.arena.allocator();
@@ -551,7 +551,7 @@ test "the text before an answer that runs on without an item is kept" {
 }
 
 test "a change that the storage does not take is refused, and no client hears of it" {
-    var bench: Bench = .initWith(testing.allocator, .{}, 16, &.{});
+    var bench: Bench = .init(.{ .storage = .{ .memory = .init(testing.allocator, 16) } });
     defer bench.deinit();
 
     const memory = &bench.runtime.ports.storage.memory;
@@ -592,7 +592,7 @@ test "a generation whose end the storage does not take is over, and leaves no no
         &.{ delta(0, false, "Good evening."), .{ .chunk = "{\"finished\":{}}\n" } },
     };
 
-    var bench: Bench = .init(testing.allocator, &script);
+    var bench: Bench = .init(.{ .script = &script });
     defer bench.deinit();
 
     const arena = bench.arena.allocator();
@@ -655,7 +655,7 @@ test "a tree outlives the runtime layer that made it" {
     var nodes: []const u8 = undefined;
 
     {
-        var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &script, .{});
+        var bench: Bench = .init(.{ .storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, .script = &script });
         defer bench.deinit();
 
         var operator: Client = try .open(&bench, .operator);
@@ -672,7 +672,7 @@ test "a tree outlives the runtime layer that made it" {
         nodes = try std.json.Stringify.valueAlloc(arena.allocator(), read, .{});
     }
 
-    var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &.{}, .{});
+    var bench: Bench = .init(.{ .storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") } });
     defer bench.deinit();
 
     var operator: Client = try .open(&bench, .operator);
@@ -715,7 +715,7 @@ test "a definition outlives the runtime layer, and its versions are told to the 
     var version: []const u8 = undefined;
 
     {
-        var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &.{}, .{});
+        var bench: Bench = .init(.{ .storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") } });
         defer bench.deinit();
 
         var operator: Client = try .open(&bench, .operator);
@@ -738,7 +738,7 @@ test "a definition outlives the runtime layer, and its versions are told to the 
         try testing.expectEqual(0, (try ann.lines()).len);
     }
 
-    var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &.{}, .{});
+    var bench: Bench = .init(.{ .storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") } });
     defer bench.deinit();
 
     var operator: Client = try .open(&bench, .operator);
@@ -776,7 +776,7 @@ test "a definition outlives the runtime layer, and its versions are told to the 
 }
 
 test "a version that the storage does not take is refused, and nobody hears of it" {
-    var bench: Bench = .init(testing.allocator, &.{});
+    var bench: Bench = .init(.{});
     defer bench.deinit();
 
     const memory = &bench.runtime.ports.storage.memory;
@@ -812,7 +812,7 @@ test "a tree that cannot be opened is refused by the reason" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &.{}, .{});
+    var bench: Bench = .init(.{ .storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") } });
     defer bench.deinit();
 
     const trees = bench.runtime.ports.storage.files.dirs.get(.trees);
@@ -843,7 +843,7 @@ test "a tree whose file takes no change and cannot be read again stays closed un
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var bench: Bench = .initOver(testing.allocator, .{}, .{ .files = try .init(testing.allocator, io, tmp.dir, "data") }, &.{}, .{});
+    var bench: Bench = .init(.{ .storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") } });
     defer bench.deinit();
 
     var operator: Client = try .open(&bench, .operator);
@@ -869,7 +869,7 @@ test "a tree whose file takes no change and cannot be read again stays closed un
 }
 
 test "a client that takes no more is closed, and the others go on" {
-    var bench: Bench = .init(testing.allocator, &.{});
+    var bench: Bench = .init(.{});
     defer bench.deinit();
 
     var operator: Client = try .open(&bench, .operator);
@@ -890,7 +890,7 @@ test "a client that takes no more is closed, and the others go on" {
 test "a command that meets a failed allocation is refused, and the state is as it was" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
 
-    var bench: Bench = .init(failing.allocator(), &.{});
+    var bench: Bench = .init(.{ .gpa = failing.allocator() });
     defer bench.deinit();
 
     var operator: Client = try .open(&bench, .operator);
@@ -920,7 +920,9 @@ const FailingRun = struct {
     failed: bool = false,
 
     fn allocator(faults: *FailingRun) Allocator {
-        return .{ .ptr = faults, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+        // Nothing grows in place, so that each growth is an allocation
+        // that can fail.
+        return .{ .ptr = faults, .vtable = &.{ .alloc = alloc, .resize = Allocator.noResize, .remap = Allocator.noRemap, .free = free } };
     }
 
     fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
@@ -940,18 +942,6 @@ const FailingRun = struct {
         }
 
         return faults.child.rawAlloc(len, alignment, ret_addr);
-    }
-
-    fn resize(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
-        const faults: *FailingRun = @ptrCast(@alignCast(context));
-
-        return faults.child.rawResize(memory, alignment, new_len, ret_addr);
-    }
-
-    fn remap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
-        const faults: *FailingRun = @ptrCast(@alignCast(context));
-
-        return faults.child.rawRemap(memory, alignment, new_len, ret_addr);
     }
 
     fn free(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
@@ -994,7 +984,7 @@ fn sweepAnswer(run: usize) !Tally {
     while (true) : (countdown += 1) {
         var faults: FailingRun = .{ .child = testing.allocator, .run = run };
 
-        var bench: Bench = .init(faults.allocator(), &script);
+        var bench: Bench = .init(.{ .gpa = faults.allocator(), .script = &script });
         defer bench.deinit();
 
         const arena = bench.arena.allocator();
@@ -1073,7 +1063,7 @@ test "a generation whose call cannot begin ends as an internal failure" {
     while (true) : (countdown += 1) {
         var faults: FailingRun = .{ .child = testing.allocator };
 
-        var bench: Bench = .init(faults.allocator(), &script);
+        var bench: Bench = .init(.{ .gpa = faults.allocator(), .script = &script });
         defer bench.deinit();
 
         const arena = bench.arena.allocator();
@@ -1158,7 +1148,7 @@ test "a generation in the format of a provider is read from its stream" {
         &.{.{ .refuse = .{ .status = 503, .body = "<html>" } }},
     };
 
-    var bench: Bench = .initFor(testing.allocator, .{}, roomy_len, &script, messages);
+    var bench: Bench = .init(.{ .script = &script, .provider = messages });
     defer bench.deinit();
 
     const arena = bench.arena.allocator();
@@ -1238,10 +1228,10 @@ test "a stream that ends ends its generation as the format of the provider says"
         &.{.{ .chunk = said ++ "data: {\"choices\":[{\"delta\":{\"content\":\" Sit" }},
     };
 
-    var bench: Bench = .initFor(testing.allocator, .{}, roomy_len, &script, .{
+    var bench: Bench = .init(.{ .script = &script, .provider = .{
         .format = extensions.chat_completions.format,
         .target = .{ .model = "a-model" },
-    });
+    } });
     defer bench.deinit();
 
     const arena = bench.arena.allocator();
@@ -1280,7 +1270,7 @@ test "an answer is read in the format its request was written in" {
         &.{ .{ .chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"Sit.\"},\"finish_reason\":\"stop\"}]}\n\n" }, .hold },
     };
 
-    var bench: Bench = .initFor(testing.allocator, .{}, roomy_len, &script, messages);
+    var bench: Bench = .init(.{ .script = &script, .provider = messages });
     defer bench.deinit();
 
     const arena = bench.arena.allocator();
@@ -1349,35 +1339,22 @@ const asked =
 ;
 
 test "a call beyond the bound of the host fails its generation as unavailable" {
-    const io = testing.io;
-
     // Nothing is called, so nobody need be at the address.
-    var runtime: Runtime = .init(testing.allocator, io, .{}, .{
-        .clock = .{ .stepping = began },
-        .entropy = .{ .seeded = .init(seed) },
-        .storage = .{ .memory = .init(testing.allocator, roomy_len) },
-        .transport = .{ .http = .init(testing.allocator, io, try .init("http://127.0.0.1:9", null, null), .{ .calls = 0 }) },
-    }, messages);
-    defer runtime.deinit();
+    var bench: Bench = .init(.{
+        .transport = .{ .http = .init(testing.allocator, testing.io, try .init("http://127.0.0.1:9", null, null), .{ .calls = 0 }) },
+        .provider = messages,
+    });
+    defer bench.deinit();
 
-    var reader: std.Io.Reader = .fixed(asked);
-
-    var written: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer written.deinit();
-
-    try serve(&runtime, .operator, &reader, &written.writer);
-
-    const lines = written.writer.buffered();
+    const lines = try bench.serveAsked();
 
     try testing.expect(std.mem.find(u8, lines, "\"id\":4,\"result\":{\"generation\":") != null);
     try testing.expect(std.mem.find(u8, lines, "\"method\":\"generation.failed\"") != null);
     try testing.expect(std.mem.find(u8, lines, "\"category\":\"unavailable\"") != null);
-    try testing.expectEqual(0, runtime.calls.count());
+    try testing.expectEqual(0, bench.runtime.calls.count());
 }
 
 test "a call that would leave its endpoint fails its generation as internal, and nothing is sent" {
-    const io = testing.io;
-
     const Straying = struct {
         fn encode(
             arena: Allocator,
@@ -1397,27 +1374,18 @@ test "a call that would leave its endpoint fails its generation as internal, and
     provider.format.encode = Straying.encode;
 
     // Nothing is called, so nobody need be at the address.
-    var runtime: Runtime = .init(testing.allocator, io, .{}, .{
-        .clock = .{ .stepping = began },
-        .entropy = .{ .seeded = .init(seed) },
-        .storage = .{ .memory = .init(testing.allocator, roomy_len) },
-        .transport = .{ .http = .init(testing.allocator, io, try .init("http://127.0.0.1:9", "secret", null), .{}) },
-    }, provider);
-    defer runtime.deinit();
+    var bench: Bench = .init(.{
+        .transport = .{ .http = .init(testing.allocator, testing.io, try .init("http://127.0.0.1:9", "secret", null), .{}) },
+        .provider = provider,
+    });
+    defer bench.deinit();
 
-    var reader: std.Io.Reader = .fixed(asked);
-
-    var written: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer written.deinit();
-
-    try serve(&runtime, .operator, &reader, &written.writer);
-
-    const lines = written.writer.buffered();
+    const lines = try bench.serveAsked();
 
     try testing.expect(std.mem.find(u8, lines, "\"id\":4,\"result\":{\"generation\":") != null);
     try testing.expect(std.mem.find(u8, lines, "\"category\":\"internal\"") != null);
-    try testing.expectEqual(0, runtime.calls.count());
-    try testing.expect(!runtime.calling());
+    try testing.expectEqual(0, bench.runtime.calls.count());
+    try testing.expect(!bench.runtime.calling());
 }
 
 test "a generation is carried to a provider over HTTP and back" {
@@ -1428,26 +1396,17 @@ test "a generation is carried to a provider over HTTP and back" {
     try peer.start(io, &.{.{ .say = spoken("end_turn") }});
     defer peer.deinit();
 
-    var runtime: Runtime = .init(testing.allocator, io, .{}, .{
-        .clock = .{ .stepping = began },
-        .entropy = .{ .seeded = .init(seed) },
-        .storage = .{ .memory = .init(testing.allocator, roomy_len) },
+    var bench: Bench = .init(.{
         .transport = .{ .http = .init(testing.allocator, io, try .init(peer.address, "secret", null), .{
             .silence = .fromSeconds(5),
         }) },
-    }, messages);
-    defer runtime.deinit();
-
-    var reader: std.Io.Reader = .fixed(asked);
-
-    var written: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer written.deinit();
+        .provider = messages,
+    });
+    defer bench.deinit();
 
     // The stream of the client ends with the command that starts the
     // generation, and the client is served until its answer has arrived.
-    try serve(&runtime, .operator, &reader, &written.writer);
-
-    const lines = written.writer.buffered();
+    const lines = try bench.serveAsked();
 
     try testing.expect(std.mem.find(u8, lines, "\"id\":4,\"result\":{\"generation\":") != null);
     try testing.expect(std.mem.find(u8, lines, "\"text\":\"She is early.\"") != null);

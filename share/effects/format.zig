@@ -524,50 +524,42 @@ test "the items before what is too long to keep stand" {
 }
 
 test "a stream that cannot keep what a chunk leaves hands out its items, and changes nothing before that" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
     // More than the stream holds after its first chunk, so that keeping it
     // takes memory.
     const rest: [256]u8 = @splat('w');
 
-    var index: usize = 0;
-    var failed: usize = 0;
+    const attempt = struct {
+        fn attempt(gpa: Allocator, tail: []const u8) !void {
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
 
-    while (true) : (index += 1) {
-        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = index });
-        var stream: Stream = .{};
-        defer stream.deinit(failing.allocator());
+            var stream: Stream = .{};
+            defer stream.deinit(gpa);
 
-        const first = try stream.next(failing.allocator(), arena.allocator(), Lines.format, "on", 1024);
+            const first = try stream.next(gpa, arena.allocator(), Lines.format, "on", 1024);
 
-        if (first.fault) |fault| {
-            try testing.expectEqual(.out_of_memory, fault);
-            try testing.expectEqual(0, stream.held.items.len);
+            if (first.fault) |fault| {
+                try testing.expectEqual(.out_of_memory, fault);
+                try testing.expectEqual(0, stream.held.items.len);
 
-            failed += 1;
+                return error.OutOfMemory;
+            }
 
-            continue;
+            const second = try stream.next(gpa, arena.allocator(), Lines.format, tail, 1024);
+
+            try testing.expectEqual(1, second.items.len);
+            try testing.expectEqualStrings("one", second.items[0].delta.text);
+
+            if (second.fault) |fault| {
+                try testing.expectEqual(.out_of_memory, fault);
+                try testing.expectEqualStrings("on", stream.held.items);
+
+                return error.OutOfMemory;
+            }
+
+            try testing.expectEqualStrings(tail[2..], stream.held.items);
         }
+    }.attempt;
 
-        const second = try stream.next(failing.allocator(), arena.allocator(), Lines.format, "e\n" ++ rest, 1024);
-
-        try testing.expectEqual(1, second.items.len);
-        try testing.expectEqualStrings("one", second.items[0].delta.text);
-
-        if (second.fault) |fault| {
-            try testing.expectEqual(.out_of_memory, fault);
-            try testing.expectEqualStrings("on", stream.held.items);
-
-            failed += 1;
-
-            continue;
-        }
-
-        try testing.expectEqualStrings(&rest, stream.held.items);
-
-        break;
-    }
-
-    try testing.expectEqual(2, failed);
+    try testing.checkAllAllocationFailures(testing.allocator, attempt, .{"e\n" ++ rest});
 }

@@ -262,6 +262,11 @@ pub const sample = if (@import("builtin").is_test) struct {
         return .{ .author = author, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
     }
 
+    /// As `said`, and cut short after it.
+    pub fn began(author: effects.ParticipantId, comptime text: []const u8) Turn {
+        return .{ .author = author, .name = "", .incomplete = true, .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
+    }
+
     pub fn asked(speaker: effects.ParticipantId, turns: []const Turn) Generate {
         return .{ .generation = .{ .bytes = @splat(0x9e) }, .speaker = speaker, .reply = 512, .transcript = turns };
     }
@@ -273,6 +278,7 @@ const ann = sample.ann;
 const bo = sample.bo;
 const cy: effects.ParticipantId = .{ .bytes = @splat(0xc7) };
 const asked = sample.asked;
+const began = sample.began;
 const said = sample.said;
 
 /// A turn of Bo that begins with a thought.
@@ -280,6 +286,9 @@ const thoughtful: Turn = .{ .author = bo, .name = "Bo", .parts = &.{
     .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "She is early." } },
     .{ .visibility = .all, .content = .{ .text = "Good morning." } },
 } };
+
+/// A turn of Bo that is a thought and nothing else.
+const silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
 
 /// A turn of Ann that whispers to Bo.
 const whispered: Turn = .{ .author = ann, .name = "Ann", .parts = &.{
@@ -358,14 +367,10 @@ test "what the measure adds to a request is the longest turn that the format add
     // Each request below gets one added turn and no second, and none
     // costs more than the measure adds; the turn that asks to continue
     // costs just that.
-    var cut = said(bo, "Good mor");
-
-    cut.incomplete = true;
-
     const added = [_]struct { []const Turn, []const u8 }{
         .{ &.{}, opening },
         .{ &.{said(bo, "Good morning.")}, closing },
-        .{ &.{cut}, continuing },
+        .{ &.{began(bo, "Good mor")}, continuing },
     };
 
     var most: u32 = 0;
@@ -392,8 +397,6 @@ test "a turn of which a call carries nothing forms no message" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
-
     const made = try messages(arena.allocator(), .{}, asked(bo, &.{
         said(ann, "Hello."),
         silent,
@@ -409,8 +412,6 @@ test "a turn of which a call carries nothing forms no message" {
 test "a request that would hold no message is opened with one" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-
-    const silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
 
     for ([_][]const Turn{ &.{}, &.{silent}, &.{ said(ann, ""), silent } }) |turns| {
         for ([_]bool{ false, true }) |prefill| {
@@ -455,15 +456,7 @@ test "a blank text forms no message, and goes on in a reply cut short" {
     for ([_][]const u8{ "\u{200b}", "\u{feff}", "\u{180e}", "\xff", " a " }) |text| try testing.expect(!blank(text));
 
     // Between two pieces of one reply a blank text is what parts them.
-    var cut = said(bo, "Good");
-
-    cut.incomplete = true;
-
-    var gap = said(bo, " ");
-
-    gap.incomplete = true;
-
-    const joined = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ cut, gap, said(bo, "morning.") }));
+    const joined = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ began(bo, "Good"), began(bo, " "), said(bo, "morning.") }));
 
     try expectTexts(&.{"Good morning."}, joined[0]);
 
@@ -505,10 +498,7 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
     }
 
     // A reply that was cut short is asked to go on, and no new one.
-    var cut = turns;
-
-    cut[1].incomplete = true;
-
+    const cut = [_]Turn{ turns[0], began(bo, "Good mor \n") };
     const resumed = try messages(arena.allocator(), .{}, asked(bo, &cut));
 
     try expectTexts(&.{"Good mor \n"}, resumed[1]);
@@ -526,7 +516,6 @@ test "a request that ends with a reply of the speaker is closed, unless the endp
 
     // The cut reply is the one that the last text is of, whatever follows
     // it without a text of its own.
-    const silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
     const trailed = try messages(arena.allocator(), .{}, asked(bo, &.{ cut[0], cut[1], silent }));
 
     try expectTexts(&.{continuing}, trailed[2]);
@@ -539,9 +528,7 @@ test "a turn that continues a reply cut short goes on in its text" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    var cut = said(bo, "Good mor");
-
-    cut.incomplete = true;
+    const cut = began(bo, "Good mor");
 
     // The second part of the continuation is a text of its own.
     const rest: Turn = .{ .author = bo, .name = "Bo", .parts = &.{
@@ -550,17 +537,13 @@ test "a turn that continues a reply cut short goes on in its text" {
         .{ .visibility = .all, .content = .{ .text = "You are early." } },
     } };
 
-    var again = said(bo, ", Ann.");
-
-    again.incomplete = true;
-
     const joined = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ said(ann, "Hello."), cut, rest }));
 
     try testing.expectEqual(3, joined.len);
     try expectTexts(&.{ "Good morning", "You are early." }, joined[1]);
 
     // A reply cut twice goes on twice.
-    const twice = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ cut, again, said(bo, " Sit.") }));
+    const twice = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ cut, began(bo, ", Ann."), said(bo, " Sit.") }));
 
     try expectTexts(&.{"Good mor, Ann. Sit."}, twice[0]);
 
@@ -570,11 +553,11 @@ test "a turn that continues a reply cut short goes on in its text" {
 
     try expectTexts(&.{ "Good morning.", "Sit." }, whole[0]);
 
-    var silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
+    var unspoken = silent;
 
-    silent.incomplete = true;
+    unspoken.incomplete = true;
 
-    const apart = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ cut, said(ann, "Yes?"), said(bo, "Hm."), silent, said(bo, "Sit.") }));
+    const apart = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ cut, said(ann, "Yes?"), said(bo, "Hm."), unspoken, said(bo, "Sit.") }));
 
     try testing.expectEqual(4, apart.len);
     try expectTexts(&.{"Good mor"}, apart[0]);

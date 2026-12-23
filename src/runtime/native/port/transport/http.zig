@@ -788,6 +788,8 @@ test "a call of every format that ships is one that may begin" {
     const speaker: effects.ParticipantId = .{ .bytes = @splat(1) };
 
     for (std.enums.values(extensions.Dialect)) |dialect| {
+        errdefer std.debug.print("the call of `{t}` would not begin\n", .{dialect});
+
         const call = try dialect.format().encode(arena.allocator(), .{ .model = "../a model\r\n" }, .{
             .generation = Bench.generation,
             .speaker = speaker,
@@ -795,11 +797,7 @@ test "a call of every format that ships is one that may begin" {
             .transcript = &.{},
         });
 
-        testing.expect(sound(call, call.key)) catch |err| {
-            std.debug.print("the call of `{t}` would not begin\n", .{dialect});
-
-            return err;
-        };
+        try testing.expect(sound(call, call.key));
     }
 }
 

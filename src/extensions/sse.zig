@@ -304,26 +304,6 @@ const stream = ": a comment\n" ++
     "data:  two spaces\n" ++
     "\n";
 
-fn expectStream(items: []const Item) !void {
-    const expected = [_]struct { bool, []const u8 }{
-        .{ true, "message_start" },
-        .{ false, "{\"type\":\"message_start\"}" },
-        .{ false, "first\nsecond" },
-        .{ true, "ping" },
-        .{ false, "" },
-        .{ false, " two spaces" },
-    };
-
-    try testing.expectEqual(expected.len, items.len);
-
-    for (expected, items) |one, item| {
-        const hidden, const text = one;
-
-        try testing.expectEqual(hidden, item.delta.hidden);
-        try testing.expectEqualStrings(text, item.delta.text);
-    }
-}
-
 test "a stream is read into its events" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -336,17 +316,17 @@ test "a stream is read into its events" {
     try testing.expectEqualStrings("ping", events[2].name);
     try testing.expectEqualStrings("", events[2].data);
     try testing.expectEqualStrings(" two spaces", events[3].data);
-
-    try expectStream(try check.read(arena.allocator(), echo, &.{stream}));
 }
 
 test "a stream cut anywhere is read into the same events" {
-    for (0..stream.len + 1) |cut| {
-        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-        defer arena.deinit();
-
-        try expectStream(try check.read(arena.allocator(), echo, &.{ stream[0..cut], stream[cut..] }));
-    }
+    try check.expectItems(echo, &.{
+        .{ .delta = .{ .part = 0, .hidden = true, .text = "message_start" } },
+        .{ .delta = .{ .part = 0, .hidden = false, .text = "{\"type\":\"message_start\"}" } },
+        .{ .delta = .{ .part = 0, .hidden = false, .text = "first\nsecond" } },
+        .{ .delta = .{ .part = 0, .hidden = true, .text = "ping" } },
+        .{ .delta = .{ .part = 0, .hidden = false, .text = "" } },
+        .{ .delta = .{ .part = 0, .hidden = false, .text = " two spaces" } },
+    }, stream);
 }
 
 test "an event without data is dropped, and its name with it" {
@@ -404,15 +384,10 @@ test "the mark that may begin a stream is passed over, and a part of it is text"
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const marked = "\xef\xbb\xbfdata: a\n\ndata: b\n\n";
-
-    for (0..marked.len + 1) |cut| {
-        const items = try check.read(arena.allocator(), echo, &.{ marked[0..cut], marked[cut..] });
-
-        try testing.expectEqual(2, items.len);
-        try testing.expectEqualStrings("a", items[0].delta.text);
-        try testing.expectEqualStrings("b", items[1].delta.text);
-    }
+    try check.expectItems(echo, &.{
+        .{ .delta = .{ .part = 0, .hidden = false, .text = "a" } },
+        .{ .delta = .{ .part = 0, .hidden = false, .text = "b" } },
+    }, "\xef\xbb\xbfdata: a\n\ndata: b\n\n");
 
     // The field of the first line is not `data` then, and a mark anywhere
     // but at the start is text too.
@@ -423,25 +398,17 @@ test "the mark that may begin a stream is passed over, and a part of it is text"
 }
 
 test "a stream that ends its lines with a carriage return alone loses no event" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const items = try check.read(arena.allocator(), echo, &.{ "data: a\r\rdata: ", "b\r", "\r" });
-
-    try testing.expectEqual(2, items.len);
-    try testing.expectEqualStrings("a", items[0].delta.text);
-    try testing.expectEqualStrings("b", items[1].delta.text);
+    try check.expectItems(echo, &.{
+        .{ .delta = .{ .part = 0, .hidden = false, .text = "a" } },
+        .{ .delta = .{ .part = 0, .hidden = false, .text = "b" } },
+    }, "data: a\r\rdata: b\r\r");
 }
 
 test "nothing is read after the event that ends an answer" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const items = try check.read(arena.allocator(), echo, &.{ "data: a\n\nevent: end\ndata: x\n\ndata: b\n\n", "data: c\n\n" });
-
-    try testing.expectEqual(2, items.len);
-    try testing.expectEqualStrings("a", items[0].delta.text);
-    try testing.expectEqual(.finished, items[1]);
+    try check.expectItems(echo, &.{
+        .{ .delta = .{ .part = 0, .hidden = false, .text = "a" } },
+        .finished,
+    }, "data: a\n\nevent: end\ndata: x\n\ndata: b\n\ndata: c\n\n");
 }
 
 test "the end of a stream ends an answer by what the format remembers, and drops an event it cut short" {
