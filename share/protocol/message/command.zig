@@ -269,8 +269,9 @@ pub const Reply = union(Name) {
             versions: u64,
         };
 
-        /// A definition that `definition.read` would refuse, with the code
-        /// of the refusal.
+        /// A definition whose versions cannot be told, with the code that a
+        /// command on it answers. A body that is damaged is found when its
+        /// version is read.
         pub const Unreadable = struct {
             definition: id.DefinitionId,
             code: failure.Code,

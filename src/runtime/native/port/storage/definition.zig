@@ -36,36 +36,56 @@ pub const Step = struct {
     }
 };
 
-/// The kind of a body, which is all that is read of it.
-const Tag = struct {
+/// What is read of a line that nobody asked the body of. The reading ends
+/// at the kind, which a body begins with, so that a long history of long
+/// bodies takes little more than finding its lines. What is wrong with the
+/// rest of a body shows when its version is read.
+const Head = struct {
+    label: Label,
     kind: Kind,
 
-    pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!Tag {
-        if (try source.next() != .object_begin) return error.UnexpectedToken;
+    fn read(arena: Allocator, line: []const u8) ReadError!Head {
+        var scanner: std.json.Scanner = .initCompleteInput(arena, line);
 
-        const kind = std.meta.stringToEnum(Kind, switch (try source.nextAllocMax(allocator, .alloc_if_needed, options.max_value_len.?)) {
-            .string, .allocated_string => |name| name,
-            else => return error.UnexpectedToken,
-        }) orelse return error.UnknownField;
-
-        try source.skipValue();
-
-        if (try source.next() != .object_end) return error.UnexpectedToken;
-
-        return .{ .kind = kind };
+        return take(arena, &scanner) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Damaged,
+        };
     }
-};
 
-/// What is read of a line that nobody asked the body of.
-const Head = struct {
-    id: VersionId,
-    parent: ?VersionId,
-    created: i64,
-    name: []const u8,
-    body: Tag,
+    fn take(arena: Allocator, scanner: *std.json.Scanner) std.json.ParseError(std.json.Scanner)!Head {
+        const info = @typeInfo(Label).@"struct";
 
-    fn label(head: Head) Label {
-        return .{ .id = head.id, .parent = head.parent, .created = head.created, .name = head.name };
+        if (try scanner.next() != .object_begin) return error.UnexpectedToken;
+
+        var label: Label = undefined;
+
+        // A version is written with the members of its label first.
+        inline for (info.field_names, info.field_types) |name, Field| {
+            if (!std.mem.eql(u8, name, try member(arena, scanner))) return error.UnexpectedToken;
+
+            // The name outlives the line.
+            @field(label, name) = try std.json.innerParse(Field, arena, scanner, .{
+                .allocate = .alloc_always,
+                .max_value_len = scanner.input.len,
+            });
+        }
+
+        while (!std.mem.eql(u8, "body", try member(arena, scanner))) try scanner.skipValue();
+
+        if (try scanner.next() != .object_begin) return error.UnexpectedToken;
+
+        const kind = std.meta.stringToEnum(Kind, try member(arena, scanner)) orelse return error.UnexpectedToken;
+
+        return .{ .label = label, .kind = kind };
+    }
+
+    /// The name of the next member of an object, which has one.
+    fn member(arena: Allocator, scanner: *std.json.Scanner) std.json.ParseError(std.json.Scanner)![]const u8 {
+        return switch (try scanner.nextAlloc(arena, .alloc_if_needed)) {
+            .string, .allocated_string => |name| name,
+            else => error.UnexpectedToken,
+        };
     }
 };
 
@@ -101,21 +121,18 @@ pub const Index = struct {
         try form.expect(arena, lines);
 
         while (try lines.next()) |line| {
-            // The name outlives the line.
-            const head = try log_zig.parse(Head, arena, line, .{ .allocate = .alloc_always, .ignore_unknown_fields = true });
+            const head = try Head.read(arena, line);
 
-            const label = head.label();
+            if (kind == null) kind = head.kind;
+            if (head.kind != kind or !log_zig.legible(head.label)) return error.Damaged;
+            if ((try seen.getOrPut(arena, head.label.id)).found_existing) return error.Damaged;
 
-            if (kind == null) kind = head.body.kind;
-            if (head.body.kind != kind or !log_zig.legible(label)) return error.Damaged;
-            if ((try seen.getOrPut(arena, head.id)).found_existing) return error.Damaged;
-
-            try labels.append(arena, label);
+            try labels.append(arena, head.label);
 
             const wanted = switch (index.wanted) {
                 .none => false,
                 .latest => true,
-                .one => |id| head.id.eql(id),
+                .one => |id| head.label.id.eql(id),
             };
 
             if (wanted) {
@@ -155,9 +172,9 @@ pub const Without = struct {
 fn holds(scratch: *std.heap.ArenaAllocator, line: []const u8, version: VersionId) ReadError!bool {
     _ = scratch.reset(.{ .retain_with_limit = log_zig.retained_len });
 
-    const head = try log_zig.parse(Head, scratch.allocator(), line, .{ .ignore_unknown_fields = true });
+    const head = try Head.read(scratch.allocator(), line);
 
-    return head.id.eql(version);
+    return head.label.id.eql(version);
 }
 
 /// A version of the current form, a line to each kind of body. Files hold
@@ -266,6 +283,18 @@ test "the index names each version and the kind they share" {
         try testing.expectEqualStrings("Бо", found.labels[1].name);
         try testing.expectEqual(one, found.labels[1].parent.?);
     }
+}
+
+test "a body is read when its version is wanted, and then has to be whole" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const torn = opening ++ first[0 .. first.len - 9] ++ "\n" ++ second;
+    const found, _ = try read(arena.allocator(), .none, torn);
+
+    try testing.expectEqual(2, found.labels.len);
+    try testing.expectEqual(two, (try read(arena.allocator(), .latest, torn))[0].version.?.id);
+    try testing.expectError(error.Damaged, read(arena.allocator(), .{ .one = one }, torn));
 }
 
 test "a log without a version is the rest of it" {
