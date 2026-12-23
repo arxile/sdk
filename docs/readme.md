@@ -28,7 +28,7 @@ build check      # compile everything without running it
 build --release  # an optimized build that keeps its safety checks
 ```
 
-Without Nix, `zig build -p build --cache-dir build/cache` does what `build` does.
+Without Nix, `zig build -p build --cache-dir build/cache --test-timeout 60s` does what `build` does. A test that runs for longer than a minute is ended and fails.
 
 ## Command-line client
 
