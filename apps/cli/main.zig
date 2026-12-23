@@ -201,8 +201,8 @@ fn storage(init: std.process.Init, arguments: Arguments) native.storage.Storage 
     const path = arguments.data orelse return .{ .memory = .init(init.gpa, storage_len) };
 
     const files = native.storage.Files.init(init.gpa, init.io, .cwd(), path) catch |err| switch (err) {
-        error.InUse => std.process.fatal("another process keeps its trees in {s}", .{path}),
-        else => std.process.fatal("cannot keep the trees in {s}: {t}", .{ path, err }),
+        error.InUse => std.process.fatal("another process keeps its trees in {q}", .{path}),
+        else => std.process.fatal("cannot keep the trees in {q}: {t}", .{ path, err }),
     };
 
     return .{ .files = files };
@@ -216,7 +216,7 @@ fn transport(init: std.process.Init, arguments: Arguments) std.mem.Allocator.Err
         const key: ?[]const u8 = if (arguments.key_env) |variable| key: {
             const held = init.environ_map.get(variable) orelse "";
 
-            if (held.len == 0) std.process.fatal("the variable {s} holds no key", .{variable});
+            if (held.len == 0) std.process.fatal("the variable {q} holds no key", .{variable});
 
             break :key held;
         } else null;
@@ -225,8 +225,8 @@ fn transport(init: std.process.Init, arguments: Arguments) std.mem.Allocator.Err
             // The address is not repeated: what is wrong with it may be a
             // password written into it.
             error.InvalidAddress => std.process.fatal("{t} takes an address such as https://host/path", .{Flag.@"--endpoint"}),
-            error.PlainAddress => std.process.fatal("{s} is plain HTTP to another machine; use https", .{address}),
-            error.InvalidKey => std.process.fatal("the variable {s} holds what is no key, such as the end of a line", .{
+            error.PlainAddress => std.process.fatal("{q} is plain HTTP to another machine; use https", .{address}),
+            error.InvalidKey => std.process.fatal("the variable {q} holds what is no key, such as the end of a line", .{
                 arguments.key_env.?,
             }),
             // The value is not repeated: a header written out whole holds
@@ -239,11 +239,11 @@ fn transport(init: std.process.Init, arguments: Arguments) std.mem.Allocator.Err
 
     const script: []const native.transport.scripted.Answer = if (arguments.script) |path| script: {
         const text = std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(script_len)) catch |err|
-            std.process.fatal("cannot read the script {s}: {t}", .{ path, err });
+            std.process.fatal("cannot read the script {q}: {t}", .{ path, err });
 
         break :script native.transport.scripted.parse(arena, text) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.InvalidScript => std.process.fatal("{s} is not a script", .{path}),
+            error.InvalidScript => std.process.fatal("{q} is not a script", .{path}),
         };
     } else &.{};
 
