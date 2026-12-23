@@ -120,13 +120,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run the tests, the scenarios, the purity check, and the format check");
     const check_step = b.step("check", "Compile everything without running or installing it");
 
-    const Tested = struct { name: []const u8, module: *std.Build.Module };
-
-    const tested = [_]Tested{
-        .{ .name = "protocol", .module = native.protocol },
-        .{ .name = "effects", .module = native.effects },
-        .{ .name = "kernel", .module = native.kernel },
-        .{ .name = "extensions", .module = native.extensions },
+    const tested = native.imports() ++ [_]std.Build.Module.Import{
         .{ .name = "runtime", .module = runtime },
         .{ .name = "cli", .module = cli.root_module },
     };
@@ -201,7 +195,7 @@ fn addScenarios(b: *std.Build, test_step: *std.Build.Step, cli: *std.Build.Step.
 
         run.setName(b.fmt("scenario {s}", .{entry.name}));
         run.addArgs(&.{ "--time", "1700000000000", "--seed", "1", "--script" });
-        run.addFileArg(session.path(b, "script.json"));
+        run.addFileArg2(session.path(b, "script.json"), .{});
         run.setStdIn(.{ .lazy_path = session.path(b, "input.jsonl") });
         run.addCheck(.{ .expect_stdout_snapshot = session.path(b, "output.jsonl") });
         run.expectExitCode(0);

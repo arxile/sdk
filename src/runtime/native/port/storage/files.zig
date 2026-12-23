@@ -387,7 +387,7 @@ fn openMade(io: Io, parent: Io.Dir, path: []const u8) Files.InitError!Io.Dir {
 /// Returns once the disk holds the names in a directory. Windows has no
 /// call for it, and its file system keeps a journal of them.
 fn settleDir(io: Io, dir: Io.Dir) Io.File.SyncError!void {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.target.os.tag == .windows) return;
 
     return settle(io, .{ .handle = dir.handle, .flags = .{ .nonblocking = false } });
 }
@@ -397,7 +397,7 @@ fn settleDir(io: Io, dir: Io.Dir) Io.File.SyncError!void {
 /// of its own empties it onto the disk. A file system may lack that call,
 /// and then `fsync` is all it has.
 fn settle(io: Io, file: Io.File) Io.File.SyncError!void {
-    if (comptime builtin.os.tag.isDarwin()) {
+    if (builtin.target.os.tag.isDarwin()) {
         while (true) switch (std.posix.errno(std.c.fcntl(file.handle, std.c.F.FULLFSYNC, @as(c_int, 0)))) {
             .SUCCESS => return,
             .INTR => continue,
