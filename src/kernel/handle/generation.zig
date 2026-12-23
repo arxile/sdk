@@ -174,6 +174,15 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
         return finish(step, running, .{ .failed = .invalid_response });
     }
 
+    // A receiver that does not see the hidden parts counts only the open
+    // ones, as it will find them in the node. They are counted before the
+    // list makes room, since it may move and leave `parts` behind.
+    var open_before: u32 = 0;
+
+    for (parts[0..delta.part]) |part| {
+        if (!part.hidden) open_before += 1;
+    }
+
     // The text of a part that opens.
     var first: std.ArrayList(u8) = .empty;
     errdefer first.deinit(gpa);
@@ -183,14 +192,6 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
         try first.appendSlice(gpa, delta.text);
     } else {
         try running.parts.items[delta.part].text.ensureUnusedCapacity(gpa, delta.text.len);
-    }
-
-    // A receiver that does not see the hidden parts counts only the open
-    // ones, as it will find them in the node.
-    var open_before: u32 = 0;
-
-    for (parts[0..delta.part]) |part| {
-        if (!part.hidden) open_before += 1;
     }
 
     try step.emitDelta(running.tree, .{

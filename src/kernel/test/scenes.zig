@@ -400,6 +400,25 @@ test "a streamed generation reaches each receiver as it may see it" {
     try testing.expectEqual(for_operator.id, try bench.head(scene));
 }
 
+test "the number of a part that opens counts the open ones before it" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+    const generation = try scene.generate(&bench, scene.bo);
+
+    // Enough of them that the list of the parts moves while it grows.
+    for (0..12) |open_before| {
+        const part: u32 = @intCast(2 * open_before);
+
+        _ = try bench.report(generation, delta(part, .hidden, "Well."));
+
+        const speech = try bench.report(generation, delta(part + 1, .open, "So,"));
+
+        try testing.expectEqual(open_before, (try first(speech, ann_side, .@"generation.delta")).part);
+    }
+}
+
 test "the request for a generation carries the path as the speaker sees it" {
     var bench: Bench = .init();
     defer bench.deinit();
