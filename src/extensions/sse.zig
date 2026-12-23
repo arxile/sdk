@@ -304,21 +304,7 @@ const stream = ": a comment\n" ++
     "data:  two spaces\n" ++
     "\n";
 
-test "a stream is read into its events" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-
-    const events = try parse(arena.allocator(), stream);
-
-    try testing.expectEqual(4, events.len);
-    try testing.expectEqualStrings("message_start", events[0].name);
-    try testing.expectEqualStrings("first\nsecond", events[1].data);
-    try testing.expectEqualStrings("ping", events[2].name);
-    try testing.expectEqualStrings("", events[2].data);
-    try testing.expectEqualStrings(" two spaces", events[3].data);
-}
-
-test "a stream cut anywhere is read into the same events" {
+test "a stream is read into its events, cut anywhere" {
     try check.expectItems(echo, &.{
         .{ .delta = .{ .part = 0, .hidden = true, .text = "message_start" } },
         .{ .delta = .{ .part = 0, .hidden = false, .text = "{\"type\":\"message_start\"}" } },

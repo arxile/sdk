@@ -699,4 +699,14 @@ test "a file that cannot be read is told apart from the others and stays as it i
     const kept = try trees.readFileAlloc(io, "12121212-1212-1212-1212-121212121212.jsonl", arena.allocator(), .limited(1 << 10));
 
     try testing.expectEqualStrings(damaged, kept);
+
+    // Nor does a definition that cannot be read cost the list the others.
+    try storage.change(adding(older, "Tall."));
+    try storage.files.dirs.get(.definitions).writeFile(io, .{ .sub_path = "12121212-1212-1212-1212-121212121212.jsonl", .data = damaged });
+
+    const defined = try storage.definitions(arena.allocator());
+
+    try testing.expectEqual(1, defined.definitions.len);
+    try testing.expectEqual(1, defined.unreadable.len);
+    try testing.expectEqual(.damaged, defined.unreadable[0].code);
 }

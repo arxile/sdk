@@ -190,6 +190,21 @@ pub const Scene = struct {
         } };
     }
 
+    /// Bo thinks, and says something else, at the head.
+    fn boGreets(scene: Scene, bench: *Bench) !NodeId {
+        const greeted = try bench.reply(operator, .{ .@"node.append" = .{
+            .chat = scene.chat,
+            .expect = try bench.head(scene),
+            .author = scene.bo,
+            .parts = &.{
+                .{ .visibility = .{ .only = &.{scene.bo} }, .content = .{ .text = "She is early." } },
+                .{ .visibility = .all, .content = .{ .text = "Good morning." } },
+            },
+        } });
+
+        return greeted.@"node.append".node;
+    }
+
     /// Ann says `text` at the head.
     pub fn annSays(scene: Scene, bench: *Bench, comptime text: []const u8) !NodeId {
         const said = try bench.reply(ann_side, scene.say(try bench.head(scene), scene.ann, text));
@@ -314,15 +329,7 @@ test "a participant writes as itself and reads its projection" {
 
     try testing.expectEqual(.forbidden, forged.code);
 
-    _ = try bench.reply(operator, .{ .@"node.append" = .{
-        .chat = scene.chat,
-        .expect = said,
-        .author = scene.bo,
-        .parts = &.{
-            .{ .visibility = .{ .only = &.{scene.bo} }, .content = .{ .text = "She is early." } },
-            .{ .visibility = .all, .content = .{ .text = "Good morning." } },
-        },
-    } });
+    _ = try scene.boGreets(&bench);
 
     const read: Command = .{ .@"chat.read" = .{ .chat = scene.chat, .limit = 10 } };
     const for_operator = (try bench.reply(operator, read)).@"chat.read".nodes;
@@ -424,17 +431,9 @@ test "the request for a generation carries the path as the speaker sees it" {
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const said = try scene.annSays(&bench, "Hello.");
 
-    _ = try bench.reply(operator, .{ .@"node.append" = .{
-        .chat = scene.chat,
-        .expect = said,
-        .author = scene.bo,
-        .parts = &.{
-            .{ .visibility = .{ .only = &.{scene.bo} }, .content = .{ .text = "She is early." } },
-            .{ .visibility = .all, .content = .{ .text = "Good morning." } },
-        },
-    } });
+    _ = try scene.annSays(&bench, "Hello.");
+    _ = try scene.boGreets(&bench);
 
     const started = try bench.send(operator, scene.start(try bench.head(scene), scene.cy, roomy));
     const request = started.effects[0].generate;
@@ -530,19 +529,22 @@ test "what a provider says of a fault goes to an operator alone, cut where a cha
     }
 }
 
-test "a format that breaks the order of the parts ends the generation" {
+test "a delta out of its order or without text is a fault of the format, and ends the generation" {
     var bench: Bench = .init();
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const generation = try scene.generate(&bench, scene.bo);
-    const broken = try bench.report(generation, delta(3, .open, "out of order"));
-    const told = try first(broken, operator, .@"generation.failed");
 
-    try testing.expectEqual(.invalid_response, told.category);
-    try testing.expectEqual(null, told.node);
-    try testing.expectEqual(generation, broken.effects[0].cancel.generation);
-    try testing.expectEqual(scene.root, try bench.head(scene));
+    for ([_]effects.Item{ delta(3, .open, "out of order"), delta(0, .open, "") }) |wrong| {
+        const generation = try scene.generate(&bench, scene.bo);
+        const broken = try bench.report(generation, wrong);
+        const told = try first(broken, operator, .@"generation.failed");
+
+        try testing.expectEqual(.invalid_response, told.category);
+        try testing.expectEqual(null, told.node);
+        try testing.expectEqual(generation, broken.effects[0].cancel.generation);
+        try testing.expectEqual(scene.root, try bench.head(scene));
+    }
 }
 
 test "a stale head is a conflict and a generating chat is busy" {
@@ -696,37 +698,26 @@ test "a composed node that is discarded leaves the arena of its tree where it wa
     try testing.expectEqual(discarded.block.ptr, next.block.ptr);
 }
 
-test "a generation that produced no text adds no node" {
+test "a generation that produced no text adds no node, and says whether the provider cut it" {
     var bench: Bench = .init();
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const generation = try scene.generate(&bench, scene.bo);
-    const done = try bench.report(generation, .finished);
-    const finished = try first(done, operator, .@"generation.finished");
 
-    try testing.expectEqual(null, finished.node);
-    try testing.expect(!finished.cut);
-    try testing.expectEqual(0, done.records.len);
-    try testing.expectEqual(scene.root, try bench.head(scene));
+    for ([_]effects.Item{ .finished, .truncated }, [_]bool{ false, true }) |end, cut| {
+        const generation = try scene.generate(&bench, scene.bo);
+        const done = try bench.report(generation, end);
+        const finished = try first(done, operator, .@"generation.finished");
+
+        try testing.expectEqual(null, finished.node);
+        try testing.expectEqual(cut, finished.cut);
+        try testing.expectEqual(0, received(done, operator, .@"generation.failed"));
+        try testing.expectEqual(0, done.records.len);
+        try testing.expectEqual(scene.root, try bench.head(scene));
+    }
 
     // The chat is free again.
     _ = try scene.annSays(&bench, "Hello?");
-}
-
-test "a reply that the provider cut before any text finishes with no node and says so" {
-    var bench: Bench = .init();
-    defer bench.deinit();
-
-    const scene = try Scene.set(&bench);
-    const generation = try scene.generate(&bench, scene.bo);
-    const done = try bench.report(generation, .truncated);
-    const finished = try first(done, operator, .@"generation.finished");
-
-    try testing.expectEqual(null, finished.node);
-    try testing.expect(finished.cut);
-    try testing.expectEqual(0, received(done, operator, .@"generation.failed"));
-    try testing.expectEqual(scene.root, try bench.head(scene));
 }
 
 test "a reply that the provider cut finishes with its node marked incomplete" {
@@ -759,19 +750,6 @@ test "a reply that the provider cut finishes with its node marked incomplete" {
     try testing.expectEqual(1, transcript.len);
     try testing.expect(transcript[0].incomplete);
     try testing.expectEqual(scene.bo, transcript[0].author);
-}
-
-test "a delta without text is a fault of the format" {
-    var bench: Bench = .init();
-    defer bench.deinit();
-
-    const scene = try Scene.set(&bench);
-    const generation = try scene.generate(&bench, scene.bo);
-    const empty = try bench.report(generation, delta(0, .open, ""));
-    const told = try first(empty, operator, .@"generation.failed");
-
-    try testing.expectEqual(.invalid_response, told.category);
-    try testing.expectEqual(null, told.node);
 }
 
 test "a tree that holds as much as it may refuses more" {
@@ -1282,17 +1260,7 @@ test "a node costs each speaker what that speaker sees of it" {
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-
-    const spoken = (try bench.reply(operator, .{ .@"node.append" = .{
-        .chat = scene.chat,
-        .expect = scene.root,
-        .author = scene.bo,
-        .parts = &.{
-            .{ .visibility = .{ .only = &.{scene.bo} }, .content = .{ .text = "She is early." } },
-            .{ .visibility = .all, .content = .{ .text = "Good morning." } },
-        },
-    } })).@"node.append".node;
-
+    const spoken = try scene.boGreets(&bench);
     const for_cy = try scene.answer(&bench, scene.cy, roomy, "Morning.");
 
     try testing.expectEqual(13, for_cy.provenance.input.?.estimate);

@@ -301,6 +301,7 @@ const testing = std.testing;
 const ann = transcript.sample.ann;
 const bo = transcript.sample.bo;
 const asked = transcript.sample.asked;
+const began = transcript.sample.began;
 const said = transcript.sample.said;
 
 test "a request becomes the body of a call whose path names the model" {
@@ -326,6 +327,19 @@ test "a request becomes the body of a call whose path names the model" {
             "\"generationConfig\":{\"maxOutputTokens\":512}}",
         call.body,
     );
+}
+
+test "a request that ends with a reply of the speaker is closed, unless the endpoint continues a reply cut short" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const closed = try format.encode(arena.allocator(), .{ .model = "m" }, asked(bo, &.{said(bo, "Good mor")}));
+    const open = try format.encode(arena.allocator(), .{ .model = "m", .quirks = .{ .prefill = true } }, asked(bo, &.{began(bo, "Good mor")}));
+
+    try testing.expectStringStartsWith(closed.body, "{\"contents\":[{\"role\":\"model\",\"parts\":[{\"text\":\"Good mor\"}]}," ++
+        "{\"role\":\"user\",\"parts\":[{\"text\":\"" ++ transcript.closing ++ "\"}]}],");
+
+    try testing.expectStringStartsWith(open.body, "{\"contents\":[{\"role\":\"model\",\"parts\":[{\"text\":\"Good mor\"}]}],");
 }
 
 test "the name of a model cannot change where a call goes" {

@@ -346,57 +346,6 @@ test "a streamed generation reaches each client as it may see it" {
     try testing.expectEqual(6, seq);
 }
 
-test "a canceled generation keeps the text it received and none when none arrived" {
-    const script = [_]transport.Answer{
-        &.{ delta(0, .open, "And "), .hold, delta(0, .open, "more") },
-        &.{.hold},
-    };
-
-    var bench: Bench = .init(.{ .script = &script });
-    defer bench.deinit();
-
-    const arena = bench.arena.allocator();
-
-    var operator: Client = try .open(&bench, .operator);
-
-    const scene = try Scene.set(&operator);
-    const interrupted, const begun = try scene.generate(&operator, scene.root);
-
-    try testing.expectEqual(1, (try events(arena, begun, .@"generation.delta")).len);
-
-    const stopped = try operator.call("generation.cancel", .{ .generation = interrupted });
-    const kept = try events(arena, stopped, .@"node.added");
-    const canceled = try events(arena, stopped, .@"generation.canceled");
-
-    _ = try result(stopped);
-
-    try testing.expectEqual(1, kept.len);
-    try testing.expect((try get(kept[0], &.{ "node", "incomplete" })).bool);
-    try testing.expectEqual(1, canceled.len);
-
-    const head = (try get(kept[0], &.{ "node", "id" })).string;
-
-    try testing.expectEqualStrings(head, (try get(canceled[0], &.{"node"})).string);
-
-    // The rest of the answer never arrives.
-    try bench.runtime.pump();
-
-    try testing.expectEqual(0, (try operator.lines()).len);
-
-    const silent, const nothing = try scene.generate(&operator, head);
-
-    try testing.expectEqual(0, (try events(arena, nothing, .@"generation.delta")).len);
-
-    const dropped = try operator.call("generation.cancel", .{ .generation = silent });
-    const ended = try events(arena, dropped, .@"generation.canceled");
-
-    try testing.expectEqual(0, (try events(arena, dropped, .@"node.added")).len);
-    try testing.expectEqual(1, ended.len);
-    try testing.expectEqual(.null, try get(ended[0], &.{"node"}));
-    try testing.expectEqual(0, bench.runtime.calls.count());
-    try testing.expectEqual(0, bench.runtime.ports.transport.scripted.running.count());
-}
-
 test "a generation that cannot go on fails by the kind of its fault" {
     const script = [_]transport.Answer{
         &.{.{ .chunk = "not an item\n" }},

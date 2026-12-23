@@ -345,6 +345,17 @@ test "the deepest request of the protocol is within the bound" {
 }
 
 test "a request may omit parameters only where none is required" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    var diagnostics: Diagnostics = .{};
+
+    const request = try decode(arena.allocator(),
+        \\{"jsonrpc":"2.0","id":1,"method":"tree.list"}
+    , &diagnostics);
+
+    try testing.expect(request.command == .@"tree.list");
+
     _ = try expectMalformed(error.InvalidParams,
         \\{"jsonrpc":"2.0","id":1,"method":"tree.read"}
     );
