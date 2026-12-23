@@ -174,7 +174,7 @@ const Bench = struct {
         return bench.shelf.read(bench.arena.allocator(), &bench.storage, wanted);
     }
 
-    fn named(comptime byte: u8) Reference {
+    fn named(byte: u8) Reference {
         return .{ .definition = .{ .bytes = @splat(byte) }, .version = .{ .bytes = @splat(0x10 + byte) } };
     }
 };

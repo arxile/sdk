@@ -84,9 +84,7 @@ pub fn taken(arena: Allocator, chat: *const Tree.Chat, speaker: ParticipantId) A
     var list: std.ArrayList(model.Bound) = .empty;
 
     for (chat.bindings.values()) |held| {
-        const bound = held.value;
-
-        if (bound.binding == .human or bound.participant.eql(speaker)) try list.append(arena, bound);
+        if (tree_zig.serves(held.value, speaker)) try list.append(arena, held.value);
     }
 
     return list.items;

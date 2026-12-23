@@ -67,6 +67,8 @@ const Rig = struct {
     now: i64 = scenes.began,
     tick: u8 = 0,
     head: NodeId = undefined,
+    /// The commands whose steps met the failures.
+    given: std.EnumSet(protocol.command.Name) = .empty,
 
     /// The kernel keeps a pointer to `state`, so the rig is set up where
     /// it stands.
@@ -140,6 +142,8 @@ const Rig = struct {
 
     /// Gives a command, and once more with the bodies it asks for.
     fn ask(rig: *Rig, connection: ConnectionId, sent: Command) !Output {
+        rig.given.insert(sent);
+
         const output = try rig.settle(.{ .command = .{ .connection = connection, .command = sent } });
 
         return if (output.answer.? == .unread) rig.settle(.{ .command = .{ .connection = connection, .command = sent, .read = &bodies } }) else output;
@@ -208,6 +212,12 @@ fn scenario(sweep: Sweep) !usize {
 
     _ = try rig.command(operator, .{ .@"chat.read" = .{ .chat = chat, .limit = 10 } });
     _ = try rig.command(operator, .{ .@"tree.read" = .{ .tree = created.tree } });
+    _ = try rig.command(operator, .{ .@"tree.open" = .{ .tree = created.tree } });
+
+    // What the storage answers.
+    _ = try rig.ask(operator, .{ .@"tree.list" = .{} });
+    _ = try rig.ask(operator, .{ .@"definition.list" = .{} });
+    _ = try rig.ask(operator, .{ .@"definition.read" = .{ .definition = card.definition } });
 
     for ([_]struct { protocol.definition.Kind, protocol.model.Reference }{ .{ .lorebook, book }, .{ .card, card }, .{ .parameters, parameters }, .{ .prompt, prompt } }) |one| {
         const kind, const reference = one;
@@ -303,6 +313,12 @@ fn scenario(sweep: Sweep) !usize {
     _ = try rig.command(operator, .{ .@"definition.delete" = .{ .definition = first.definition } });
 
     try testing.expectEqual(0, rig.kernel.definitions.count());
+
+    for (std.enums.values(protocol.command.Name)) |name| {
+        errdefer std.debug.print("no failure is placed in a step of {t}\n", .{name});
+
+        try testing.expect(rig.given.contains(name));
+    }
 
     return capacity;
 }

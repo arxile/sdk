@@ -2,7 +2,7 @@
 
 //! The scripted wire format, which answers a call from a script and not
 //! from a provider. A call carries the request as one JSON value, but for
-//! the generation it is of. The answer is lines of JSON, one
+//! the generation it is of and the phrases. The answer is lines of JSON, one
 //! item to a line, each written as the union it is:
 //! `{"delta":{"part":0,"hidden":false,"text":"Hello."}}`, `{"input":12}`,
 //! `{"finished":{}}`, `{"truncated":{}}`,
@@ -62,8 +62,9 @@ fn addsNothing(phrases: effects.Phrases) effects.format.Cost {
 }
 
 /// The generation is left out: it names the call to the runtime layer, and
-/// a provider knows nothing of it. A script answers whatever model is
-/// asked, so the target is left out as well.
+/// a provider knows nothing of it. So are the phrases, the words of turns
+/// that this format does not add. A script answers whatever model is asked,
+/// so the target is left out as well.
 fn encode(
     arena: Allocator,
     target: effects.format.Target,
@@ -147,7 +148,7 @@ const answer_items = [_]effects.Item{
     .finished,
 };
 
-test "a call carries the request but for the generation it is of" {
+test "a call carries the request but for the generation it is of and the phrases" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 

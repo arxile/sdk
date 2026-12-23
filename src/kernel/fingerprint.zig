@@ -11,6 +11,7 @@ const Definition = @import("state/definition.zig").Definition;
 const Generation = @import("state/generation.zig").Generation;
 const Kernel = @import("kernel.zig").Kernel;
 const Tree = @import("state/tree.zig").Tree;
+const fields = @import("state/tree.zig").fields;
 
 const Wyhash = std.hash.Wyhash;
 
@@ -80,10 +81,6 @@ fn mixDefinition(hasher: *Wyhash, definition: Definition) void {
         .kind => mix(hasher, definition.kind),
         .versions => mix(hasher, definition.versions.keys()),
     };
-}
-
-fn fields(comptime T: type) []const std.meta.FieldEnum(T) {
-    return std.enums.values(std.meta.FieldEnum(T));
 }
 
 /// Hashes a value through every slice and union in it, each slice with its

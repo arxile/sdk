@@ -72,8 +72,16 @@ test "a participant hears of its tree as it is made, and not where the host is" 
 
     const created = try bench.send(operator, create);
 
-    try testing.expectEqual(bench.offset, (try first(created, operator, .@"tree.created")).offset);
-    try testing.expectEqual(null, (try first(created, ann_side, .@"tree.created")).offset);
+    var tree = try first(created, operator, .@"tree.created");
+    var chat = try first(created, operator, .@"chat.created");
+
+    try testing.expectEqual(bench.offset, tree.offset);
+
+    tree.offset = null;
+    chat.chat.bindings = null;
+
+    try testing.expectEqualDeep(tree, try first(created, ann_side, .@"tree.created"));
+    try testing.expectEqualDeep(chat, try first(created, ann_side, .@"chat.created"));
 }
 
 test "a participant writes as itself and reads its projection" {

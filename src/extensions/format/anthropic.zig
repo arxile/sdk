@@ -40,11 +40,10 @@ const Body = struct {
     stream: bool = true,
     system: ?[]const u8,
     messages: []const Message,
-    stop_sequences: ?[]const []const u8,
-    /// This version of the API refuses the three on every model.
-    temperature: ?f64,
-    top_p: ?f64,
-    top_k: ?u32,
+    stop_sequences: ?[]const []const u8 = null,
+    temperature: ?f64 = null,
+    top_p: ?f64 = null,
+    top_k: ?u32 = null,
 
     const Message = struct {
         role: effects.Role,
@@ -79,22 +78,23 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         if (!effects.blank(stop)) try stops.append(arena, stop);
     }
 
-    const body = try std.json.Stringify.valueAlloc(arena, Body{
-        .model = target.model,
-        .max_tokens = request.reply,
-        .system = written.system,
-        .messages = messages,
-        .stop_sequences = if (stops.items.len == 0) null else stops.items,
-        .temperature = if (sampling) fraction(parameters.temperature) else null,
-        .top_p = if (sampling) fraction(parameters.top_p) else null,
-        .top_k = if (sampling) parameters.top_k else null,
-    }, .{ .emit_null_optional_fields = false });
+    var body: Body = .{ .model = target.model, .max_tokens = request.reply, .system = written.system, .messages = messages };
+
+    inline for (comptime std.enums.values(effects.Parameter)) |parameter| switch (parameter) {
+        .stop => body.stop_sequences = if (stops.items.len == 0) null else stops.items,
+        // This version of the API refuses the three on every model.
+        .temperature => body.temperature = if (sampling) fraction(parameters.temperature) else null,
+        .top_k => body.top_k = if (sampling) parameters.top_k else null,
+        .top_p => body.top_p = if (sampling) fraction(parameters.top_p) else null,
+        // The API has none of these.
+        .frequency_penalty, .min_p, .presence_penalty, .repetition_penalty, .seed => {},
+    };
 
     return .{
         .path = "/v1/messages",
         .headers = &.{ .{ .name = "anthropic-version", .value = "2026-10-21" }, .json },
         .key = .{ .header = "x-api-key" },
-        .body = body,
+        .body = try std.json.Stringify.valueAlloc(arena, body, .{ .emit_null_optional_fields = false }),
         .resumes = written.resumes,
     };
 }

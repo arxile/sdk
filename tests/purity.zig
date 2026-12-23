@@ -3,8 +3,8 @@
 //! The check that the kernel and the extensions perform no input or output.
 //! It is linked for a target without an operating system and keeps every
 //! public function of the modules, so that each is compiled there and what
-//! it refers to must resolve. At compile time it rejects a signature or a
-//! public type that mentions a `std.Io`.
+//! it refers to must resolve. At compile time it rejects a signature, a
+//! variable, or a public type that mentions a `std.Io`.
 //!
 //! Two things are out of its reach. A generic function is compiled only
 //! where the modules themselves instantiate it. And code under a condition
@@ -24,7 +24,7 @@ const modules = .{
     .extensions = @import("extensions"),
 };
 
-/// How deep the walk follows nested namespaces and the types inside a signature.
+/// How deep the walk follows nested namespaces.
 const max_depth: usize = 8;
 
 const eval_branch_quota: u32 = 1_000_000;
@@ -32,7 +32,10 @@ const eval_branch_quota: u32 = 1_000_000;
 comptime {
     @setEvalBranchQuota(eval_branch_quota);
 
-    for (@typeInfo(@TypeOf(modules)).@"struct".field_names) |name| {
+    // The build says which modules there are, and an import takes a literal.
+    for (@import("build").modules) |name| {
+        if (!@hasField(@TypeOf(modules), name)) @compileError("nothing looks for input and output in the module `" ++ name ++ "`");
+
         walk(name, @field(modules, name), &.{});
     }
 }
@@ -75,13 +78,13 @@ fn walk(comptime path: []const u8, comptime Namespace: type, comptime ancestors:
         if (Value == type) {
             const Declared = @field(Namespace, name);
 
-            if (mentionsIo(Declared, 0)) @compileError("`" ++ here ++ "` holds a `std.Io`");
+            if (mentionsIo(Declared, &.{})) @compileError("`" ++ here ++ "` holds a `std.Io`");
 
             walk(here, Declared, ancestors ++ .{Namespace});
-        } else if (@typeInfo(Value) == .@"fn") {
+        } else if (mentionsIo(Value, &.{})) {
             // An `Io` handed in compiles for any target, so the signature
-            // is what keeps it out.
-            if (mentionsIo(Value, 0)) @compileError("`" ++ here ++ "` takes or returns a `std.Io`");
+            // of a function and the type of a variable are what keep it out.
+            @compileError("`" ++ here ++ "` takes, returns, or holds a `std.Io`");
         }
     }
 }
@@ -103,13 +106,13 @@ fn keep(comptime Namespace: type, comptime ancestors: []const type) void {
     }
 }
 
-fn mentionsIo(comptime T: type, comptime depth: usize) bool {
+/// `within` are the types that `T` lies in, one of which it may name again.
+fn mentionsIo(comptime T: type, comptime within: []const type) bool {
     if (T == std.Io) return true;
 
     // The interfaces of a reader and a writer perform nothing by
     // themselves, although the types their functions name reach an `Io`.
-    if (T == std.Io.Writer or T == std.Io.Reader) return false;
-    if (depth == max_depth) return false;
+    if (T == std.Io.Writer or T == std.Io.Reader or entered(T, within)) return false;
 
     const children: []const type = switch (@typeInfo(T)) {
         inline .array, .optional, .pointer => |info| &.{info.child},
@@ -119,18 +122,18 @@ fn mentionsIo(comptime T: type, comptime depth: usize) bool {
             for (info.param_types) |param_type| {
                 const Param = param_type orelse continue;
 
-                if (mentionsIo(Param, depth + 1)) return true;
+                if (mentionsIo(Param, within ++ .{T})) return true;
             }
 
             const Return = info.return_type orelse return false;
 
-            return mentionsIo(Return, depth + 1);
+            return mentionsIo(Return, within ++ .{T});
         },
         else => return false,
     };
 
     for (children) |Child| {
-        if (mentionsIo(Child, depth + 1)) return true;
+        if (mentionsIo(Child, within ++ .{T})) return true;
     }
 
     return false;

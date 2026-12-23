@@ -147,7 +147,10 @@ pub const Step = struct {
         const role = state.role;
 
         // A connection settles the version before anything else, and once.
-        if ((state.stage == .greeting) != (command == .hello)) return error.Forbidden;
+        switch (state.stage) {
+            .greeting => if (command != .hello) return error.Forbidden,
+            .ready => if (command == .hello) return error.Forbidden,
+        }
 
         switch (sender(command)) {
             .anyone => {},

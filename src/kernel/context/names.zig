@@ -70,7 +70,7 @@ fn called(participant: Participant, nicknames: []const Nickname) []const u8 {
 
 const testing = std.testing;
 
-fn member(comptime byte: u8, kind: Participant.Kind, name: []const u8) Participant {
+fn member(byte: u8, kind: Participant.Kind, name: []const u8) Participant {
     return .{ .id = .{ .bytes = @splat(byte) }, .kind = kind, .name = name };
 }
 

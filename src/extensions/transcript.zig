@@ -8,6 +8,7 @@ const effects = @import("effects");
 
 const Allocator = std.mem.Allocator;
 const Generate = effects.Request.Generate;
+const Phrase = std.meta.FieldEnum(effects.Phrases);
 const Turn = effects.Request.Turn;
 
 /// Whose a message is, as the provider of the speaker sees it.
@@ -42,6 +43,16 @@ pub const opening: []const u8 = "Begin the conversation.";
 /// cut short, and after one that came to its end.
 pub const continuing: []const u8 = "Continue your last message from where it stopped.";
 pub const closing: []const u8 = "Write your next message.";
+
+/// The words of a turn that a format adds, as the prompt has them or else
+/// the format.
+fn wordsOf(phrases: effects.Phrases, comptime phrase: Phrase) []const u8 {
+    return @field(phrases, @tagName(phrase)) orelse switch (phrase) {
+        .begin => opening,
+        .@"continue" => continuing,
+        .next => closing,
+    };
+}
 
 /// What parts two texts of one message: an empty line.
 const parting = "\n\n";
@@ -154,11 +165,11 @@ pub fn Measured(comptime rate: Rate) type {
         /// The turn that `write` adds: one at most, the opening one or
         /// either of the two that close.
         fn added(phrases: effects.Phrases) effects.format.Cost {
-            return message(@max(
-                (phrases.begin orelse opening).len,
-                (phrases.@"continue" orelse continuing).len,
-                (phrases.next orelse closing).len,
-            ));
+            var longest: usize = 0;
+
+            inline for (comptime std.enums.values(Phrase)) |phrase| longest = @max(longest, wordsOf(phrases, phrase).len);
+
+            return message(longest);
         }
 
         fn message(len: usize) effects.format.Cost {
@@ -207,7 +218,7 @@ pub fn write(arena: Allocator, quirks: effects.format.Quirks, request: Generate)
     var history = try utterances(arena, request);
 
     if (history.items.len == 0) {
-        const words = try arena.dupe([]const u8, &.{request.phrases.begin orelse opening});
+        const words = try arena.dupe([]const u8, &.{wordsOf(request.phrases, .begin)});
 
         try history.append(arena, .{ .role = .other, .pieces = .fromOwnedSlice(words), .turn = null });
     }
@@ -257,8 +268,8 @@ pub fn write(arena: Allocator, quirks: effects.format.Quirks, request: Generate)
 
     for (tail) |text| try made.add(among(quirks, text.role), text.text);
 
-    if (cut and !resumed) try made.add(.other, request.phrases.@"continue" orelse continuing);
-    if (last.role == .speaker and !cut) try made.add(.other, request.phrases.next orelse closing);
+    if (cut and !resumed) try made.add(.other, wordsOf(request.phrases, .@"continue"));
+    if (last.role == .speaker and !cut) try made.add(.other, wordsOf(request.phrases, .next));
 
     if (quirks.prefill and !cut) {
         for (begun, 1..) |text, count| try made.add(.speaker, if (count == begun.len) trimmed(text.text) else text.text);
@@ -1193,7 +1204,7 @@ test "whatever a request holds, each text is sent once, in order, and no reply i
         // The words of the format are at most one message.
         var words: usize = 0;
 
-        for ([_][]const u8{ opening, continuing, closing }) |own| words += std.mem.count(u8, sent.items, own);
+        inline for (comptime std.enums.values(Phrase)) |phrase| words += std.mem.count(u8, sent.items, wordsOf(.{}, phrase));
 
         try testing.expect(words <= 1);
     }

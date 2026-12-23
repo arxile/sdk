@@ -8,6 +8,8 @@
 //! shows and an export writes as such. The protocol has no form for a
 //! fraction, so a value that has one is written in thousandths.
 
+const std = @import("std");
+
 const id = @import("id.zig");
 
 pub const Kind = enum { card, lorebook, parameters, persona, prompt };
@@ -298,7 +300,7 @@ pub const Prompt = struct {
         /// where no part does, it stands before all parts or after them.
         gives_way: ?Way = null,
 
-        pub const Way = enum { before, after };
+        pub const Way = std.meta.FieldEnum(Card.Instructions);
     };
 
     /// What another definition or the chat puts here. One that stands twice

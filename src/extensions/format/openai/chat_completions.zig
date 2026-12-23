@@ -42,19 +42,19 @@ const Body = struct {
     stream_options: struct { include_usage: bool = true } = .{},
     messages: []const Message,
 
-    temperature: ?f64,
-    top_p: ?f64,
-    frequency_penalty: ?f64,
-    presence_penalty: ?f64,
+    temperature: ?f64 = null,
+    top_p: ?f64 = null,
+    frequency_penalty: ?f64 = null,
+    presence_penalty: ?f64 = null,
     /// The API takes 64 bits with a sign.
-    seed: ?i64,
-    stop: ?[]const []const u8,
+    seed: ?i64 = null,
+    stop: ?[]const []const u8 = null,
     /// The API of OpenAI has none of these, and the servers of other
     /// models do. The last has one of two names.
-    top_k: ?u32,
-    min_p: ?f64,
-    repetition_penalty: ?f64,
-    repeat_penalty: ?f64,
+    top_k: ?u32 = null,
+    min_p: ?f64 = null,
+    repetition_penalty: ?f64 = null,
+    repeat_penalty: ?f64 = null,
 };
 
 /// A message as this API and the Responses API after it write one.
@@ -80,7 +80,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
     const parameters = request.parameters;
     const quirks = target.quirks;
 
-    const body = try std.json.Stringify.valueAlloc(arena, Body{
+    var body: Body = .{
         .model = target.model,
         .max_completion_tokens = if (quirks.max_tokens) null else request.reply,
         .max_tokens = if (quirks.max_tokens) request.reply else null,
@@ -88,24 +88,29 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
             try std.mem.concat(arena, Message, &.{ &.{.{ .role = .system, .content = system }}, messages })
         else
             messages,
+    };
 
-        .temperature = fraction(parameters.temperature),
-        .top_p = fraction(parameters.top_p),
-        .frequency_penalty = fraction(parameters.frequency_penalty),
-        .presence_penalty = fraction(parameters.presence_penalty),
-        .seed = if (parameters.seed) |seed| @bitCast(seed) else null,
-        .stop = if (parameters.stop.len == 0) null else parameters.stop,
-        .top_k = parameters.top_k,
-        .min_p = fraction(parameters.min_p),
-        .repetition_penalty = if (quirks.repeat_penalty) null else fraction(parameters.repetition_penalty),
-        .repeat_penalty = if (quirks.repeat_penalty) fraction(parameters.repetition_penalty) else null,
-    }, .{ .emit_null_optional_fields = false });
+    inline for (comptime std.enums.values(effects.Parameter)) |parameter| switch (parameter) {
+        .frequency_penalty => body.frequency_penalty = fraction(parameters.frequency_penalty),
+        .min_p => body.min_p = fraction(parameters.min_p),
+        .presence_penalty => body.presence_penalty = fraction(parameters.presence_penalty),
+        .repetition_penalty => {
+            const penalty: ?f64 = fraction(parameters.repetition_penalty);
+
+            if (quirks.repeat_penalty) body.repeat_penalty = penalty else body.repetition_penalty = penalty;
+        },
+        .seed => body.seed = if (parameters.seed) |seed| @bitCast(seed) else null,
+        .stop => body.stop = if (parameters.stop.len == 0) null else parameters.stop,
+        .temperature => body.temperature = fraction(parameters.temperature),
+        .top_k => body.top_k = parameters.top_k,
+        .top_p => body.top_p = fraction(parameters.top_p),
+    };
 
     return .{
         .path = "/chat/completions",
         .headers = &.{.json},
         .key = .bearer,
-        .body = body,
+        .body = try std.json.Stringify.valueAlloc(arena, body, .{ .emit_null_optional_fields = false }),
         .resumes = written.resumes,
     };
 }

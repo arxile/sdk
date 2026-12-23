@@ -37,6 +37,15 @@ pub const Code = enum(i32) {
     unbound = -32008,
     /// The core failed on its own account, and the state is as it was.
     failed = -32603,
+
+    comptime {
+        const codes = @typeInfo(Code).@"enum";
+
+        for (codes.field_names, codes.field_values) |name, number| switch (number) {
+            -32700, -32603...-32600, -32099...-32000 => {},
+            else => @compileError("the number of `" ++ name ++ "` is none that JSON-RPC reserves or leaves to a server"),
+        };
+    }
 };
 
 /// A member that does not apply is left out.

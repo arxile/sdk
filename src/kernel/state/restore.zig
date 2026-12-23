@@ -135,11 +135,9 @@ pub const Restore = struct {
         for (data.participants) |participant| {
             if (!tree_zig.isText(participant.name) or tree.participants.contains(participant.id)) return error.Damaged;
 
-            tree.participants.putAssumeCapacityNoClobber(participant.id, .{
-                .id = participant.id,
-                .kind = participant.kind,
-                .name = try owned.dupe(u8, participant.name),
-            });
+            const copy = try tree_zig.own(owned, model.Participant, participant);
+
+            tree.participants.putAssumeCapacityNoClobber(participant.id, copy.value);
         }
 
         tree.seq = 1;
@@ -221,32 +219,34 @@ pub const Restore = struct {
 
     /// Whether a node of `author` can have been made so.
     fn soundProvenance(tree: *const Tree, made: model.Provenance, author: ParticipantId, seq: u64) Allocator.Error!bool {
-        if (made.first) |first| {
-            if (!tree.nodes.contains(first)) return false;
-        }
+        inline for (comptime tree_zig.fields(model.Provenance)) |field| switch (field) {
+            .bindings => if (made.bindings) |bindings| {
+                // The author is shown them all.
+                for (bindings) |bound| {
+                    if (!tree_zig.serves(bound, author)) return false;
+                }
 
-        // Whether the reply lies on the way to the root is not asked: that
-        // takes the whole way for each node, and one that lies elsewhere is
-        // joined to nothing.
-        if (made.resumes) |resumed| {
-            const reply = tree.nodes.get(resumed) orelse return false;
+                if (!try soundBindings(tree, bindings, seq)) return false;
+            },
+            .carrier => if (made.carrier) |carrier| {
+                if (!tree_zig.soundCarrier(carrier)) return false;
+            },
+            .first => if (made.first) |first| {
+                if (!tree.nodes.contains(first)) return false;
+            },
+            // Whether the reply lies on the way to the root is not asked:
+            // that takes the whole way for each node, and one that lies
+            // elsewhere is joined to nothing.
+            .resumes => if (made.resumes) |resumed| {
+                const reply = tree.nodes.get(resumed) orelse return false;
 
-            if (!reply.incomplete or !(reply.author orelse return false).eql(author)) return false;
-        }
+                if (!reply.incomplete or !(reply.author orelse return false).eql(author)) return false;
+            },
+            // Numbers, of which the state takes any.
+            .assembler, .input, .moment => {},
+        };
 
-        if (made.carrier) |carrier| {
-            if (!tree_zig.soundCarrier(carrier)) return false;
-        }
-
-        const bindings = made.bindings orelse return true;
-
-        // The author is shown them all, and what another character is bound
-        // to is not its to know.
-        for (bindings) |bound| {
-            if (bound.binding == .character and !bound.participant.eql(author)) return false;
-        }
-
-        return soundBindings(tree, bindings, seq);
+        return true;
     }
 
     /// Whether `node` may join the tree: it is new, all it names is there,

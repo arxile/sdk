@@ -30,12 +30,17 @@ pub const Parts = struct {
     ) effects.format.DecodeError!void {
         if (text.len == 0) return;
 
+        const hidden = switch (kind) {
+            .reply => false,
+            .thought => true,
+        };
+
         if (parts.last != kind) {
             parts.count = std.math.add(u32, parts.count, 1) catch return error.Malformed;
             parts.last = kind;
         }
 
-        try items.append(arena, .{ .delta = .{ .part = parts.count - 1, .hidden = kind == .thought, .text = text } });
+        try items.append(arena, .{ .delta = .{ .part = parts.count - 1, .hidden = hidden, .text = text } });
     }
 };
 

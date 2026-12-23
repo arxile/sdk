@@ -110,8 +110,42 @@ pub fn build(b: *std.Build) void {
     steps.tests.dependOn(&docs.step);
     steps.check.dependOn(&docs.step);
 
+    expectNamed(b);
     addPurityCheck(b, steps);
     addScenarios(b, steps, cli);
+}
+
+/// Fails when a root does not name a file of the directory `test` beside it,
+/// whose tests would then never run: nothing else reaches such a file but for
+/// the scenes, which the others import.
+fn expectNamed(b: *std.Build) void {
+    const io = b.graph.io;
+    const arena = b.graph.arena;
+
+    b.dependOnDirectoryContents(b.path("src"));
+
+    var src = b.root.openDir(io, "src", .{ .iterate = true }) catch |err| std.process.fatal("cannot open src: {t}", .{err});
+    defer src.close(io);
+
+    var files = src.walk(arena) catch @panic("OOM");
+
+    while (files.next(io) catch |err| std.process.fatal("cannot list src: {t}", .{err})) |entry| {
+        if (entry.kind == .directory) b.dependOnDirectoryContents(b.path(b.fmt("src/{s}", .{entry.path})));
+
+        const owner, const file = std.mem.cut(u8, entry.path, "/test/") orelse continue;
+
+        if (!std.mem.endsWith(u8, file, ".zig") or std.mem.eql(u8, file, "scenes.zig")) continue;
+
+        const root = b.fmt("{s}/root.zig", .{owner});
+
+        b.dependOnFileContents(b.path(b.fmt("src/{s}", .{root})));
+
+        const text = src.readFileAlloc(io, root, arena, .unlimited) catch |err| std.process.fatal("cannot read src/{s}: {t}", .{ root, err });
+
+        if (std.mem.find(u8, text, b.fmt("@import(\"test/{s}\")", .{file})) == null) {
+            std.process.fatal("src/{s} does not name test/{s}, whose tests would never run", .{ root, file });
+        }
+    }
 }
 
 /// The sessions of the command-line client, a directory each: the script
@@ -169,6 +203,17 @@ fn addPurityCheck(b: *std.Build, steps: Steps) void {
     const optimize: std.lang.Optimize = .debug;
     const bare = pure(b, bare_target, optimize);
     const linked = b.addExecutable(.{ .name = "purity", .root_module = module(b, "purity", bare_target, optimize, &bare).module });
+
+    // The walk imports each module by a name of its own, and is told which
+    // there are.
+    const options = b.addOptions();
+
+    var names: [bare.len][]const u8 = undefined;
+
+    for (bare, &names) |entry, *name| name.* = entry.name;
+
+    options.addOption([]const []const u8, "modules", &names);
+    linked.root_module.addOptions("build", options);
 
     // The module has no entry point: its one export keeps the functions of
     // the modules in it.

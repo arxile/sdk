@@ -52,13 +52,21 @@ const usage =
     \\
 ;
 
-// The text has an entry for each flag, and an entry holds each name that its
-// flag takes. That it explains the name is left to who writes it.
+// The text begins with every flag and has an entry for each, which holds each
+// name that its flag takes. That it explains the name is left to who writes it.
 comptime {
     // The text is searched anew for each name.
     @setEvalBranchQuota(100_000);
 
-    for (std.enums.values(Flag)) |flag| _ = entry(flag);
+    const synopsis, _ = std.mem.cut(u8, usage, "\n\n").?;
+
+    for (std.enums.values(Flag)) |flag| {
+        _ = entry(flag);
+
+        if (std.mem.find(u8, synopsis, @tagName(flag) ++ " <") == null) {
+            @compileError("the usage text begins without `" ++ @tagName(flag) ++ "`");
+        }
+    }
 
     expectNames(.@"--format", native.Dialect);
     expectNames(.@"--quirk", native.Quirk);

@@ -11,6 +11,9 @@ pub const format = @import("format.zig");
 /// The kind of a fault that ends a generation.
 pub const Category = protocol.event.Body.GenerationFailed.Category;
 pub const NodeId = protocol.id.NodeId;
+/// Names a member of `Parameters`. A format goes over all of them, and says
+/// of each what becomes of it.
+pub const Parameter = std.meta.FieldEnum(Parameters);
 pub const Parameters = protocol.definition.Parameters;
 pub const Part = protocol.model.Part;
 pub const ParticipantId = protocol.id.ParticipantId;

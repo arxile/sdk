@@ -38,13 +38,13 @@ const Body = struct {
     contents: []const Content,
     generationConfig: struct {
         maxOutputTokens: u32,
-        temperature: ?f64,
-        topP: ?f64,
-        topK: ?u32,
-        frequencyPenalty: ?f64,
-        presencePenalty: ?f64,
-        seed: ?i32,
-        stopSequences: ?[]const []const u8,
+        temperature: ?f64 = null,
+        topP: ?f64 = null,
+        topK: ?u32 = null,
+        frequencyPenalty: ?f64 = null,
+        presencePenalty: ?f64 = null,
+        seed: ?i32 = null,
+        stopSequences: ?[]const []const u8 = null,
     },
 
     const Content = struct {
@@ -82,24 +82,31 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         };
     }
 
-    // The API takes a seed of 32 bits, and any part of a longer one tells it
-    // from another as well.
-    const seed: ?u32 = if (parameters.seed) |given| @truncate(given) else null;
-
-    const body = try std.json.Stringify.valueAlloc(arena, Body{
+    var body: Body = .{
         .systemInstruction = if (written.system) |system| .{ .parts = try arena.dupe(Body.Part, &.{.{ .text = system }}) } else null,
         .contents = contents,
-        .generationConfig = .{
-            .maxOutputTokens = request.reply,
-            .temperature = fraction(parameters.temperature),
-            .topP = fraction(parameters.top_p),
-            .topK = parameters.top_k,
-            .frequencyPenalty = fraction(parameters.frequency_penalty),
-            .presencePenalty = fraction(parameters.presence_penalty),
-            .seed = if (seed) |bits| @bitCast(bits) else null,
-            .stopSequences = if (parameters.stop.len == 0) null else parameters.stop,
+        .generationConfig = .{ .maxOutputTokens = request.reply },
+    };
+
+    const config = &body.generationConfig;
+
+    inline for (comptime std.enums.values(effects.Parameter)) |parameter| switch (parameter) {
+        .frequency_penalty => config.frequencyPenalty = fraction(parameters.frequency_penalty),
+        .presence_penalty => config.presencePenalty = fraction(parameters.presence_penalty),
+        // The API takes a seed of 32 bits, and any part of a longer one
+        // tells it from another as well.
+        .seed => if (parameters.seed) |seed| {
+            const bits: u32 = @truncate(seed);
+
+            config.seed = @bitCast(bits);
         },
-    }, .{ .emit_null_optional_fields = false });
+        .stop => config.stopSequences = if (parameters.stop.len == 0) null else parameters.stop,
+        .temperature => config.temperature = fraction(parameters.temperature),
+        .top_k => config.topK = parameters.top_k,
+        .top_p => config.topP = fraction(parameters.top_p),
+        // The API has neither.
+        .min_p, .repetition_penalty => {},
+    };
 
     return .{
         .path = try path(arena, target.model),
@@ -107,7 +114,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         // The key travels in a header and never in the address, which a
         // server and everything before it may write down.
         .key = .{ .header = "x-goog-api-key" },
-        .body = body,
+        .body = try std.json.Stringify.valueAlloc(arena, body, .{ .emit_null_optional_fields = false }),
         .resumes = written.resumes,
     };
 }

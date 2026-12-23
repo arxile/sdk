@@ -51,11 +51,15 @@ pub const max_depth: usize = 16;
 comptime {
     @setEvalBranchQuota(10_000);
 
-    // The parameters lie in a request as a command does in its union.
-    const deepest = depth(Command);
+    const commands = @typeInfo(Command).@"union";
 
-    if (deepest > max_depth) {
-        @compileError(std.fmt.comptimePrint("a request of the protocol nests {d} levels deep, and `max_depth` lets {d} in", .{ deepest, max_depth }));
+    for (commands.field_names, commands.field_types) |name, Params| {
+        // The parameters lie in a request.
+        const deepest = 1 + depth(Params);
+
+        if (deepest > max_depth) {
+            @compileError(std.fmt.comptimePrint("a request of `{s}` nests {d} levels deep, and `max_depth` lets {d} in", .{ name, deepest, max_depth }));
+        }
     }
 }
 

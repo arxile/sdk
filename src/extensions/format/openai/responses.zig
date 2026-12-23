@@ -32,8 +32,7 @@ pub const format: effects.format.Format = .{
     .refuse = fault_zig.Reader(chat.Fault).refuse,
 };
 
-/// The members that are null are left out. Of the parameters by which a
-/// model chooses its words the API has two.
+/// The members that are null are left out.
 const Body = struct {
     model: []const u8,
     /// The limit covers what the model thinks as well as what it replies.
@@ -45,8 +44,8 @@ const Body = struct {
     /// The system text.
     instructions: ?[]const u8,
     input: []const Entry,
-    temperature: ?f64,
-    top_p: ?f64,
+    temperature: ?f64 = null,
+    top_p: ?f64 = null,
 };
 
 /// A message of the history as an item of the input. The API reads a
@@ -65,20 +64,25 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
 
     for (messages, input) |message, *entry| entry.* = .{ .role = message.role, .content = message.content };
 
-    const body = try std.json.Stringify.valueAlloc(arena, Body{
+    var body: Body = .{
         .model = target.model,
         .max_output_tokens = request.reply,
         .instructions = written.system,
         .input = input,
-        .temperature = fraction(request.parameters.temperature),
-        .top_p = fraction(request.parameters.top_p),
-    }, .{ .emit_null_optional_fields = false });
+    };
+
+    inline for (comptime std.enums.values(effects.Parameter)) |parameter| switch (parameter) {
+        .temperature => body.temperature = fraction(request.parameters.temperature),
+        .top_p => body.top_p = fraction(request.parameters.top_p),
+        // The API has none of these.
+        .frequency_penalty, .min_p, .presence_penalty, .repetition_penalty, .seed, .stop, .top_k => {},
+    };
 
     return .{
         .path = "/responses",
         .headers = &.{.json},
         .key = .bearer,
-        .body = body,
+        .body = try std.json.Stringify.valueAlloc(arena, body, .{ .emit_null_optional_fields = false }),
         .resumes = written.resumes,
     };
 }

@@ -55,16 +55,24 @@ pub const Options = struct {
     /// Limits that contradict each other are a mistake of the host, which
     /// is told at its start and not at the end of a reply that is then lost.
     fn expectSound(options: Options) void {
+        const limits = options.limits;
+
         // What a client read it can put again, and the storage can hold.
-        std.debug.assert(options.limits.definition_len < options.line_len);
-        std.debug.assert(options.line_len < storage_zig.line_len);
+        expect(limits.definition_len < options.line_len, "a version of `definition_len` bytes has no room in a message of `line_len`");
+        expect(options.line_len < storage_zig.line_len, "a message of `line_len` bytes has no room in the storage");
 
         // A reply that the storage does not hold is lost at its end.
-        std.debug.assert(options.limits.generated_len * storage_zig.escape_len < storage_zig.line_len);
+        expect(limits.generated_len * storage_zig.escape_len < storage_zig.line_len, "a reply of `generated_len` bytes has no room in the storage");
 
         // A provider may end an answer with an event that repeats all of
         // its text, in which JSON escapes some characters.
-        std.debug.assert(options.limits.generated_len * 2 <= options.pending_len);
+        expect(limits.generated_len * 2 <= options.pending_len, "an event that repeats a reply of `generated_len` bytes has no room in `pending_len`");
+    }
+
+    fn expect(holds: bool, comptime otherwise: []const u8) void {
+        if (holds) return;
+
+        if (@inComptime()) @compileError(otherwise) else @panic(otherwise);
     }
 };
 

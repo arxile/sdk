@@ -7,6 +7,7 @@ const std = @import("std");
 const protocol = @import("protocol");
 
 const Restore = @import("../state/restore.zig").Restore;
+const durable = @import("../step.zig").durable;
 const kernel_zig = @import("../kernel.zig");
 const scenes = @import("scenes.zig");
 
@@ -15,6 +16,7 @@ const Bench = scenes.Bench;
 const Body = protocol.event.Body;
 const ChatId = protocol.id.ChatId;
 const Event = protocol.event.Event;
+const Name = protocol.event.Name;
 const NodeId = protocol.id.NodeId;
 const ParticipantId = protocol.id.ParticipantId;
 const Scene = scenes.Scene;
@@ -82,6 +84,18 @@ test "a tree read back is the tree that was written" {
     const scene = try Scene.set(&bench);
 
     try play(&bench, scene);
+
+    var recorded: std.EnumSet(Name) = .empty;
+
+    for (bench.stored.items) |records| {
+        for (records) |record| recorded.insert(record.body);
+    }
+
+    for (std.enums.values(Name)) |name| {
+        errdefer std.debug.print("the session has no record of {t}\n", .{name});
+
+        try testing.expectEqual(durable(name), recorded.contains(name));
+    }
 
     var again: Bench = .init();
     defer again.deinit();

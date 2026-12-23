@@ -70,7 +70,7 @@ pub const persona: model.Reference = named(0x03);
 pub const prompt: model.Reference = named(0x04);
 pub const parameters: model.Reference = named(0x05);
 
-fn named(comptime byte: u8) model.Reference {
+fn named(byte: u8) model.Reference {
     return .{ .definition = .{ .bytes = @splat(byte) }, .version = .{ .bytes = @splat(0x10 + byte) } };
 }
 

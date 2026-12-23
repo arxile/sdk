@@ -146,6 +146,29 @@ pub fn sees(viewer: ParticipantId, visibility: model.Visibility) bool {
     };
 }
 
+// What a participant is told whole, and not member by member as below.
+comptime {
+    // Everyone in the tree: who is in it, and the parts that it sees.
+    expectMembers(model.Participant, &.{ .id, .kind, .name });
+    expectMembers(model.Part, &.{ .content, .visibility });
+
+    // The author of a node: what its request took and was made with.
+    expectMembers(model.Provenance.Input, &.{ .estimate, .head, .lean, .reported, .tail });
+    expectMembers(model.Bound, &.{ .binding, .participant, .seq });
+    expectMembers(model.Binding.Character, &.{ .budget, .card, .lorebooks, .parameters, .prompt });
+    expectMembers(model.Binding.Human, &.{ .lorebooks, .persona });
+}
+
+/// Fails the build when `T` has a member beside `told`, until someone
+/// decides who learns it.
+fn expectMembers(comptime T: type, comptime told: []const std.meta.FieldEnum(T)) void {
+    for (fields(T)) |member| {
+        if (std.mem.findScalar(std.meta.FieldEnum(T), told, member) == null) {
+            @compileError("a participant is told a `" ++ @typeName(T) ++ "` whole, and nobody decided so of `" ++ @tagName(member) ++ "`");
+        }
+    }
+}
+
 /// The node as `role` sees it. The result shares memory with `node`. A
 /// node keeps its place in the tree even when the receiver sees none of
 /// its parts, because the path runs through it.
@@ -242,6 +265,15 @@ pub fn soundBinding(gpa: Allocator, kind: model.Participant.Kind, binding: model
     return true;
 }
 
+/// Whether a generation of `speaker` is made with `bound`, and the speaker
+/// may know it: its own binding, and that of a human.
+pub fn serves(bound: model.Bound, speaker: ParticipantId) bool {
+    return switch (bound.binding) {
+        .human => true,
+        .character => bound.participant.eql(speaker),
+    };
+}
+
 /// Whether a name or the text of a part says something: characters, and at
 /// least one of them.
 pub fn isText(bytes: []const u8) bool {
@@ -297,6 +329,11 @@ pub fn references(binding: model.Binding) usize {
     return count;
 }
 
+/// The fields of a struct, for a `switch` that one it gains does not pass.
+pub fn fields(comptime T: type) []const std.meta.FieldEnum(T) {
+    return std.enums.values(std.meta.FieldEnum(T));
+}
+
 /// What a node counts for in the size of its tree: the bytes of its text,
 /// and those of the names and the bindings by which it says how it was made.
 /// Each is bounded for one node, and here for all.
@@ -311,9 +348,16 @@ pub fn sizeOf(node: model.Node) usize {
 
     const made = node.provenance orelse return size;
 
-    if (made.carrier) |carrier| size += carrier.format.len + carrier.model.len;
-
-    for (made.bindings orelse &.{}) |bound| size += @sizeOf(model.Bound) + references(bound.binding) * @sizeOf(model.Reference);
+    inline for (comptime fields(model.Provenance)) |field| switch (field) {
+        .bindings => for (made.bindings orelse &.{}) |bound| {
+            size += @sizeOf(model.Bound) + references(bound.binding) * @sizeOf(model.Reference);
+        },
+        .carrier => if (made.carrier) |carrier| {
+            size += carrier.format.len + carrier.model.len;
+        },
+        // Of one size in every node.
+        .assembler, .first, .input, .moment, .resumes => {},
+    };
 
     return size;
 }
@@ -480,6 +524,20 @@ test "a binding is of the kind of its participant, has room for a history, and n
     }
 }
 
+/// Expects that no member has the value it would have if it were left out,
+/// since a test that compares what is told could not tell the two apart.
+fn expectSaid(value: anytype) !void {
+    const info = @typeInfo(@TypeOf(value)).@"struct";
+
+    inline for (info.field_names, info.field_types, info.field_attrs) |name, Field, attrs| {
+        const default = attrs.defaultValue(Field) orelse continue;
+
+        errdefer std.debug.print("`{s}` is left out\n", .{name});
+
+        try testing.expect(!std.meta.eql(default, @field(value, name)));
+    }
+}
+
 test "what is hidden in a node and what its provenance tells reach its author and an operator alone" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -516,8 +574,10 @@ test "what is hidden in a node and what its provenance tells reach its author an
     const for_author = try project(arena.allocator(), node, .{ .participant = author });
     const for_other = try project(arena.allocator(), node, .{ .participant = other });
 
-    // Every other member is the same for all, and none here has the value
-    // that a member left out would have.
+    try expectSaid(node);
+    try expectSaid(node.provenance.?);
+
+    // Every other member is the same for all.
     var spoken = node;
     var withheld = node;
 

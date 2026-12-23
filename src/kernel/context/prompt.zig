@@ -57,6 +57,14 @@ const Piece = struct {
     /// How long it is in the requests of a path.
     const Stay = enum { always, until_cut };
 
+    /// Whether it leaves at the first cut.
+    fn leaves(piece: Piece) bool {
+        return switch (piece.stay) {
+            .always => false,
+            .until_cut => true,
+        };
+    }
+
     fn before(_: void, a: Piece, b: Piece) bool {
         if (a.spot.depth != b.spot.depth) return a.spot.depth > b.spot.depth;
         if (a.spot.behind != b.spot.behind) return b.spot.behind;
@@ -82,7 +90,7 @@ pub const Composition = struct {
     lean: bool = false,
 
     fn holds(composition: Composition, piece: Piece) bool {
-        return !composition.lean or piece.stay == .always;
+        return !composition.lean or !piece.leaves();
     }
 
     pub fn headOf(composition: Composition, arena: Allocator) Allocator.Error![]const Rendered {
@@ -123,7 +131,7 @@ pub const Composition = struct {
             const cost = measure.text(piece.text);
 
             made.tokens += cost.tokens;
-            made.leaving += if (piece.stay == .until_cut) cost.tokens else 0;
+            made.leaving += if (piece.leaves()) cost.tokens else 0;
             made.exact = made.exact and cost.exact;
         }
 
@@ -142,6 +150,14 @@ pub const standard: []const Prompt.Part = &.{
     .{ .what = .{ .slot = .examples } },
     .{ .what = .{ .slot = .history } },
 };
+
+comptime {
+    for (std.enums.values(Prompt.Slot)) |slot| {
+        for (standard) |part| {
+            if (part.what.slot == slot) break;
+        } else @compileError("a request without a prompt has no slot `" ++ @tagName(slot) ++ "`");
+    }
+}
 
 /// Composes what stands beside the history. It lives in `arena` and in the
 /// bodies.
@@ -431,11 +447,11 @@ const Bench = struct {
     }
 };
 
-fn saying(comptime said: []const u8) Prompt.Part {
+fn saying(said: []const u8) Prompt.Part {
     return .{ .what = .{ .text = .{ .text = said } } };
 }
 
-fn filling(comptime slot: Prompt.Slot) Prompt.Part {
+fn filling(slot: Prompt.Slot) Prompt.Part {
     return .{ .what = .{ .slot = slot } };
 }
 
@@ -568,7 +584,7 @@ test "what has a depth stands by it, by its order, and by its place in the promp
     };
 
     const deep = struct {
-        fn deep(comptime said: []const u8, depth: u32, order: ?i64) Prompt.Part {
+        fn deep(said: []const u8, depth: u32, order: ?i64) Prompt.Part {
             var part = saying(said);
 
             part.depth = depth;
