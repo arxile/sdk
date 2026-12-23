@@ -45,8 +45,8 @@ pub const Zone = struct {
     leaving: u64 = 0,
     exact: bool = true,
 
-    fn lean(whole_zone: Zone) Zone {
-        return .{ .tokens = whole_zone.tokens - whole_zone.leaving, .exact = whole_zone.exact };
+    fn lean(texts: Zone) Zone {
+        return .{ .tokens = texts.tokens - texts.leaving, .exact = texts.exact };
     }
 };
 
@@ -98,10 +98,11 @@ pub fn assemble(costs: []const Cost, earlier: ?Earlier, budget: Budget, margin: 
     // they lost since is not taken off: estimates lean high, and a
     // difference of two would lean low. A provider may report any number,
     // so the sum stops at the top.
-    const grew = .{ beside.head.tokens -| before.head, beside.tail.tokens -| before.tail };
+    const head = beside.head.tokens -| before.head;
+    const tail = beside.tail.tokens -| before.tail;
 
-    var total: u64 = before.reported +| grew[0] +| grew[1] +| beside.added.tokens;
-    var estimated = !beside.added.exact or (grew[0] != 0 and !beside.head.exact) or (grew[1] != 0 and !beside.tail.exact);
+    var total: u64 = before.reported +| head +| tail +| beside.added.tokens;
+    var estimated = !beside.added.exact or (head != 0 and !beside.head.exact) or (tail != 0 and !beside.tail.exact);
 
     for (costs[before.at..]) |cost| {
         total +|= cost.tokens;

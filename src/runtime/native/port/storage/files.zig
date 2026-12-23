@@ -100,7 +100,7 @@ pub const Files = struct {
     pub fn deinit(files: *Files) void {
         files.unsettled.deinit(files.gpa);
 
-        for (std.enums.values(Shelf)) |shelf| files.dirs.get(shelf).close(files.io);
+        for (files.dirs.values) |dir| dir.close(files.io);
 
         files.lock.close(files.io);
     }

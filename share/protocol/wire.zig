@@ -465,7 +465,9 @@ test "a reply is a response with a result" {
 }
 
 test "the length of a value is that of its text" {
-    try testing.expectEqual("{\"text\":\"a\\n\"}".len, lengthOf(@as(@import("model.zig").Content, .{ .text = "a\n" })));
+    const content: @import("model.zig").Content = .{ .text = "a\n" };
+
+    try testing.expectEqual("{\"text\":\"a\\n\"}".len, lengthOf(content));
 }
 
 test "a notice is a notification without a tree and a number" {

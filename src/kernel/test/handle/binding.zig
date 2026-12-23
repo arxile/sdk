@@ -304,7 +304,9 @@ test "a generation asks for all that it reads at once, and takes the word of the
     const scene = try Scene.set(&bench);
 
     for ([_]struct { Kind, model.Reference }{ .{ .card, card }, .{ .persona, persona }, .{ .prompt, prompt }, .{ .parameters, parameters }, .{ .lorebook, book } }) |one| {
-        try bench.know(one[0], one[1]);
+        const kind, const reference = one;
+
+        try bench.know(kind, reference);
     }
 
     try scene.equip(&bench, roomy);

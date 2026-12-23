@@ -68,11 +68,9 @@ fn converse(runtime: *Runtime, connection: ConnectionId) Error!void {
         defer runtime.inbox.free(arrival);
 
         switch (arrival) {
-            .ended => |end| {
-                switch (end.how) {
-                    .complete => ended = true,
-                    .failed => return error.ReadFailed,
-                }
+            .ended => |end| switch (end.how) {
+                .complete => ended = true,
+                .failed => return error.ReadFailed,
             },
             .line, .unread, .call => try runtime.deliver(arrival),
         }

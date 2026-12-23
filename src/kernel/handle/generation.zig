@@ -181,7 +181,7 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
     // The parts arrive in order, a part does not change whether it is
     // hidden, and a delta carries text within the bound. Anything else is
     // an answer the kernel cannot take, and the generation ends on it.
-    const continues = parts.len != 0 and delta.part == parts.len - 1 and delta.hidden == parts[parts.len - 1].hidden;
+    const continues = if (running.parts.last()) |last| delta.part == parts.len - 1 and delta.hidden == last.hidden else false;
     const opens = delta.part == parts.len and parts.len < limits.parts;
 
     const acceptable = (continues or opens) and
@@ -320,7 +320,6 @@ fn borrow(arena: Allocator, running: *const Generation) Allocator.Error![]const 
 
 /// A node of the path that the speaker sees.
 const Seen = struct {
-    node: NodeId,
     turn: effects.Request.Turn,
     cost: effects.format.Cost,
 };
@@ -391,7 +390,7 @@ fn assemble(
                 .parts = projected.parts,
             };
 
-            try seen.append(step.arena, .{ .node = id, .turn = turn, .cost = step.carrier.measure.turn(speaker, turn) });
+            try seen.append(step.arena, .{ .turn = turn, .cost = step.carrier.measure.turn(speaker, turn) });
         }
 
         // A request that held no node recorded none, and the walk then
@@ -401,9 +400,11 @@ fn assemble(
         if (first.eql(id)) break;
     }
 
-    std.mem.reverse(NodeId, seen.items(.node));
-    std.mem.reverse(effects.Request.Turn, seen.items(.turn));
-    std.mem.reverse(effects.format.Cost, seen.items(.cost));
+    const turns = seen.items(.turn);
+    const costs = seen.items(.cost);
+
+    std.mem.reverse(effects.Request.Turn, turns);
+    std.mem.reverse(effects.format.Cost, costs);
 
     const input: ?model.Provenance.Input = if (last) |request| request.made.input else null;
 
@@ -419,7 +420,7 @@ fn assemble(
         if (!carrier.eql(step.carrier.named) or request.made.assembler != window_zig.version) break :earlier null;
 
         break :earlier .{
-            .at = seen.len - request.since,
+            .at = turns.len - request.since,
             .reported = counted.reported orelse break :earlier null,
             .head = counted.head,
             .tail = counted.tail,
@@ -446,7 +447,7 @@ fn assemble(
 
     if (left) beside = beside.lean();
 
-    const window = window_zig.assemble(seen.items(.cost), earlier, equipment.budget, step.kernel.limits.margin, beside);
+    const window = window_zig.assemble(costs, earlier, equipment.budget, step.kernel.limits.margin, beside);
     const lean = left or window.lean;
 
     if (lean) {
@@ -456,11 +457,11 @@ fn assemble(
 
     return .{
         .head = try composition.headOf(step.arena),
-        .turns = seen.items(.turn)[window.start..],
+        .turns = turns[window.start..],
         .tail = try composition.tailOf(step.arena),
         .phrases = composition.phrases,
         .parameters = composition.parameters,
-        .first = if (window.start < seen.len) seen.items(.node)[window.start] else null,
+        .first = if (window.start < turns.len) turns[window.start].node else null,
         .window = window,
         .head_cost = beside.head.tokens,
         .tail_cost = beside.tail.tokens,

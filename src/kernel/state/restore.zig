@@ -147,21 +147,19 @@ pub const Restore = struct {
 
     /// `seq` is the number of the change that brought the chat.
     fn addChat(tree: *Tree, chat: model.Chat, seq: u64) Error!void {
-        if (!isText(chat.name) or tree.chats.contains(chat.id)) return error.Damaged;
-        if (!tree.nodes.contains(chat.head)) return error.Damaged;
+        if (!isText(chat.name) or !tree.nodes.contains(chat.head)) return error.Damaged;
 
         const name = try tree.arena.allocator().dupe(u8, chat.name);
+        const added = try tree.chats.getOrPutValue(tree.gpa, chat.id, .{ .id = chat.id, .name = name, .head = chat.head });
 
-        try tree.chats.put(tree.gpa, chat.id, .{ .id = chat.id, .name = name, .head = chat.head });
-
-        const added = tree.chats.getPtr(chat.id).?;
+        if (added.found_existing) return error.Damaged;
 
         // Only a receiver that is no operator is told of none.
         const bindings = chat.bindings orelse return error.Damaged;
 
         if (!try soundBindings(tree, bindings, seq)) return error.Damaged;
 
-        for (bindings) |bound| try setBinding(tree, added, bound);
+        for (bindings) |bound| try setBinding(tree, added.value_ptr, bound);
     }
 
     fn moveChat(tree: *Tree, id: ChatId, head: NodeId) error{Damaged}!void {
@@ -190,7 +188,7 @@ pub const Restore = struct {
     fn setBinding(tree: *Tree, chat: *Tree.Chat, bound: model.Bound) Allocator.Error!void {
         try chat.bindings.ensureUnusedCapacity(tree.gpa, 1);
 
-        chat.bind(tree.gpa, try tree_zig.own(tree.gpa, bound));
+        chat.bind(tree.gpa, try tree_zig.own(tree.gpa, model.Bound, bound));
     }
 
     /// Whether `bindings` can be what participants of the tree were bound to
@@ -214,7 +212,7 @@ pub const Restore = struct {
         if (!sound(tree, node)) return error.Damaged;
         if (node.provenance) |made| if (!try soundProvenance(tree, made, node.author.?, seq)) return error.Damaged;
 
-        const owned = try tree_zig.own(tree.arena.allocator(), node);
+        const owned = try tree_zig.own(tree.arena.allocator(), model.Node, node);
 
         try tree.nodes.put(tree.gpa, node.id, owned.value);
 

@@ -304,7 +304,7 @@ pub const Step = struct {
         // Nothing else is taken from the arena of the tree until the node
         // is attached, so the copy stays the allocation made last and can
         // be given back.
-        const node = try tree_zig.own(owned, @as(protocol.model.Node, .{
+        const node = try tree_zig.own(owned, protocol.model.Node, .{
             .id = step.fresh(protocol.id.NodeId, tree.nodes),
             .parent = located.chat.head,
             .author = draft.author,
@@ -313,7 +313,7 @@ pub const Step = struct {
             .origin = .plain,
             .incomplete = draft.incomplete,
             .provenance = draft.provenance,
-        }));
+        });
         errdefer owned.free(node.block);
 
         try step.emit(tree, .@"node.added", .{ .node = node.value });

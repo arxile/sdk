@@ -295,8 +295,8 @@ const Composer = struct {
                 // Several humans may have one persona.
                 try c.put(spot, .system, try macro.renderAgain(c.arena, scope, persona.text, &c.left), .always);
             },
-            .examples => for (if (card) |held| held.body.examples else &.{}, 0..) |*example, number| {
-                const scope = c.told(spot, card.?.definition, try c.element(&example.id, number));
+            .examples => if (card) |held| for (held.body.examples, 0..) |*example, number| {
+                const scope = c.told(spot, held.definition, try c.element(&example.id, number));
 
                 try c.put(spot, .system, try c.render(scope, example.text), .until_cut);
             },
@@ -341,25 +341,16 @@ const Composer = struct {
     fn put(c: *Composer, spot: Spot, role: Role, said: []const u8, stay: Piece.Stay) Allocator.Error!void {
         if (protocol.model.blank(said)) return;
 
-        const piece: Piece = .{ .role = role, .text = said, .stay = stay };
-
         switch (spot) {
-            .head => try c.head.append(c.arena, piece),
-            .behind => {
-                var last = piece;
-
-                last.behind = true;
-
-                try c.tail.append(c.arena, last);
-            },
-            .among => |place| {
-                var inner = piece;
-
-                inner.depth = @min(place.depth, c.given.depth);
-                inner.order = place.order;
-
-                try c.tail.append(c.arena, inner);
-            },
+            .head => try c.head.append(c.arena, .{ .role = role, .text = said, .stay = stay }),
+            .behind => try c.tail.append(c.arena, .{ .role = role, .text = said, .stay = stay, .behind = true }),
+            .among => |place| try c.tail.append(c.arena, .{
+                .role = role,
+                .text = said,
+                .stay = stay,
+                .depth = @min(place.depth, c.given.depth),
+                .order = place.order,
+            }),
         }
     }
 

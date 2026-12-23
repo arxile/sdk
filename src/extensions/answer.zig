@@ -13,8 +13,8 @@ const Allocator = std.mem.Allocator;
 /// next part, and consecutive pieces of one kind are one part.
 pub const Parts = struct {
     count: u32 = 0,
-    /// Whether the last part is hidden; it says nothing while there is none.
-    hidden: bool = false,
+    /// What the last part holds; null while there is none.
+    last: ?Kind = null,
 
     /// What the text of an answer is. A thought becomes a hidden part.
     pub const Kind = enum { reply, thought };
@@ -30,14 +30,12 @@ pub const Parts = struct {
     ) effects.format.DecodeError!void {
         if (text.len == 0) return;
 
-        const hidden = kind == .thought;
-
-        if (parts.count == 0 or parts.hidden != hidden) {
+        if (parts.last != kind) {
             parts.count = std.math.add(u32, parts.count, 1) catch return error.Malformed;
-            parts.hidden = hidden;
+            parts.last = kind;
         }
 
-        try items.append(arena, .{ .delta = .{ .part = parts.count - 1, .hidden = hidden, .text = text } });
+        try items.append(arena, .{ .delta = .{ .part = parts.count - 1, .hidden = kind == .thought, .text = text } });
     }
 };
 
@@ -114,7 +112,7 @@ test "text of one kind is one part, and text of the other kind opens the next" {
 
     try testing.expectEqualDeep(expected, items.items);
 
-    var full: Parts = .{ .count = std.math.maxInt(u32), .hidden = true };
+    var full: Parts = .{ .count = std.math.maxInt(u32), .last = .thought };
 
     try testing.expectError(error.Malformed, full.add(arena.allocator(), &items, .reply, "f"));
 }

@@ -301,7 +301,7 @@ pub fn Owned(comptime T: type) type {
 /// Copies what `value` points to into one allocation. A copy that is not
 /// needed after all is then given back whole, because an arena takes back
 /// only the allocation it made last.
-pub fn own(allocator: Allocator, value: anytype) Allocator.Error!Owned(@TypeOf(value)) {
+pub fn own(allocator: Allocator, comptime T: type, value: T) Allocator.Error!Owned(T) {
     const block = try allocator.alloc(u8, reach(value));
     errdefer allocator.free(block);
 
@@ -379,7 +379,7 @@ test "a value is copied into one allocation, which an arena takes back" {
         .{ .visibility = .all, .content = .{ .text = "Hello." } },
     };
 
-    const first = try own(arena.allocator(), parts);
+    const first = try own(arena.allocator(), []const model.Part, parts);
 
     try testing.expectEqualDeep(parts, first.value);
 
@@ -391,7 +391,7 @@ test "a value is copied into one allocation, which an arena takes back" {
     arena.allocator().free(first.block);
 
     // The next copy lies where the one given back lay.
-    const second = try own(arena.allocator(), parts);
+    const second = try own(arena.allocator(), []const model.Part, parts);
 
     try testing.expectEqual(first.block.ptr, second.block.ptr);
 }
@@ -419,7 +419,7 @@ test "a copy finds room for lists that lie behind bytes, wherever its memory beg
         var memory: [1024]u8 align(@alignOf(model.Bound)) = undefined;
         var fixed: std.heap.FixedBufferAllocator = .init(memory[offset..]);
 
-        const owned = try own(fixed.allocator(), chat);
+        const owned = try own(fixed.allocator(), model.Chat, chat);
 
         try testing.expectEqualDeep(chat, owned.value);
     }

@@ -116,18 +116,16 @@ fn ofFile(told: std.Tz, time: i64) i32 {
 /// The bias of the kernel, which every process can read, in units of a
 /// hundred nanoseconds that UTC is ahead of the local time.
 fn ofWindows() i32 {
-    const bias = &std.os.windows.SharedUserData.TimeZoneBias;
+    const bias: *const volatile std.os.windows.KSYSTEM_TIME = &std.os.windows.SharedUserData.TimeZoneBias;
 
     // The first half is read again when a change fell between the two.
     while (true) {
-        const high = @as(*const volatile i32, @ptrCast(&bias.High1Time)).*;
-        const low = @as(*const volatile u32, @ptrCast(&bias.LowPart)).*;
+        const high: i64 = bias.High1Time;
+        const low = bias.LowPart;
 
-        if (@as(*const volatile i32, @ptrCast(&bias.High2Time)).* != high) continue;
+        if (bias.High2Time != high) continue;
 
-        const units = @as(i64, high) << 32 | low;
-
-        return @intCast(-@divTrunc(units, std.time.ns_per_min / 100));
+        return @intCast(-@divTrunc(high << 32 | low, std.time.ns_per_min / 100));
     }
 }
 
@@ -160,11 +158,12 @@ const Rule = struct {
             var days: i64 = 0;
 
             for (epoch.epoch_year..year) |passed| days += epoch.getDaysInYear(@intCast(passed));
-            for (1..day.month) |passed| days += epoch.getDaysInMonth(year, @fromBackingInt(@as(u4, @intCast(passed))));
+            for (1..day.month) |passed| days += epoch.getDaysInMonth(year, @fromBackingInt(@intCast(passed)));
 
             // The epoch began on a Thursday.
             const first = @mod(days + 4, 7);
-            const until: i64 = @mod(day.weekday - first, 7) + 7 * @as(i64, day.week - 1);
+            const weeks: i64 = day.week - 1;
+            const until = @mod(day.weekday - first, 7) + 7 * weeks;
 
             days += if (until < epoch.getDaysInMonth(year, month)) until else until - 7;
 
@@ -185,7 +184,7 @@ const Rule = struct {
         if (!reader.name()) return null;
 
         // Summer time is an hour ahead unless the rule says otherwise.
-        const ahead = if (reader.rest.len != 0 and reader.rest[0] == ',') standard + std.time.s_per_hour else -(reader.clock() orelse return null);
+        const ahead = if (std.mem.startsWith(u8, reader.rest, ",")) standard + std.time.s_per_hour else -(reader.clock() orelse return null);
         const begins = reader.day() orelse return null;
         const ends = reader.day() orelse return null;
 
@@ -214,7 +213,7 @@ const Rule = struct {
         fn name(reader: *Reader) bool {
             const rest = reader.rest;
 
-            const len = if (rest.len != 0 and rest[0] == '<')
+            const len = if (std.mem.startsWith(u8, rest, "<"))
                 (std.mem.findScalar(u8, rest, '>') orelse return false) + 1
             else
                 std.mem.findNone(u8, rest, std.ascii.letters) orelse rest.len;
@@ -226,20 +225,23 @@ const Rule = struct {
 
         /// Hours, and after a colon minutes and seconds, with a sign.
         fn clock(reader: *Reader) ?i32 {
-            const signed = reader.rest.len != 0 and (reader.rest[0] == '-' or reader.rest[0] == '+');
-            const sign: i32 = if (signed and reader.rest[0] == '-') -1 else 1;
+            const negative = reader.passed('-');
 
-            if (signed) reader.rest = reader.rest[1..];
+            if (!negative) _ = reader.passed('+');
 
-            var seconds = std.time.s_per_hour * @as(i32, reader.number() orelse return null);
+            const hours: i32 = reader.number() orelse return null;
+
+            var seconds = hours * std.time.s_per_hour;
 
             for ([_]i32{ std.time.s_per_min, 1 }) |unit| {
                 if (!reader.passed(':')) break;
 
-                seconds += unit * @as(i32, reader.number() orelse return null);
+                const count: i32 = reader.number() orelse return null;
+
+                seconds += count * unit;
             }
 
-            return sign * seconds;
+            return if (negative) -seconds else seconds;
         }
 
         fn day(reader: *Reader) ?Day {
@@ -259,9 +261,7 @@ const Rule = struct {
         }
 
         fn passed(reader: *Reader, byte: u8) bool {
-            if (reader.rest.len == 0 or reader.rest[0] != byte) return false;
-
-            reader.rest = reader.rest[1..];
+            reader.rest = std.mem.cutPrefix(u8, reader.rest, &.{byte}) orelse return false;
 
             return true;
         }

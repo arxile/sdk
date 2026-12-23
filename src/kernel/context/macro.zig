@@ -61,28 +61,26 @@ pub const Macro = enum {
     /// The macros by their names, whatever the case.
     const by_name: std.StaticStringMapWithEql(Macro, std.static_string_map.eqlAsciiIgnoreCase) = .initEnum();
 
-    /// Whether what it gives is drawn.
-    fn drawn(macro: Macro) bool {
-        return switch (macro) {
-            .pick, .random, .roll => true,
-            else => false,
-        };
-    }
+    /// What is known of a macro before it is replaced.
+    const Nature = struct {
+        /// Whether it means something with an argument, without one, or
+        /// either way.
+        argument: enum { either, none, some } = .none,
+        /// What it gives is drawn.
+        drawn: bool = false,
+        /// It gives the name of a participant.
+        names: bool = false,
+    };
 
-    /// Whether it gives the name of a participant.
-    fn names(macro: Macro) bool {
+    fn nature(macro: Macro) Nature {
         return switch (macro) {
-            .char, .charifnotgroup, .group, .groupnotmuted, .notchar, .user => true,
-            else => false,
-        };
-    }
-
-    /// Whether it means something with an argument, or without one.
-    fn takes(macro: Macro, argument: enum { none, some }) bool {
-        return switch (macro) {
-            .@"//", .comment, .hidden_key => true,
-            .datetimeformat, .pick, .random, .reverse, .roll => argument == .some,
-            else => argument == .none,
+            .@"//", .comment, .hidden_key => .{ .argument = .either },
+            .char, .charifnotgroup, .group, .groupnotmuted, .notchar, .user => .{ .names = true },
+            .chardescription, .charpersonality, .charscenario, .description, .original, .persona, .personality, .scenario => .{},
+            .pick, .random, .roll => .{ .argument = .some, .drawn = true },
+            .date, .isodate, .isotime, .time, .weekday => .{},
+            .datetimeformat, .reverse => .{ .argument = .some },
+            .newline, .noop, .trim => .{},
         };
     }
 };
@@ -170,20 +168,18 @@ pub fn render(arena: Allocator, scope: Scope, text: []const u8, left: *usize) Er
         return text;
     }
 
-    var out: std.ArrayList(u8) = try .initCapacity(arena, text.len);
-
     var rendering: Rendering = .{
         .arena = arena,
         .scope = scope,
         .text = text,
         .marks = try find(arena, text),
         .left = left,
-        .out = &out,
+        .out = try .initCapacity(arena, text.len),
     };
 
     try rendering.span(.{ .from = 0, .to = text.len, .first = 0 }, 0);
 
-    return out.items;
+    return rendering.out.items;
 }
 
 /// As `render`, for a text that another one names or that is written several
@@ -198,7 +194,7 @@ pub fn renderAgain(arena: Allocator, scope: Scope, text: []const u8, left: *usiz
 pub fn names(arena: Allocator, text: []const u8) Error!bool {
     for (try find(arena, text)) |mark| {
         if (mark.macro) |macro| {
-            if (macro.names()) return true;
+            if (macro.nature().names) return true;
         }
     }
 
@@ -262,8 +258,8 @@ fn find(arena: Allocator, text: []const u8) Error![]const Mark {
             marks.appendAssumeCapacity(.{ .open = @intCast(found) });
 
             at = found + 2;
-        } else if (std.mem.startsWith(u8, rest, "}}") and open.items.len != 0) {
-            const mark = &marks.items[open.pop().?];
+        } else if (std.mem.startsWith(u8, rest, "}}")) {
+            const mark = &marks.items[open.pop() orelse continue];
 
             mark.close = @intCast(found);
             mark.after = @intCast(marks.items.len);
@@ -283,7 +279,7 @@ fn find(arena: Allocator, text: []const u8) Error![]const Mark {
         mark.macro = macro;
         mark.number = number;
 
-        number += @intFromBool(macro.drawn());
+        number += @intFromBool(macro.nature().drawn);
     }
 
     return marks.items;
@@ -309,7 +305,7 @@ const Rendering = struct {
     text: []const u8,
     marks: []const Mark,
     left: *usize,
-    out: *std.ArrayList(u8),
+    out: std.ArrayList(u8),
     /// The line breaks that come next are taken away.
     trimming: bool = false,
     /// The text is an option of a list that commas part.
@@ -358,8 +354,13 @@ const Rendering = struct {
         const scope = r.scope;
         const mark = r.marks[index];
         const argument = r.argumentOf(index);
+        const empty = argument.from == argument.to;
 
-        if (!known.takes(if (argument.from == argument.to) .none else .some)) return false;
+        switch (known.nature().argument) {
+            .either => {},
+            .none => if (!empty) return false,
+            .some => if (empty) return false,
+        }
 
         switch (known) {
             // What lies in them is not looked at.
@@ -491,15 +492,14 @@ const Rendering = struct {
 
     /// The text of a stretch, apart from the rest.
     fn apart(r: *const Rendering, stretch: Span, depth: usize) Error![]const u8 {
-        var out: std.ArrayList(u8) = .empty;
         var inner = r.*;
 
-        inner.out = &out;
+        inner.out = .empty;
         inner.trimming = false;
 
         try inner.span(stretch, depth + 1);
 
-        return out.items;
+        return inner.out.items;
     }
 
     /// A number below `count`, by the seed and by where the text asks for
@@ -519,7 +519,7 @@ const Rendering = struct {
         hash.update(r.scope.place.element);
         hash.update(&asked);
 
-        return @intCast(@as(u128, hash.finalInt()) * count >> 64);
+        return @intCast(std.math.mulWide(u64, hash.finalInt(), count) >> 64);
     }
 
     /// Writes the time by the letters that Moment.js reads. What is none of
@@ -796,9 +796,11 @@ const Bench = struct {
 
     fn expect(bench: *Bench, scope: Scope, cases: []const [2][]const u8) !void {
         for (cases) |case| {
-            errdefer std.debug.print("text {s}\n", .{case[0]});
+            const text, const expected = case;
 
-            try testing.expectEqualStrings(case[1], try bench.say(scope, case[0]));
+            errdefer std.debug.print("text {s}\n", .{text});
+
+            try testing.expectEqualStrings(expected, try bench.say(scope, text));
         }
     }
 };

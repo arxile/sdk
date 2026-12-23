@@ -35,8 +35,11 @@ pub fn bind(step: *Step, role: Role, params: Command.ChatBind) HandleError!Reply
     if (!try tree_zig.soundBinding(step.arena, participant.kind, params.binding)) return error.InvalidParams;
     if (chat.state != .idle) return error.Busy;
 
-    const replaced: ?model.Bound = if (chat.bindings.get(params.participant)) |held| held.value else null;
-    const seq: ?u64 = if (replaced) |bound| bound.seq else null;
+    // What tells of the binding that is replaced, and what goes with it.
+    const seq: ?u64, const freed: usize = if (chat.bindings.get(params.participant)) |held|
+        .{ held.value.seq, tree_zig.references(held.value.binding) }
+    else
+        .{ null, 0 };
 
     if (seq != params.expect) {
         step.refused.seq = seq;
@@ -45,7 +48,6 @@ pub fn bind(step: *Step, role: Role, params: Command.ChatBind) HandleError!Reply
     }
 
     const wanted = tree_zig.references(params.binding);
-    const freed = if (replaced) |bound| tree_zig.references(bound.binding) else 0;
 
     var held_now: usize = 0;
 
@@ -59,11 +61,11 @@ pub fn bind(step: *Step, role: Role, params: Command.ChatBind) HandleError!Reply
 
     try chat.bindings.ensureUnusedCapacity(gpa, 1);
 
-    const held = try tree_zig.own(gpa, @as(model.Bound, .{
+    const held = try tree_zig.own(gpa, model.Bound, .{
         .participant = params.participant,
         .seq = step.next(tree),
         .binding = params.binding,
-    }));
+    });
     errdefer gpa.free(held.block);
 
     try step.emit(tree, .@"chat.bound", .{

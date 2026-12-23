@@ -203,8 +203,7 @@ pub fn write(arena: Allocator, quirks: effects.format.Quirks, request: Generate)
     }
 
     const last = history.lastPtr().?;
-    const ending: ?Turn = if (last.turn) |index| request.transcript[index] else null;
-    const cut = last.role == .speaker and ending.?.incomplete;
+    const cut = last.role == .speaker and last.turn.?.incomplete;
     const resumed = cut and quirks.prefill;
 
     // The endpoint goes on in a reply cut short, and may refuse one that
@@ -258,7 +257,7 @@ pub fn write(arena: Allocator, quirks: effects.format.Quirks, request: Generate)
     return .{
         .system = if (system.items.len == 0) null else try paragraphs(arena, system.items),
         .messages = try made.finish(),
-        .resumes = if (resumed) ending.?.node else null,
+        .resumes = if (resumed) last.turn.?.node else null,
     };
 }
 
@@ -280,7 +279,7 @@ const Utterance = struct {
     /// It is the first of its turn, and the turn goes on in no other.
     opens: bool = true,
     /// The turn that its end is of; null for the words that open a request.
-    turn: ?usize,
+    turn: ?*const Turn,
 
     /// Takes the whitespace from its end.
     fn trim(utterance: *Utterance) void {
@@ -311,30 +310,31 @@ fn utterances(arena: Allocator, request: Generate) Allocator.Error!std.ArrayList
     // goes on in it.
     var blanks: std.ArrayList([]const u8) = .empty;
 
-    for (request.transcript, 0..) |turn, index| {
-        const before: ?Turn = if (list.last()) |spoken| request.transcript[spoken.turn.?] else null;
-
-        // The last text is of a reply in which this author was cut short,
-        // so the first text here goes on in it. The request for this turn
+    for (request.transcript) |*turn| {
+        // The last text, where it is of a reply in which this author was cut
+        // short. The first text here goes on in it: the request for this turn
         // asked for that, whatever silent turns stood behind the reply.
-        var continues = if (before) |spoke| spoke.incomplete and spoke.author.eql(turn.author) else false;
+        var cut: ?*Utterance = if (list.lastPtr()) |last|
+            if (last.turn.?.incomplete and last.turn.?.author.eql(turn.author)) last else null
+        else
+            null;
+
         var opens = true;
 
         for (turn.parts) |part| {
-            const text = carried(request.speaker, turn, part) orelse continue;
+            const text = carried(request.speaker, turn.*, part) orelse continue;
 
-            if (continues) {
-                const cut = list.lastPtr().?;
-                const resumes = if (turn.resumes) |node| node.eql(before.?.node) else false;
+            if (cut) |reply| {
+                const resumes = if (turn.resumes) |node| node.eql(reply.turn.?.node) else false;
 
                 // What the provider went on with stands in the place of the
                 // whitespace that it was not sent.
-                if (resumes) cut.trim() else try cut.pieces.appendSlice(arena, blanks.items);
+                if (resumes) reply.trim() else try reply.pieces.appendSlice(arena, blanks.items);
 
-                try cut.pieces.append(arena, text);
+                try reply.pieces.append(arena, text);
 
-                cut.turn = index;
-                continues = false;
+                reply.turn = turn;
+                cut = null;
                 opens = false;
 
                 blanks.clearRetainingCapacity();
@@ -356,7 +356,7 @@ fn utterances(arena: Allocator, request: Generate) Allocator.Error!std.ArrayList
 
             pieces.appendAssumeCapacity(text);
 
-            try list.append(arena, .{ .role = role(request.speaker, turn), .pieces = pieces, .opens = opens, .turn = index });
+            try list.append(arena, .{ .role = role(request.speaker, turn.*), .pieces = pieces, .opens = opens, .turn = turn });
 
             opens = false;
         }

@@ -307,15 +307,15 @@ pub const check = if (@import("builtin").is_test) struct {
     /// stream goes on after them. The items live in `arena` and in the
     /// chunks.
     pub fn read(arena: Allocator, format: Format, chunks: []const []const u8) DecodeError![]const effects.Item {
-        return take(arena, format, chunks, false);
+        return take(arena, format, chunks, .more);
     }
 
     /// As `read`, for an answer whose stream ends after `chunks`.
     pub fn readAll(arena: Allocator, format: Format, chunks: []const []const u8) DecodeError![]const effects.Item {
-        return take(arena, format, chunks, true);
+        return take(arena, format, chunks, .end);
     }
 
-    fn take(arena: Allocator, format: Format, chunks: []const []const u8, ended: bool) DecodeError![]const effects.Item {
+    fn take(arena: Allocator, format: Format, chunks: []const []const u8, after: enum { end, more }) DecodeError![]const effects.Item {
         var stream: Stream = .{};
         defer stream.deinit(testing.allocator);
 
@@ -329,7 +329,7 @@ pub const check = if (@import("builtin").is_test) struct {
             if (next.fault != null) return error.OutOfMemory;
         }
 
-        if (ended) {
+        if (after == .end) {
             if (try stream.end(arena, format)) |last| try items.append(arena, last);
         }
 

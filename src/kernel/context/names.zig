@@ -26,10 +26,13 @@ pub fn of(
     nicknames: []const Nickname,
     author: ParticipantId,
 ) Allocator.Error!Names {
+    const self = for (participants) |participant| {
+        if (participant.id.eql(author)) break participant;
+    } else unreachable;
+
     var humans: std.ArrayList([]const u8) = .empty;
     var characters: std.ArrayList([]const u8) = .empty;
     var others: std.ArrayList([]const u8) = .empty;
-    var self: ?Participant = null;
 
     for (participants) |participant| {
         const name = called(participant, nicknames);
@@ -39,16 +42,16 @@ pub fn of(
             .character => characters.append(arena, name),
         };
 
-        if (participant.id.eql(author)) self = participant else try others.append(arena, name);
+        if (!participant.id.eql(author)) try others.append(arena, name);
     }
 
     const everyone = try std.mem.join(arena, ", ", others.items);
     const group = try std.mem.join(arena, ", ", characters.items);
-    const own = called(self.?, nicknames);
+    const own = called(self, nicknames);
 
     return .{
-        .char = if (self.?.kind == .character) own else if (characters.items.len == 0) everyone else group,
-        .user = if (self.?.kind == .human) own else if (humans.items.len == 0) everyone else try std.mem.join(arena, ", ", humans.items),
+        .char = if (self.kind == .character) own else if (characters.items.len == 0) everyone else group,
+        .user = if (self.kind == .human) own else if (humans.items.len == 0) everyone else try std.mem.join(arena, ", ", humans.items),
         .group = group,
         .others = everyone,
     };

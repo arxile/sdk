@@ -127,19 +127,17 @@ pub fn parse(arena: Allocator, text: []const u8) Allocator.Error![]const Event {
 pub fn Reader(comptime State: type) type {
     return struct {
         pub fn end(arena: Allocator, state: []const u8) DecodeError!Item {
-            const kept: State = if (state.len == 0) .{} else try json(State, arena, state, own);
+            const kept = try remembered(arena, state);
 
             return kept.cut();
         }
 
         pub fn decode(arena: Allocator, state: []const u8, frames: []const u8) DecodeError!effects.format.Decoded {
-            // Nothing is remembered before the first event, and there the
-            // mark may stand, whole: a stream that began with a part of it
-            // began with text.
-            const first = state.len == 0;
-            const text = if (first) std.mem.cutPrefix(u8, frames, mark) orelse frames else frames;
+            // The mark may stand before the first event, and there whole: a
+            // stream that began with a part of it began with text.
+            const text = if (state.len == 0) std.mem.cutPrefix(u8, frames, mark) orelse frames else frames;
 
-            var kept: State = if (first) .{} else try json(State, arena, state, own);
+            var kept = try remembered(arena, state);
             var items: std.ArrayList(Item) = .empty;
 
             for (try parse(arena, text)) |event| {
@@ -153,6 +151,11 @@ pub fn Reader(comptime State: type) type {
             }
 
             return .{ .items = items.items, .state = try std.json.Stringify.valueAlloc(arena, kept, .{}) };
+        }
+
+        /// Nothing is remembered before the first event.
+        fn remembered(arena: Allocator, state: []const u8) DecodeError!State {
+            return if (state.len == 0) .{} else json(State, arena, state, own);
         }
     };
 }
@@ -245,12 +248,9 @@ const Lines = struct {
     fn next(lines: *Lines) ?[]const u8 {
         const rest = lines.rest;
         const end = std.mem.findAny(u8, rest, line_ends) orelse return null;
+        const after = rest[end..];
 
-        var after = end + 1;
-
-        if (rest[end] == '\r' and after < rest.len and rest[after] == '\n') after += 1;
-
-        lines.rest = rest[after..];
+        lines.rest = std.mem.cutPrefix(u8, after, "\r\n") orelse after[1..];
 
         return rest[0..end];
     }
