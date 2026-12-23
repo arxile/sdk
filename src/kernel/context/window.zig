@@ -11,10 +11,6 @@ const protocol = @import("protocol");
 const Budget = protocol.model.Budget;
 const Cost = effects.format.Cost;
 
-/// Goes into the provenance of a generated node. It changes when the rules
-/// give another window for the same costs and the same budget.
-pub const version: u32 = 2;
-
 /// A share is written in thousandths, because the protocol has no form for
 /// a fraction.
 const whole: u32 = 1000;

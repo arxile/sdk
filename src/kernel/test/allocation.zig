@@ -64,7 +64,7 @@ const Rig = struct {
     kernel: kernel_zig.Kernel,
     arena: std.heap.ArenaAllocator,
     sweep: Sweep,
-    now: i64 = 1_700_000_000_000,
+    now: i64 = scenes.began,
     tick: u8 = 0,
     head: NodeId = undefined,
 
@@ -227,7 +227,8 @@ fn scenario(sweep: Sweep) !usize {
 
     const finished = try rig.generate(chat, bo);
 
-    try rig.report(finished, .{ .input = 16 << 10 });
+    // A token for four bytes of what Ann said.
+    try rig.report(finished, .{ .input = long.len / 4 });
     try rig.report(finished, .{ .delta = .{ .part = 0, .hidden = true, .text = "She is early." } });
     try rig.report(finished, .{ .delta = .{ .part = 1, .hidden = false, .text = "Good " } });
     try rig.report(finished, .{ .delta = .{ .part = 1, .hidden = false, .text = &long } });

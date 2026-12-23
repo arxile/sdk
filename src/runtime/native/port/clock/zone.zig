@@ -56,25 +56,42 @@ fn read(arena: Allocator, bytes: []const u8) Allocator.Error!?std.Tz {
     };
 }
 
+/// What each block of a file begins with (RFC 8536, section 3.1).
+const Header = extern struct {
+    magic: [4]u8,
+    version: u8,
+    reserved: [15]u8,
+    counts: [6]u32,
+};
+
 /// Whether a file holds as much as its headers count, and no leap second
-/// that is beyond reason. The parser of the standard library reckons with
-/// both as they are, and takes memory by the counts before it reads on.
+/// that is beyond reason: one before the epoch or tens of thousands of years
+/// after it, or one that brings their sum past two minutes. The parser of
+/// the standard library reckons with both as they are, and takes memory by
+/// the counts before it reads on.
 fn whole(bytes: []const u8) bool {
     var reader: std.Io.Reader = .fixed(bytes);
 
     // What a file of the first version holds, and then the same with times
     // of twice the length.
     inline for (.{ i32, i64 }) |Time| {
-        const start = reader.takeArray(20) catch return false;
+        const header = reader.takeStruct(Header, .big) catch return false;
 
-        var counts: [6]u64 = undefined;
+        // A sum of them may be more than a size of the machine.
+        var counts: [header.counts.len]u64 = undefined;
 
-        for (&counts) |*count| count.* = reader.takeInt(u32, .big) catch return false;
+        for (&counts, header.counts) |*count, written| count.* = written;
 
         const universal, const standard, const leaps, const changes, const kinds, const names = counts;
 
-        reader.discardAll64(changes * (@sizeOf(Time) + 1) + kinds * 6 + names) catch return false;
+        // A change has its time and the number of its kind. A kind has its
+        // offset, whether it is summer time, and where its name begins.
+        const change_len = @sizeOf(Time) + 1;
+        const kind_len = @sizeOf(i32) + 2;
 
+        reader.discardAll64(changes * change_len + kinds * kind_len + names) catch return false;
+
+        // A leap second has its time and the sum of all up to it.
         for (0..@intCast(leaps)) |_| {
             const time = reader.takeInt(Time, .big) catch return false;
             const seconds = reader.takeInt(i32, .big) catch return false;
@@ -85,7 +102,7 @@ fn whole(bytes: []const u8) bool {
         reader.discardAll64(universal + standard) catch return false;
 
         // The first version has no second part.
-        if (start["TZif".len] == 0) break;
+        if (header.version == 0) break;
     }
 
     return true;
@@ -145,6 +162,7 @@ const Rule = struct {
         month: epoch.Month,
         week: u3,
         weekday: u3,
+        /// Two o'clock, unless the rule says otherwise.
         clock: i32 = 2 * std.time.s_per_hour,
 
         /// The seconds from the epoch to that time, were it in UTC.
@@ -272,15 +290,23 @@ const Rule = struct {
 
 const testing = std.testing;
 
+/// The rule of Berlin, and the second at which its summer of 2026 begins.
+const berlin = "CET-1CEST,M3.5.0,M10.5.0/3";
+const spring: i64 = 1_774_746_000;
+
 test "a rule tells when the local time changes, on either side of the equator" {
     const hour: i32 = std.time.s_per_hour;
 
+    // The first of January and the first of July 2026, in UTC.
+    const january: i64 = 1_767_225_600;
+    const july: i64 = 1_782_864_000;
+
     const cases = [_]struct { []const u8, i64, i32 }{
-        // Berlin, to the second at which each change of 2026 falls.
-        .{ "CET-1CEST,M3.5.0,M10.5.0/3", 1_774_745_999, hour },
-        .{ "CET-1CEST,M3.5.0,M10.5.0/3", 1_774_746_000, 2 * hour },
-        .{ "CET-1CEST,M3.5.0,M10.5.0/3", 1_792_889_999, 2 * hour },
-        .{ "CET-1CEST,M3.5.0,M10.5.0/3", 1_792_890_000, hour },
+        // To the second at which each change falls.
+        .{ berlin, spring - 1, hour },
+        .{ berlin, spring, 2 * hour },
+        .{ berlin, 1_792_889_999, 2 * hour },
+        .{ berlin, 1_792_890_000, hour },
         // New York, from the second Sunday of March to the first of
         // November.
         .{ "EST5EDT,M3.2.0,M11.1.0", 1_772_953_199, -5 * hour },
@@ -288,14 +314,14 @@ test "a rule tells when the local time changes, on either side of the equator" {
         .{ "EST5EDT,M3.2.0,M11.1.0", 1_793_512_799, -4 * hour },
         .{ "EST5EDT,M3.2.0,M11.1.0", 1_793_512_800, -5 * hour },
         // Sydney has its summer over the new year.
-        .{ "AEST-10AEDT,M10.1.0,M4.1.0/3", 1_767_225_600, 11 * hour },
-        .{ "AEST-10AEDT,M10.1.0,M4.1.0/3", 1_782_864_000, 10 * hour },
+        .{ "AEST-10AEDT,M10.1.0,M4.1.0/3", january, 11 * hour },
+        .{ "AEST-10AEDT,M10.1.0,M4.1.0/3", july, 10 * hour },
         // Dublin calls its summer the standard, and goes back in winter.
-        .{ "IST-1GMT0,M10.5.0,M3.5.0/1", 1_767_225_600, 0 },
-        .{ "IST-1GMT0,M10.5.0,M3.5.0/1", 1_782_864_000, hour },
+        .{ "IST-1GMT0,M10.5.0,M3.5.0/1", january, 0 },
+        .{ "IST-1GMT0,M10.5.0,M3.5.0/1", july, hour },
         // A change on the hour before the day begins.
-        .{ "<-02>2<-01>,M3.5.0/-1,M10.5.0/0", 1_782_864_000, -hour },
-        .{ "IST-5:30", 1_782_864_000, 5 * hour + 1800 },
+        .{ "<-02>2<-01>,M3.5.0/-1,M10.5.0/0", july, -hour },
+        .{ "IST-5:30", july, 5 * hour + 1800 },
         .{ "<+0545>-5:45", 0, 5 * hour + 2700 },
         .{ "UTC0", 0, 0 },
     };
@@ -322,7 +348,7 @@ test "a file is asked for its changes, and for its rule after the last of them" 
 
     const changes = [_]std.tz.Transition{ .{ .ts = 100, .timetype = &kinds[1] }, .{ .ts = 200, .timetype = &kinds[2] } };
 
-    var told: std.Tz = .{ .allocator = testing.failing_allocator, .transitions = &changes, .timetypes = &kinds, .leapseconds = &.{}, .footer = "CET-1CEST,M3.5.0,M10.5.0/3" };
+    var told: std.Tz = .{ .allocator = testing.failing_allocator, .transitions = &changes, .timetypes = &kinds, .leapseconds = &.{}, .footer = berlin };
 
     const zone: Zone = .{ .file = told };
 
@@ -331,17 +357,17 @@ test "a file is asked for its changes, and for its rule after the last of them" 
     try testing.expectEqual(120, zone.offset(100_000));
     try testing.expectEqual(120, zone.offset(199_999));
     try testing.expectEqual(60, zone.offset(200_000));
-    try testing.expectEqual(120, zone.offset(1_774_746_000_000));
+    try testing.expectEqual(120, zone.offset(spring * std.time.ms_per_s));
 
     // Without a rule the last change holds.
     told.footer = null;
 
-    try testing.expectEqual(3600, ofFile(told, 1_774_746_000));
+    try testing.expectEqual(3600, ofFile(told, spring));
 
     told.transitions = &.{};
 
-    try testing.expectEqual(3208, ofFile(told, 1_774_746_000));
-    try testing.expectEqual(0, (Zone{ .utc = {} }).offset(1_774_746_000_000));
+    try testing.expectEqual(3208, ofFile(told, spring));
+    try testing.expectEqual(0, (Zone{ .utc = {} }).offset(spring * std.time.ms_per_s));
 }
 
 test "a file is read when it is whole, whatever it counts" {
@@ -354,14 +380,14 @@ test "a file is read when it is whole, whatever it counts" {
     // an hour ahead of UTC, called CET.
     const counts = "\x00\x00\x00\x01\x00\x00\x00\x04";
     const kind = "\x00\x00\x0e\x10\x00\x00" ++ "CET\x00";
-    const footer = "\nCET-1CEST,M3.5.0,M10.5.0/3\n";
+    const footer = "\n" ++ berlin ++ "\n";
     const nothing: [15 + 4 * 4]u8 = @splat(0);
     const block = "TZif2" ++ nothing ++ counts ++ kind;
     const file = block ++ block ++ footer;
     const zone: Zone = .{ .file = (try read(arena, file)).? };
 
-    try testing.expectEqual(60, zone.offset(1_774_745_999_000));
-    try testing.expectEqual(120, zone.offset(1_774_746_000_000));
+    try testing.expectEqual(60, zone.offset((spring - 1) * std.time.ms_per_s));
+    try testing.expectEqual(120, zone.offset(spring * std.time.ms_per_s));
 
     for (0..file.len) |len| try testing.expectEqual(null, try read(arena, file[0..len]));
 
@@ -370,7 +396,7 @@ test "a file is read when it is whole, whatever it counts" {
         for (0..6) |count| {
             var damaged = file.*;
 
-            damaged[start + 20 + 4 * count] = 0x40;
+            damaged[start + @offsetOf(Header, "counts") + 4 * count] = 0x40;
 
             try testing.expectEqual(null, try read(arena, &damaged));
         }
@@ -396,5 +422,5 @@ test "the zone of the system is within a day of UTC" {
 
     const zone: Zone = try .ofSystem(arena.allocator(), testing.io);
 
-    try testing.expect(@abs(zone.offset(1_774_746_000_000)) < 24 * 60);
+    try testing.expect(@abs(zone.offset(spring * std.time.ms_per_s)) < 24 * 60);
 }

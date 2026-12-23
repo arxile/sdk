@@ -854,11 +854,11 @@ test "a reply in many pieces takes memory by what they hold together" {
     var turns: [502]Turn = @splat(.{ .node = some_node, .author = bo, .name = "Bo", .incomplete = true, .parts = &spaces });
 
     turns[0] = began(bo, "Let me look.");
-    turns[501] = said(bo, "Here.");
+    turns[turns.len - 1] = said(bo, "Here.");
 
     const made = try messages(arena.allocator(), .{}, asked(bo, &turns));
 
-    try testing.expectEqual("Let me look.Here.".len + 500 * spaces.len, made[0].texts[0].len);
+    try testing.expectEqual("Let me look.Here.".len + (turns.len - 2) * spaces.len, made[0].texts[0].len);
 
     // Sixteen thousand pieces, each of which is pointed to and copied once.
     try testing.expect(arena.queryCapacity() < 2 << 20);
@@ -1111,13 +1111,18 @@ test "whatever a request holds, each text is sent once, in order, and no reply i
         const head = try arena.alloc(effects.Rendered, random.uintAtMost(usize, 3));
         const tail = try arena.alloc(effects.Placed, random.uintAtMost(usize, 4));
 
-        for (head, 0..) |*text, index| text.* = .{ .role = random.enumValue(effects.Role), .text = try arena.print("<h{d}>", .{index}) };
+        // What marks a text of the head and one of the tail, a letter each
+        // that no text of a turn holds.
+        const letters = [_]u8{ 'h', 't' };
 
+        for (head, 0..) |*text, index| text.* = .{ .role = random.enumValue(effects.Role), .text = try arena.print("<{c}{d}>", .{ letters[0], index }) };
+
+        // More than there are turns, so that a text may stand before them all.
         var depth: u32 = 8;
 
         for (tail, 0..) |*text, index| {
             depth -= random.uintAtMost(u32, depth);
-            text.* = .{ .depth = depth, .role = random.enumValue(effects.Role), .text = try arena.print("<t{d}>", .{index}) };
+            text.* = .{ .depth = depth, .role = random.enumValue(effects.Role), .text = try arena.print("<{c}{d}>", .{ letters[1], index }) };
         }
 
         const quirks: effects.format.Quirks = .{ .prefill = random.boolean(), .system_inside = random.boolean() };
@@ -1177,7 +1182,7 @@ test "whatever a request holds, each text is sent once, in order, and no reply i
                 if (before) |spoke| {
                     const one = spoke.node.eql(turn.node) or (spoke.incomplete and spoke.author.eql(turn.author));
 
-                    if (one) try testing.expectEqual(null, std.mem.findAny(u8, sent.items[from..at], "ht"));
+                    if (one) try testing.expectEqual(null, std.mem.findAny(u8, sent.items[from..at], &letters));
                 }
 
                 from = at + mark.len;

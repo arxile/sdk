@@ -27,6 +27,12 @@ const Step = step_zig.Step;
 const Tree = tree_zig.Tree;
 const model = protocol.model;
 
+/// The version of the assembler, for the provenance of a generated node. It
+/// changes when the same nodes, definitions, and budget come to another
+/// request, by another window or by another text: what a provider reported
+/// for the one before says nothing of it.
+pub const assembler: u32 = 2;
+
 const Outcome = union(enum) {
     finished,
     /// The provider cut the reply at its limit.
@@ -80,7 +86,7 @@ pub fn start(step: *Step, role: Role, params: Command.GenerationStart) HandleErr
         .chat = params.chat,
         .speaker = params.as,
         .made = .{
-            .assembler = window_zig.version,
+            .assembler = assembler,
             .first = assembled.first,
             .input = assembled.input,
             .carrier = step.carrier.named,
@@ -394,7 +400,7 @@ fn assemble(
         const carrier = request.made.carrier orelse break :earlier null;
         const counted = input orelse break :earlier null;
 
-        if (!carrier.eql(step.carrier.named) or request.made.assembler != window_zig.version) break :earlier null;
+        if (!carrier.eql(step.carrier.named) or request.made.assembler != assembler) break :earlier null;
 
         break :earlier .{
             .at = turns.len - request.since,

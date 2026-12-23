@@ -185,6 +185,8 @@ const written =
 ;
 
 comptime {
+    // Room for the form to grow, so that the build fails for what has
+    // changed and not for the work of comparing it.
     @setEvalBranchQuota(10_000);
 
     form.expectShape(written, shapeOfVersion());

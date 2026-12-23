@@ -11,6 +11,9 @@ const Allocator = std.mem.Allocator;
 const Participant = protocol.model.Participant;
 const ParticipantId = protocol.id.ParticipantId;
 
+/// What parts the names of several.
+const separator = ", ";
+
 /// The name that a card gives its character in the place of its own.
 pub const Nickname = struct {
     participant: ParticipantId,
@@ -45,13 +48,13 @@ pub fn of(
         if (!participant.id.eql(author)) try others.append(arena, name);
     }
 
-    const everyone = try std.mem.join(arena, ", ", others.items);
-    const group = try std.mem.join(arena, ", ", characters.items);
+    const everyone = try std.mem.join(arena, separator, others.items);
+    const group = try std.mem.join(arena, separator, characters.items);
     const own = called(self, nicknames);
 
     return .{
         .char = if (self.kind == .character) own else if (characters.items.len == 0) everyone else group,
-        .user = if (self.kind == .human) own else if (humans.items.len == 0) everyone else try std.mem.join(arena, ", ", humans.items),
+        .user = if (self.kind == .human) own else if (humans.items.len == 0) everyone else try std.mem.join(arena, separator, humans.items),
         .group = group,
         .others = everyone,
     };

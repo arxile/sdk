@@ -56,6 +56,10 @@ pub const carrier: Input.Carrier = .{
     .measure = .{ .turn = byByte, .text = textByByte, .added = addsNothing },
 };
 
+/// When the tests begin, in milliseconds since the Unix epoch: at 22:13 in
+/// UTC, which the offset of a bench makes 00:13.
+pub const began: i64 = 1_700_000_000_000;
+
 /// A budget that no test here fills.
 pub const roomy: model.Budget = .{ .window = 1 << 20, .reserve = 1 << 10 };
 
@@ -86,12 +90,15 @@ pub const Bench = struct {
     /// What the versions hold, which the kernel asks for.
     bodies: std.array_hash_map.Auto(protocol.id.VersionId, *const definition.Body) = .empty,
     carrier: Input.Carrier = carrier,
-    now: i64 = 1_700_000_000_000,
+    now: i64 = began,
     offset: i32 = 120,
     tick: u8 = 0,
     /// While set, the time and the entropy stand still, as they would if
     /// the runtime layer repeated them.
     frozen: bool = false,
+
+    /// The version that `define` puts after the one it is given.
+    pub const later: protocol.id.VersionId = .{ .bytes = @splat(0xaa) };
 
     pub fn init() Bench {
         return .initWith(.{});
@@ -168,7 +175,7 @@ pub const Bench = struct {
 
         try bench.kernel.know(reference.definition, body.*, &.{
             .{ .id = reference.version, .parent = null, .created = 1, .name = "one" },
-            .{ .id = .{ .bytes = @splat(0xaa) }, .parent = reference.version, .created = 2, .name = "two" },
+            .{ .id = later, .parent = reference.version, .created = 2, .name = "two" },
         });
     }
 

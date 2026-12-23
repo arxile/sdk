@@ -10,6 +10,7 @@
         "build.zig",
         "build.zig.zon",
         "docs",
+        "nix",
         "share",
         "src",
         "tests",

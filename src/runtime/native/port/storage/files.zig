@@ -26,10 +26,6 @@ const private_dir: Io.File.Permissions = if (Io.File.Permissions.has_executable_
 
 const extension: []const u8 = ".jsonl";
 
-/// Where a log is written before the file has its name. A crash may leave
-/// one behind, and the next log removes it.
-const draft: []const u8 = "draft";
-
 /// The bytes that a read or a write of a file moves at once.
 const buffer_len: usize = 64 << 10;
 
@@ -52,6 +48,10 @@ pub const Files = struct {
     /// disk took neither the step nor its removal, and how long each file
     /// was before it. Such a file is cut before it is read.
     unsettled: std.array_hash_map.Auto(Key, u64) = .empty,
+
+    /// Where a log is written before the file has its name. A crash may
+    /// leave one behind, and the next log removes it.
+    pub const draft: []const u8 = "draft";
 
     pub const InitError = error{
         /// Another process holds the directory.
@@ -486,7 +486,7 @@ test "the files are open to their owner alone, and one storage holds them at a t
     }
 
     // Nothing of the way there is left.
-    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "home/data/trees/" ++ draft, .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "home/data/trees/" ++ Files.draft, .{}));
 }
 
 test "a file with a name of another kind is no log, and a shelf lists its own" {
@@ -499,7 +499,7 @@ test "a file with a name of another kind is no log, and a shelf lists its own" {
     defer files.deinit();
 
     const key: Key = .{ .trees = .{ .bytes = @splat(0xab) } };
-    const names = [_][]const u8{ "draft", "notes.jsonl", ".DS_Store", comptime &fileName(key), "CDCDCDCD-CDCD-CDCD-CDCD-CDCDCDCDCDCD.jsonl" };
+    const names = [_][]const u8{ Files.draft, "notes.jsonl", ".DS_Store", comptime &fileName(key), "CDCDCDCD-CDCD-CDCD-CDCD-CDCDCDCDCDCD.jsonl" };
 
     for (names) |name| try files.dirs.get(.trees).writeFile(io, .{ .sub_path = name, .data = "" });
 
@@ -526,7 +526,7 @@ test "a draft that a crash left as a second name of a log does not cost the log"
 
     const before = try dir.statFile(io, &name, .{});
 
-    try dir.hardLink(&name, dir, draft, io, .{});
+    try dir.hardLink(&name, dir, Files.draft, io, .{});
     try files.append(late, Opens{ .text = "two\n" });
 
     const after = try dir.statFile(io, &name, .{});

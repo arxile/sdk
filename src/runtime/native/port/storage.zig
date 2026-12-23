@@ -423,7 +423,7 @@ test "a file of an older version stays as it is until a step goes into it" {
     const first, const second = comptime steps(early);
     const path = "data/trees/11111111-1111-1111-1111-111111111111.jsonl";
     const old_line = "{\"format\":\"arxile.tree\",\"version\":1}\n";
-    const new_line = "{\"format\":\"arxile.tree\",\"version\":3}\n";
+    const new_line = comptime tree_zig.Step.log_form.opening();
     const strange_line = "{\"format\":\"arxile.tree\",\"version\":0}\n";
 
     try storage.append(first);
@@ -549,7 +549,9 @@ test "a storage of files keeps the versions of a definition, and nothing of a re
 
     try expectDefined(&storage);
 
-    try storage.change(adding(older, "A secret."));
+    const removed = "A secret.";
+
+    try storage.change(adding(older, removed));
     try storage.change(adding(newer, "Taller."));
     try storage.change(removing(older));
 
@@ -557,9 +559,9 @@ test "a storage of files keeps the versions of a definition, and nothing of a re
     const left = try tmp.dir.readFileAlloc(io, path, testing.allocator, .limited(1 << 12));
     defer testing.allocator.free(left);
 
-    try testing.expect(std.mem.find(u8, left, "A secret.") == null);
+    try testing.expect(std.mem.find(u8, left, removed) == null);
     try testing.expect(std.mem.find(u8, left, "Taller.") != null);
-    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "data/definitions/draft", .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "data/definitions/" ++ Files.draft, .{}));
 }
 
 test "a draft that a crash left does not outlive the definition it holds" {
@@ -568,7 +570,7 @@ test "a draft that a crash left does not outlive the definition it holds" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const path = "data/definitions/draft";
+    const path = "data/definitions/" ++ Files.draft;
 
     {
         var storage: Storage = .{ .files = try .init(testing.allocator, io, tmp.dir, "data") };
@@ -708,17 +710,18 @@ test "a damaged file keeps the step at its end that was cut" {
 
     const trees = storage.files.dirs.get(.trees);
     const name = "11111111-1111-1111-1111-111111111111.jsonl";
+    const cut = "[{\"tree";
     const before = (try trees.statFile(io, name, .{})).size;
 
     {
         const file = try trees.openFile(io, name, .{ .mode = .write_only });
         defer file.close(io);
 
-        try file.writePositionalAll(io, "[{\"tree", before);
+        try file.writePositionalAll(io, cut, before);
     }
 
     try testing.expectError(error.Damaged, changes(&storage, early));
-    try testing.expectEqual(before + 7, (try trees.statFile(io, name, .{})).size);
+    try testing.expectEqual(before + cut.len, (try trees.statFile(io, name, .{})).size);
 }
 
 test "a file that cannot be read is told apart from the others and stays as it is" {

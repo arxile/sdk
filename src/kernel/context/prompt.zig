@@ -132,7 +132,7 @@ pub const Composition = struct {
 };
 
 /// The parts of a request without a prompt: every slot.
-const standard: []const Prompt.Part = &.{
+pub const standard: []const Prompt.Part = &.{
     .{ .what = .{ .slot = .lore_before } },
     .{ .what = .{ .slot = .persona } },
     .{ .what = .{ .slot = .description } },
@@ -250,7 +250,7 @@ const Composer = struct {
             // nothing to say yet.
             .history, .lore_after, .lore_before => {},
             .persona => for (c.given.sources.members.personas) |persona| {
-                var scope = c.told(spot, persona.definition, "description");
+                var scope = c.told(spot, persona.definition, macro.Members.Persona.element);
 
                 scope.names.user = persona.user;
 

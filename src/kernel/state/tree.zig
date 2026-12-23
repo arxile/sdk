@@ -571,5 +571,7 @@ test "a node counts for its text and for what it says of how it was made" {
         .{ .participant = .{ .bytes = @splat(2) }, .seq = 4, .binding = .{ .human = .{ .persona = book } } },
     };
 
-    try testing.expectEqual(9 + 12 + 2 * @sizeOf(model.Bound) + 4 * 32, sizeOf(node));
+    // The text, the two names, the two bindings, and the four versions that
+    // these name.
+    try testing.expectEqual(9 + 12 + 2 * @sizeOf(model.Bound) + 4 * @sizeOf(model.Reference), sizeOf(node));
 }

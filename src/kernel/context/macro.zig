@@ -58,6 +58,12 @@ pub const Macro = enum {
     reverse,
     trim,
 
+    /// The dice of one throw. More is no throw, and stays as it is written.
+    pub const max_dice: u32 = 1000;
+
+    /// The letters for which `datetimeformat` puts a part of the time.
+    pub const Letters = Local.Token;
+
     /// The macros by their names, whatever the case.
     const by_name: std.StaticStringMapWithEql(Macro, std.static_string_map.eqlAsciiIgnoreCase) = .initEnum();
 
@@ -66,18 +72,17 @@ pub const Macro = enum {
         /// Whether it means something with an argument, without one, or
         /// either way.
         argument: enum { either, none, some } = .none,
-        /// What it gives is drawn.
-        drawn: bool = false,
-        /// It gives the name of a participant.
-        names: bool = false,
+        /// What it gives: something drawn, the name of a participant, or any
+        /// other text.
+        gives: enum { draw, name, text } = .text,
     };
 
     fn nature(macro: Macro) Nature {
         return switch (macro) {
             .@"//", .comment, .hidden_key => .{ .argument = .either },
-            .char, .charifnotgroup, .group, .groupnotmuted, .notchar, .user => .{ .names = true },
+            .char, .charifnotgroup, .group, .groupnotmuted, .notchar, .user => .{ .gives = .name },
             .chardescription, .charpersonality, .charscenario, .description, .original, .persona, .personality, .scenario => .{},
-            .pick, .random, .roll => .{ .argument = .some, .drawn = true },
+            .pick, .random, .roll => .{ .argument = .some, .gives = .draw },
             .date, .isodate, .isotime, .time, .weekday => .{},
             .datetimeformat, .reverse => .{ .argument = .some },
             .newline, .noop, .trim => .{},
@@ -85,15 +90,20 @@ pub const Macro = enum {
     }
 };
 
-/// How deep macros may lie in one another. One that lies deeper is text.
+/// How deep macros may lie in one another, since the renderer calls itself
+/// for each. One that lies deeper is text.
 const max_depth: u8 = 16;
 
 /// The openings of one text. Each takes memory that is many times its two
 /// bytes.
 const max_marks: usize = 1 << 16;
 
-/// The dice of one throw.
-const max_dice: u32 = 1000;
+/// The bytes that `{{trim}}` takes away around it.
+const line_breaks = "\r\n";
+
+/// What decides a draw. It is named, so that what was drawn once is drawn
+/// again under any release of the compiler.
+const Hash = std.crypto.auth.siphash.SipHash64(2, 4);
 
 /// Where a text lies, by which its chances are its own.
 pub const Place = struct {
@@ -129,6 +139,10 @@ pub const Members = struct {
         /// The human whose it is.
         user: []const u8,
         body: *const protocol.definition.Persona,
+
+        /// Where the text lies. A macro names it and a slot holds it, and
+        /// what is picked in it is the same in both.
+        pub const element: []const u8 = "description";
     };
 };
 
@@ -196,7 +210,7 @@ pub fn renderAgain(arena: Allocator, scope: Scope, text: []const u8, left: *usiz
 pub fn namesParticipant(arena: Allocator, text: []const u8) Error!bool {
     for (try find(arena, text)) |mark| {
         if (mark.macro) |macro| {
-            if (macro.nature().names) return true;
+            if (macro.nature().gives == .name) return true;
         }
     }
 
@@ -279,7 +293,7 @@ fn find(arena: Allocator, text: []const u8) Error![]const Mark {
         mark.macro = macro;
         mark.number = number;
 
-        number += @intFromBool(macro.nature().drawn);
+        number += @intFromBool(macro.nature().gives == .draw);
     }
 
     return marks.items;
@@ -373,7 +387,7 @@ const Rendering = struct {
             .charscenario, .scenario => return r.member("scenario"),
             .original => try r.put(scope.original orelse return .text),
             .persona => for ((scope.members orelse return .text).personas, 0..) |persona, number| {
-                var inner = scope.within(persona.definition, "description");
+                var inner = scope.within(persona.definition, Members.Persona.element);
 
                 inner.names.user = persona.user;
 
@@ -497,8 +511,7 @@ const Rendering = struct {
     }
 
     /// A number below `count`, by the seed and by where the text asks for
-    /// it. The hash is named, so that what was drawn once is drawn again
-    /// under any release of the compiler.
+    /// it.
     fn draw(r: *const Rendering, seed: u32, number: u32, die: u32, count: u32) u32 {
         var key: [Hash.key_length]u8 = @splat(0);
         var asked: [8]u8 = undefined;
@@ -591,10 +604,6 @@ const Rendering = struct {
     }
 };
 
-const line_breaks = "\r\n";
-
-const Hash = std.crypto.auth.siphash.SipHash64(2, 4);
-
 /// The options of a list. What would part them parts nothing inside a macro
 /// that lies in the list.
 const Options = struct {
@@ -671,7 +680,7 @@ const Dice = struct {
             break :more if (rest[sign] == '-') -added else added;
         };
 
-        if (count == 0 or count > max_dice or sides == 0) return null;
+        if (count == 0 or count > Macro.max_dice or sides == 0) return null;
 
         return .{ .count = count, .sides = sides, .more = more };
     }
@@ -960,6 +969,7 @@ test "one option is drawn of a list, each as often as another, and the options a
             counts[drawn] += 1;
         }
 
+        // A hundred of the three hundred would be the share of each.
         for (counts) |count| try testing.expect(count > 70);
     }
 
@@ -978,13 +988,14 @@ test "what is drawn depends on the seed and on where the text asks, and not on t
     var bench: Bench = .{};
     defer bench.deinit();
 
-    const twenty = "{{roll:1000000}} {{roll:1000000}}";
-    const first = try bench.say(scene, twenty);
+    // A die of a million sides does not fall alike twice by accident.
+    const throws = "{{roll:1000000}} {{roll:1000000}}";
+    const first = try bench.say(scene, throws);
 
     // A corrected typo changes nothing, and neither does a macro that is
     // not drawn.
     try testing.expectStringEndsWith(try bench.say(scene, "Teh {{char}} {{roll:1000000}} and {{roll:1000000}}"), first[std.mem.findScalarLast(u8, first, ' ').?..]);
-    try testing.expectEqualStrings(first, try bench.say(scene, twenty));
+    try testing.expectEqualStrings(first, try bench.say(scene, throws));
 
     // The two of one text differ, and so does another element, another
     // definition, and another seed.
@@ -999,7 +1010,7 @@ test "what is drawn depends on the seed and on where the text asks, and not on t
     later.moment.seed += 1;
 
     for ([_]Scope{ elsewhere, other, later }) |scope| {
-        try testing.expect(!std.mem.eql(u8, first, try bench.say(scope, twenty)));
+        try testing.expect(!std.mem.eql(u8, first, try bench.say(scope, throws)));
     }
 
     // What is picked stays when the moment passes, and what is random does

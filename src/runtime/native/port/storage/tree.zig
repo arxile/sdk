@@ -116,6 +116,8 @@ const written =
 ;
 
 comptime {
+    // Room for the form to grow, so that the build fails for what has
+    // changed and not for the work of comparing it.
     @setEvalBranchQuota(10_000);
 
     form.expectShape(written, shapeOfRecords());
@@ -145,6 +147,7 @@ const id_text = struct {
     const root = "22222222-2222-2222-2222-222222222222";
     const chat = "33333333-3333-3333-3333-333333333333";
     const ann = "44444444-4444-4444-4444-444444444444";
+    const node = "55555555-5555-5555-5555-555555555555";
 };
 
 const opening = "{\"format\":\"arxile.tree\",\"version\":3}\n";
@@ -188,13 +191,13 @@ fn creation(comptime more: struct { tree: []const u8 = "", chat: []const u8 = ""
 /// The step that adds a node, with what later versions put before and after
 /// the members that its provenance had, and after those of its input.
 fn saying(comptime more: struct { before: []const u8 = "", input: []const u8 = "", after: []const u8 = "" }) []const u8 {
-    return "[{\"tree\":\"" ++ id_text.tree ++ "\",\"seq\":3,\"body\":{\"node.added\":{\"node\":{\"id\":\"55555555-5555-5555-5555-555555555555\"," ++
-        "\"parent\":\"" ++ id_text.root ++ "\",\"author\":\"" ++ id_text.ann ++
+    return "[{\"tree\":\"" ++ id_text.tree ++ "\",\"seq\":3,\"body\":{\"node.added\":{\"node\":{\"id\":\"" ++ id_text.node ++
+        "\",\"parent\":\"" ++ id_text.root ++ "\",\"author\":\"" ++ id_text.ann ++
         "\",\"parts\":[{\"visibility\":{\"only\":[\"" ++ id_text.ann ++ "\"]},\"content\":{\"text\":\"One\\ntwo \\u0000 três.\"}}]," ++
         "\"created\":2,\"origin\":{\"plain\":{}},\"incomplete\":true," ++
         "\"provenance\":{\"assembler\":1," ++ more.before ++ "\"first\":null,\"input\":{\"estimate\":3,\"reported\":null" ++ more.input ++ "}" ++ more.after ++ "}}}}}," ++
         "{\"tree\":\"" ++ id_text.tree ++ "\",\"seq\":4,\"body\":{\"chat.moved\":{\"chat\":\"" ++ id_text.chat ++
-        "\",\"head\":\"55555555-5555-5555-5555-555555555555\"}}}]\n";
+        "\",\"head\":\"" ++ id_text.node ++ "\"}}}]\n";
 }
 
 const bound =

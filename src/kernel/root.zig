@@ -20,6 +20,7 @@ pub const Macro = @import("context/macro.zig").Macro;
 pub const Restore = @import("state/restore.zig").Restore;
 pub const durable = @import("step.zig").durable;
 pub const entropy_len = @import("ids.zig").entropy_len;
+pub const standard = @import("context/prompt.zig").standard;
 
 test {
     std.testing.refAllDecls(@This());

@@ -150,13 +150,15 @@ test "a generation that cannot go on fails by the kind of its fault" {
 }
 
 test "what is not a message is refused and changes nothing" {
-    var bench: Bench = .init(.{ .options = .{ .line_len = 96, .limits = .{ .definition_len = 64 } } });
+    const line_len = 96;
+
+    var bench: Bench = .init(.{ .options = .{ .line_len = line_len, .limits = .{ .definition_len = 64 } } });
     defer bench.deinit();
 
     var operator: Client = try .open(&bench, .operator);
 
     const before = bench.runtime.kernel.fingerprint();
-    const overlong: [97]u8 = @splat(' ');
+    const overlong: [line_len + 1]u8 = @splat(' ');
 
     const refused = [_]struct { line: []const u8, code: []const u8 }{
         .{ .line = "not JSON", .code = "parse_error" },

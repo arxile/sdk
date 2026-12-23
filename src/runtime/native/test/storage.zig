@@ -107,7 +107,7 @@ test "a generation whose end the storage does not take is over, and leaves no no
     }
 
     // Two changes were counted for the tree and none for its clients.
-    for (followed) |line| try testing.expectEqual(3, (try get(line, &.{ "params", "seq" })).integer);
+    for (followed) |line| try testing.expectEqual(Scene.bound, (try get(line, &.{ "params", "seq" })).integer);
 
     try testing.expectEqual(before, bench.runtime.kernel.fingerprint());
     try testing.expectEqual(0, bench.runtime.calls.count());
@@ -300,7 +300,7 @@ test "a chat outlives the runtime layer with what it is bound to, and says which
             reference.* = try kept(arena, try Reference.put(&operator, body));
         }
 
-        _ = try result(try scene.bind(&operator, scene.bo, 3, .{ .character = .{ .card = references[0], .budget = roomy } }));
+        _ = try result(try scene.bind(&operator, scene.bo, Scene.bound, .{ .character = .{ .card = references[0], .budget = roomy } }));
 
         const read = try result(try operator.call("tree.read", .{ .tree = scene.tree }));
 
@@ -418,7 +418,7 @@ test "a message has the name on a card, which is kept in memory until it is remo
     const card: Reference = try .put(&operator, .{ .card = .{ .nickname = "Bobby" } });
     const bodies = &bench.runtime.shelf.bodies;
 
-    _ = try result(try scene.bind(&operator, scene.bo, 3, .{ .character = .{ .card = card, .budget = roomy } }));
+    _ = try result(try scene.bind(&operator, scene.bo, Scene.bound, .{ .character = .{ .card = card, .budget = roomy } }));
 
     try testing.expectEqualStrings("Hello, Bobby.", try textOf(try scene.greet(&operator, "Hello, {{char}}.")));
     try testing.expectEqual(1, bodies.count());
@@ -463,7 +463,7 @@ test "the definitions of a chat reach the provider, and are read from the storag
     const card, const persona, const prompt, const parameters = references;
 
     _ = try result(try scene.bind(&operator, scene.ann, null, .{ .human = .{ .persona = persona } }));
-    _ = try result(try scene.bind(&operator, scene.bo, 3, .{ .character = .{ .card = card, .prompt = prompt, .parameters = parameters, .budget = roomy } }));
+    _ = try result(try scene.bind(&operator, scene.bo, Scene.bound, .{ .character = .{ .card = card, .prompt = prompt, .parameters = parameters, .budget = roomy } }));
 
     var head = scene.root;
 
@@ -521,7 +521,7 @@ test "a generation whose definitions take more memory than the host gives them i
     const scene = try Scene.set(&operator);
     const card: Reference = try .put(&operator, .{ .card = .{ .nickname = "Bobby" } });
 
-    _ = try result(try scene.bind(&operator, scene.bo, 3, .{ .character = .{ .card = card, .budget = roomy } }));
+    _ = try result(try scene.bind(&operator, scene.bo, Scene.bound, .{ .character = .{ .card = card, .budget = roomy } }));
 
     try expectLacks(card.version, "full", try scene.start(&operator, scene.root));
 

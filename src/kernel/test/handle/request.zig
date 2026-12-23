@@ -8,8 +8,8 @@ const effects = @import("effects");
 const protocol = @import("protocol");
 
 const ids = @import("../../ids.zig");
+const kernel_zig = @import("../../kernel.zig");
 const scenes = @import("../scenes.zig");
-const window = @import("../../context/window.zig");
 
 const Answered = scenes.Answered;
 const Bench = scenes.Bench;
@@ -21,6 +21,7 @@ const Placed = protocol.definition.Placed;
 const Rendered = protocol.definition.Rendered;
 const Scene = scenes.Scene;
 const ann_side = scenes.ann_side;
+const assembler = @import("../../handle/generation.zig").assembler;
 const card = scenes.card;
 const carrier = scenes.carrier;
 const cy_side = scenes.cy_side;
@@ -38,7 +39,10 @@ const testing = std.testing;
 /// hundred.
 const tight: model.Budget = .{ .window = 110, .reserve = 10 };
 
-/// An answer of ten tokens, a byte to each.
+/// How deep a host lets a text stand that says nothing of it.
+const deepest: u32 = (kernel_zig.Limits{}).depth;
+
+/// A text of ten tokens, a byte to each.
 const ten: []const u8 = "0123456789";
 
 fn addsFive(phrases: effects.Phrases) effects.format.Cost {
@@ -264,8 +268,8 @@ test "a reported input counts for the next request while the same format and mod
     const cases = [_]struct { ?model.Carrier, model.Carrier, u64 }{
         // What the provider took, the answer, and what Ann said since.
         .{ carrier.named, carrier.named, 30 + 10 + 20 },
-        .{ carrier.named, .{ .format = "words", .model = "a-model" }, 20 + 10 + 20 },
-        .{ carrier.named, .{ .format = "bytes", .model = "another" }, 20 + 10 + 20 },
+        .{ carrier.named, .{ .format = "words", .model = carrier.named.model }, 20 + 10 + 20 },
+        .{ carrier.named, .{ .format = carrier.named.format, .model = "another" }, 20 + 10 + 20 },
         // A node of an older core says nothing.
         .{ null, carrier.named, 20 + 10 + 20 },
     };
@@ -530,7 +534,7 @@ test "what a provenance tells of its request reaches an operator and not another
     const done = try bench.report(generation, .finished);
 
     const whole: model.Provenance = .{
-        .assembler = window.version,
+        .assembler = assembler,
         .first = said,
         .input = .{ .estimate = 6, .reported = null },
         .carrier = carrier.named,
@@ -542,7 +546,7 @@ test "what a provenance tells of its request reaches an operator and not another
         .moment = moment,
     };
 
-    const without: model.Provenance = .{ .assembler = window.version, .first = null, .input = null };
+    const without: model.Provenance = .{ .assembler = assembler, .first = null, .input = null };
 
     try testing.expectEqualDeep(whole, (try scenes.first(done, operator, .@"node.added")).node.provenance.?);
     try testing.expectEqualDeep(whole, done.records[0].body.@"node.added".node.provenance.?);
@@ -567,7 +571,7 @@ const played: Body = .{ .prompt = .{
         .{ .what = .{ .slot = .persona } },
         .{ .what = .{ .slot = .history } },
         .{ .what = .{ .text = .{ .text = "It is {{isotime}}, and {{roll:1000000}}.", .role = .user } } },
-        .{ .what = .{ .text = .{ .text = "Deep." } }, .depth = 40 },
+        .{ .what = .{ .text = .{ .text = "Deep." } }, .depth = deepest + 8 },
     },
     .phrases = .{ .next = "Again, {{char}}." },
 } };
@@ -596,7 +600,7 @@ test "a request holds what its speaker and the humans are bound to, and a previe
             }, head);
 
             try testing.expectEqual(2, tail.len);
-            try testing.expectEqualDeep(Placed{ .depth = 32, .role = .system, .text = "Deep." }, tail[0]);
+            try testing.expectEqualDeep(Placed{ .depth = deepest, .role = .system, .text = "Deep." }, tail[0]);
             try testing.expectEqual(0, tail[1].depth);
             try testing.expectEqual(.user, tail[1].role);
             try testing.expectStringStartsWith(tail[1].text, start);
@@ -610,7 +614,7 @@ test "a request holds what its speaker and the humans are bound to, and a previe
 
     try expect(seen.head, seen.tail, "It is 00:13, and ");
 
-    bench.now += 60 * std.time.ms_per_min;
+    bench.now += std.time.ms_per_hour;
     bench.offset = 180;
 
     const sent = (try bench.send(operator, scene.start(said, scene.bo))).effects[0].generate;
@@ -681,14 +685,16 @@ test "a head stays the same on every path of its tree, while the tail is written
     }
 }
 
+/// A card of thirty tokens, twenty of them in its examples.
 const wordy: Body = .{ .card = .{
-    .description = "0123456789",
-    .examples = &.{ .{ .text = "abcdefghij" }, .{ .text = "klmnopqrst" } },
+    .description = ten,
+    .examples = &.{ .{ .text = filled('e', 10) }, .{ .text = filled('f', 10) } },
 } };
 
+/// One of twenty, four of them in its example.
 const wordier: Body = .{ .card = .{
-    .description = "0123456789012345",
-    .examples = &.{.{ .text = "abcd" }},
+    .description = filled('d', 16),
+    .examples = &.{.{ .text = filled('e', 4) }},
 } };
 
 test "the head is counted with the history, and beside a reported input by what it grew" {
@@ -696,34 +702,34 @@ test "the head is counted with the history, and beside a reported input by what 
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const later: model.Reference = .{ .definition = card.definition, .version = .{ .bytes = @splat(0xaa) } };
+    const later: model.Reference = .{ .definition = card.definition, .version = Bench.later };
 
     try bench.define(card, &wordy);
     try bench.shelve(later.version, &wordier);
     try scene.rebind(&bench, scene.bo, .{ .character = .{ .card = card, .budget = tight } });
 
-    _ = try scene.annSays(&bench, "0123456789");
+    _ = try scene.annSays(&bench, ten);
 
-    const one = try scene.speak(&bench, scene.bo, "0123456789", &.{33});
+    const one = try scene.speak(&bench, scene.bo, ten, &.{33});
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 40, .reported = 33, .head = 30 }, one.provenance.input.?);
 
     // Thirty-three for all that the first held, and ten that were said.
-    const two = try scene.speak(&bench, scene.bo, "0123456789", &.{45});
+    const two = try scene.speak(&bench, scene.bo, ten, &.{45});
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 43, .reported = 45, .head = 30 }, two.provenance.input.?);
 
     // The next card says ten bytes less, and nothing is taken off for it.
     try scene.rebind(&bench, scene.bo, .{ .character = .{ .card = later, .budget = tight } });
 
-    const three = try scene.speak(&bench, scene.bo, "0123456789", &.{40});
+    const three = try scene.speak(&bench, scene.bo, ten, &.{40});
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 55, .reported = 40, .head = 20 }, three.provenance.input.?);
 
     // And the first card has ten more than the second.
     try scene.rebind(&bench, scene.bo, .{ .character = .{ .card = card, .budget = tight } });
 
-    const four = try scene.speak(&bench, scene.bo, "0123456789", &.{});
+    const four = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 60, .reported = null, .head = 30 }, four.provenance.input.?);
 }
@@ -737,27 +743,27 @@ test "the examples of a card leave at the first cut and stay out of what follows
     try bench.define(card, &wordy);
     try scene.rebind(&bench, scene.bo, .{ .character = .{ .card = card, .budget = tight } });
 
-    const first = try scene.annSays(&bench, "0123456789");
-    const one = try scene.speak(&bench, scene.bo, "0123456789", &.{});
+    const first = try scene.annSays(&bench, ten);
+    const one = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expect(!one.provenance.input.?.lean);
 
-    _ = try scene.annSays(&bench, "01234567890123456789");
+    _ = try scene.annSays(&bench, filled('b', 20));
 
-    const two = try scene.speak(&bench, scene.bo, "0123456789", &.{});
+    const two = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 70, .reported = null, .head = 30 }, two.provenance.input.?);
 
-    _ = try scene.annSays(&bench, "0123456789012345");
+    _ = try scene.annSays(&bench, filled('c', 16));
 
     // Ninety-six are too many. Without the examples the head leaves ninety,
     // and the history gets forty-five of them.
-    const three = try scene.speak(&bench, scene.bo, "0123456789", &.{30});
+    const three = try scene.speak(&bench, scene.bo, ten, &.{30});
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 36, .reported = 30, .head = 10, .lean = true }, three.provenance.input.?);
 
     // There is room for them again, and they stay out.
-    const four = try scene.speak(&bench, scene.bo, "0123456789", &.{});
+    const four = try scene.speak(&bench, scene.bo, ten, &.{});
 
     try testing.expectEqualDeep(model.Provenance.Input{ .estimate = 40, .reported = null, .head = 10, .lean = true }, four.provenance.input.?);
 
@@ -778,7 +784,7 @@ test "examples that leave no room for the only message are left out, and stay so
     try bench.define(card, &wordy);
     try scene.rebind(&bench, scene.bo, .{ .character = .{ .card = card, .budget = .{ .window = 50, .reserve = 10 } } });
 
-    const said = try scene.annSays(&bench, "012345678901");
+    const said = try scene.annSays(&bench, filled('a', 12));
     const one = try scene.speak(&bench, scene.bo, "01", &.{});
 
     try testing.expectEqual(said, one.provenance.first.?);
@@ -818,7 +824,7 @@ test "texts that come to more than a request may hold end a generation before an
     // Nothing that a request before it says of itself makes room for them.
     bench.kernel.limits.prompt_len = 40;
 
-    _ = try scene.speak(&bench, scene.bo, "0123456789", &.{33});
+    _ = try scene.speak(&bench, scene.bo, ten, &.{33});
 
     const nodes = bench.kernel.trees.values()[0].nodes.values();
 
@@ -834,8 +840,8 @@ test "a report of another assembler is of another text, and is not counted from"
 
     const scene = try Scene.set(&bench);
 
-    _ = try scene.annSays(&bench, "0123456789");
-    _ = try scene.speak(&bench, scene.bo, "0123456789", &.{33});
+    _ = try scene.annSays(&bench, ten);
+    _ = try scene.speak(&bench, scene.bo, ten, &.{33});
 
     try testing.expectEqual(43, (try bench.reply(operator, scene.preview(scene.bo))).@"generation.preview".total);
 

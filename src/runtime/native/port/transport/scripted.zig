@@ -37,20 +37,21 @@ pub const ParseError = error{InvalidScript} || Allocator.Error;
 /// of the standard library has room for so many levels.
 const max_depth: usize = 256;
 
+/// A step as a script writes it.
+pub const Written = union(enum) {
+    send: std.json.Value,
+    text: []const u8,
+    hold,
+    fail: Category,
+    refuse: Event.Refused,
+};
+
 /// Reads a script: a JSON array of answers, each an array of steps. A step
 /// is `{"send": value}`, which sends the value as one line of JSON, or
 /// `{"text": string}`, which sends the string as it is, or `{"hold":{}}`,
 /// or `{"fail": category}`, or `{"refuse": {"status": number, "body":
 /// string}}`. The result lives in `arena`.
 pub fn parse(arena: Allocator, text: []const u8) ParseError![]const Answer {
-    const Written = union(enum) {
-        send: std.json.Value,
-        text: []const u8,
-        hold,
-        fail: Category,
-        refuse: Event.Refused,
-    };
-
     const shallow = protocol.wire.nestsWithin(arena, text, max_depth) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidScript,

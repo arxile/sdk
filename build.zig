@@ -99,12 +99,12 @@ pub fn build(b: *std.Build) void {
 
     steps.tests.dependOn(&format.step);
 
-    // The documents lie outside every module, so the check is handed them
-    // by name.
+    // The documents, the manifest, and the flake lie outside every module,
+    // so the check is handed each by its path.
     const docs = b.addObject(.{ .name = "docs", .root_module = module(b, "docs", target, .debug, &tested).module });
 
-    for ([_][]const u8{ "cli.md", "readme.md", "requests.md" }) |name| {
-        docs.root_module.addAnonymousImport(name, .{ .root_source_file = b.path(b.pathJoin(&.{ "docs", name })) });
+    for ([_][]const u8{ "build.zig.zon", "docs/cli.md", "docs/readme.md", "docs/requests.md", "nix/flake.nix" }) |path| {
+        docs.root_module.addAnonymousImport(path, .{ .root_source_file = b.path(path) });
     }
 
     steps.tests.dependOn(&docs.step);

@@ -6,6 +6,7 @@
 const std = @import("std");
 const effects = @import("effects");
 const extensions = @import("extensions");
+const protocol = @import("protocol");
 
 const Peer = @import("../port/transport/peer.zig").Peer;
 const Provider = @import("../runtime.zig").Provider;
@@ -25,7 +26,14 @@ const spoken = scenes.spoken;
 const testing = std.testing;
 
 /// A length that cuts what `spoken` returns in the middle of its second event.
-const mid_event: usize = 150;
+const mid_event: usize = std.mem.find(u8, spoken("end_turn"), "thinking_delta").?;
+
+/// An address at which nobody need be, for a call that is never made.
+const nowhere = "http://127.0.0.1:9";
+
+/// How the reply to the last command that `serveAsked` sends begins, once its
+/// generation has started.
+const started = "\"id\":5,\"result\":{\"generation\":";
 
 /// An answer in that format whose reply is `text`, as JSON writes it.
 fn worded(comptime text: []const u8, comptime reason: []const u8) []const u8 {
@@ -266,16 +274,15 @@ test "an answer is read in the format its request was written in" {
 }
 
 test "a call beyond the bound of the host fails its generation as unavailable" {
-    // Nothing is called, so nobody need be at the address.
     var bench: Bench = .init(.{
-        .transport = .{ .http = .init(testing.allocator, testing.io, try .init("http://127.0.0.1:9", null, null), .{ .calls = 0 }) },
+        .transport = .{ .http = .init(testing.allocator, testing.io, try .init(nowhere, null, null), .{ .calls = 0 }) },
         .provider = messages,
     });
     defer bench.deinit();
 
     const lines = try bench.serveAsked();
 
-    try testing.expect(std.mem.find(u8, lines, "\"id\":5,\"result\":{\"generation\":") != null);
+    try testing.expect(std.mem.find(u8, lines, started) != null);
     try testing.expect(std.mem.find(u8, lines, "\"method\":\"generation.failed\"") != null);
     try testing.expect(std.mem.find(u8, lines, "\"category\":\"unavailable\"") != null);
     try testing.expectEqual(0, bench.runtime.calls.count());
@@ -300,16 +307,15 @@ test "a call that would leave its endpoint fails its generation as internal, and
 
     provider.format.encode = Straying.encode;
 
-    // Nothing is called, so nobody need be at the address.
     var bench: Bench = .init(.{
-        .transport = .{ .http = .init(testing.allocator, testing.io, try .init("http://127.0.0.1:9", "secret", null), .{}) },
+        .transport = .{ .http = .init(testing.allocator, testing.io, try .init(nowhere, "secret", null), .{}) },
         .provider = provider,
     });
     defer bench.deinit();
 
     const lines = try bench.serveAsked();
 
-    try testing.expect(std.mem.find(u8, lines, "\"id\":5,\"result\":{\"generation\":") != null);
+    try testing.expect(std.mem.find(u8, lines, started) != null);
     try testing.expect(std.mem.find(u8, lines, "\"category\":\"internal\"") != null);
     try testing.expectEqual(0, bench.runtime.calls.count());
     try testing.expect(!bench.runtime.calling());
@@ -335,12 +341,15 @@ test "a generation is carried to a provider over HTTP and back" {
     // generation, and the client is served until its answer has arrived.
     const lines = try bench.serveAsked();
 
-    try testing.expect(std.mem.find(u8, lines, "\"id\":5,\"result\":{\"generation\":") != null);
+    try testing.expect(std.mem.find(u8, lines, started) != null);
     try testing.expect(std.mem.find(u8, lines, "\"text\":\"She is early.\"") != null);
     try testing.expect(std.mem.find(u8, lines, "\"text\":\"Good morning.\"") != null);
-    try testing.expect(std.mem.find(u8, lines, "\"input\":{\"estimate\":31,\"reported\":42,") != null);
     try testing.expect(std.mem.find(u8, lines, "\"method\":\"generation.finished\"") != null);
-    try testing.expect(std.mem.find(u8, lines, "generation.failed") == null);
+    try testing.expect(std.mem.find(u8, lines, @tagName(protocol.event.Name.@"generation.failed")) == null);
+
+    // Seven tokens for "Hello.", and twenty-four for the longest turn that
+    // the format may add.
+    try testing.expect(std.mem.find(u8, lines, "\"input\":{\"estimate\":31,\"reported\":42,") != null);
 
     peer.stop();
 

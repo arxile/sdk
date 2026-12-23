@@ -6,8 +6,8 @@
 
 const std = @import("std");
 
-/// What a test is given as well.
-const limit: std.Io.Duration = .fromSeconds(60);
+/// What a test is given as well, which `docs.zig` compares.
+pub const limit: std.Io.Duration = .fromSeconds(60);
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;

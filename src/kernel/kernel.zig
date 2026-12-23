@@ -36,11 +36,13 @@ pub const Connection = struct {
 /// sets them for the memory it has.
 pub const Limits = struct {
     participants: usize = 64,
-    /// The bytes of a name of a participant or a chat.
+    /// The bytes of a name of a participant, a chat, or a version, and of the
+    /// nickname on a card, which is passed over when it is longer.
     name_len: usize = 256,
     /// The parts of one node.
     parts: usize = 32,
-    /// The bytes of the text of one part a client sends.
+    /// The bytes of the text of one part a client sends, and of what its
+    /// macros make of it, those they throw away included.
     text_len: usize = 1 << 20,
     /// The most nodes one `chat.read` returns.
     read: usize = 1024,
@@ -60,7 +62,8 @@ pub const Limits = struct {
     /// request, for a provider keeps only what comes before it.
     depth: u32 = 32,
     /// The bytes that the texts of the definitions may come to in one
-    /// request. More is more than any window holds.
+    /// request, those that their macros throw away included. More is more
+    /// than any window holds.
     prompt_len: usize = 16 << 20,
     /// The bytes of what a provider says of a fault that a client is
     /// shown; the rest is cut off.

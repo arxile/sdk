@@ -127,7 +127,7 @@ pub const Client = struct {
         client.sent += 1;
 
         const line = try std.json.Stringify.valueAlloc(client.bench.arena.allocator(), .{
-            .jsonrpc = "2.0",
+            .jsonrpc = protocol.wire.jsonrpc,
             .id = client.sent,
             .method = method,
             .params = params,
@@ -175,6 +175,9 @@ pub const Scene = struct {
     chat: []const u8,
     ann: []const u8,
     bo: []const u8,
+
+    /// The number of the change that bound Bo, the last one of the scene.
+    pub const bound: i64 = 3;
 
     pub fn set(operator: *Client) !Scene {
         const created = try result(try operator.call("tree.create", .{
@@ -288,7 +291,7 @@ pub const messages: runtime_zig.Provider = .{
 };
 
 /// An answer in that format that stops for `reason`: what the provider
-/// took, a thought, and a reply.
+/// took, which is forty-two tokens in two counts, a thought, and a reply.
 pub fn spoken(comptime reason: []const u8) []const u8 {
     return "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":40,\"cache_read_input_tokens\":2}}}\n\n" ++
         "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"She is early.\"}}\n\n" ++
