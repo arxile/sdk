@@ -115,8 +115,7 @@ pub const Index = struct {
         const arena = index.arena;
 
         var kind: ?Kind = null;
-        var labels: std.ArrayList(Label) = .empty;
-        var seen: std.array_hash_map.Auto(VersionId, void) = .empty;
+        var labels: std.array_hash_map.Auto(VersionId, Label) = .empty;
         // Which version is the latest is known at the end of the log.
         var chosen: std.ArrayList(u8) = .empty;
 
@@ -127,9 +126,9 @@ pub const Index = struct {
 
             if (kind == null) kind = head.kind;
             if (head.kind != kind or !log_zig.legible(head.label)) return error.Damaged;
-            if ((try seen.getOrPut(arena, head.label.id)).found_existing) return error.Damaged;
+            if (labels.contains(head.label.id)) return error.Damaged;
 
-            try labels.append(arena, head.label);
+            try labels.putNoClobber(arena, head.label.id, head.label);
 
             const wanted = switch (index.wanted) {
                 .none => false,
@@ -147,7 +146,7 @@ pub const Index = struct {
 
         if (!log_zig.legible(version)) return error.Damaged;
 
-        return .{ .kind = kind orelse return error.Damaged, .labels = labels.items, .version = version };
+        return .{ .kind = kind orelse return error.Damaged, .labels = labels.values(), .version = version };
     }
 };
 
