@@ -45,13 +45,13 @@ fn play(bench: *Bench, scene: Scene) !void {
     const finished = try scene.generate(bench, scene.bo);
 
     _ = try bench.report(finished, .{ .input = 17 });
-    _ = try bench.report(finished, delta(0, true, "She is early."));
-    _ = try bench.report(finished, delta(1, false, "Good morning."));
+    _ = try bench.report(finished, delta(0, .hidden, "She is early."));
+    _ = try bench.report(finished, delta(1, .open, "Good morning."));
     _ = try bench.report(finished, .finished);
 
     const canceled = try scene.generate(bench, scene.cy);
 
-    _ = try bench.report(canceled, delta(0, false, "And "));
+    _ = try bench.report(canceled, delta(0, .open, "And "));
     _ = try bench.reply(operator, .{ .@"generation.cancel" = .{ .generation = canceled } });
 
     _ = try bench.reply(operator, .{ .@"chat.move" = .{ .chat = scene.chat, .expect = try bench.head(scene), .to = hello } });
@@ -84,7 +84,7 @@ test "a tree read back is the tree that was written" {
     for ([_]*Bench{ &bench, &again }) |each| {
         const generation = try scene.generate(each, scene.bo);
 
-        _ = try each.report(generation, delta(0, false, "Good evening."));
+        _ = try each.report(generation, delta(0, .open, "Good evening."));
         _ = try each.report(generation, .finished);
     }
 
@@ -329,7 +329,7 @@ test "a dropped tree leaves with its generations, and every client hears of thei
 
     const generation = try scene.generate(&bench, scene.bo);
 
-    _ = try bench.report(generation, delta(0, false, "Good "));
+    _ = try bench.report(generation, delta(0, .open, "Good "));
 
     const dropped = try bench.feed(.{ .dropped = scene.tree });
 
@@ -394,7 +394,7 @@ test "a drop touches no other tree" {
 
     // A tree that is not there is passed over.
     _ = try bench.feed(.{ .dropped = other.tree });
-    _ = try bench.report(generation, delta(0, false, "Good morning."));
+    _ = try bench.report(generation, delta(0, .open, "Good morning."));
 
     const done = try bench.report(generation, .finished);
 

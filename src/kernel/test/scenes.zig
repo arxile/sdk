@@ -237,7 +237,7 @@ pub const Scene = struct {
 
         for (reports) |tokens| _ = try bench.report(generation, .{ .input = tokens });
 
-        _ = try bench.report(generation, delta(0, false, text));
+        _ = try bench.report(generation, delta(0, .open, text));
 
         const done = try bench.report(generation, .finished);
         const node = (try first(done, operator, .@"node.added")).node;
@@ -255,8 +255,8 @@ const Answered = struct {
     provenance: model.Provenance,
 };
 
-pub fn delta(part: u32, hidden: bool, text: []const u8) effects.Item {
-    return .{ .delta = .{ .part = part, .hidden = hidden, .text = text } };
+pub fn delta(part: u32, kind: enum { hidden, open }, text: []const u8) effects.Item {
+    return .{ .delta = .{ .part = part, .hidden = kind == .hidden, .text = text } };
 }
 
 /// The events of one kind that `output` addresses to `connection`.
@@ -294,7 +294,7 @@ test "the same inputs give the same state and the same ids" {
 
         const generation = try scene.generate(bench, scene.bo);
 
-        _ = try bench.report(generation, delta(0, false, "Hi."));
+        _ = try bench.report(generation, delta(0, .open, "Hi."));
         _ = try bench.report(generation, .finished);
     }
 
@@ -344,14 +344,14 @@ test "a streamed generation reaches each receiver as it may see it" {
     const scene = try Scene.set(&bench);
     const generation = try scene.generate(&bench, scene.bo);
 
-    const thought = try bench.report(generation, delta(0, true, "She is early."));
+    const thought = try bench.report(generation, delta(0, .hidden, "She is early."));
 
     try testing.expectEqual(1, received(thought, operator, .@"generation.delta"));
     try testing.expectEqual(0, received(thought, ann_side, .@"generation.delta"));
     try testing.expectEqual(0, received(thought, cy_side, .@"generation.delta"));
     try testing.expectEqual(0, thought.records.len);
 
-    const speech = try bench.report(generation, delta(1, false, "Good "));
+    const speech = try bench.report(generation, delta(1, .open, "Good "));
 
     try testing.expectEqual(1, received(speech, operator, .@"generation.delta"));
     try testing.expectEqual(1, received(speech, ann_side, .@"generation.delta"));
@@ -365,7 +365,7 @@ test "a streamed generation reaches each receiver as it may see it" {
     try testing.expectEqual(0, for_ann_delta.part);
     try testing.expectEqual(1, for_operator_delta.part);
 
-    _ = try bench.report(generation, delta(1, false, "morning."));
+    _ = try bench.report(generation, delta(1, .open, "morning."));
 
     const done = try bench.report(generation, .finished);
 
@@ -435,7 +435,7 @@ test "a canceled generation keeps the text it received and none when none arrive
     const scene = try Scene.set(&bench);
     const generation = try scene.generate(&bench, scene.bo);
 
-    _ = try bench.report(generation, delta(0, false, "Good mor"));
+    _ = try bench.report(generation, delta(0, .open, "Good mor"));
 
     const canceled = try bench.send(operator, .{ .@"generation.cancel" = .{ .generation = generation } });
     const kept = (try first(canceled, operator, .@"node.added")).node;
@@ -463,7 +463,7 @@ test "a failed generation keeps its text and names why it failed" {
     const scene = try Scene.set(&bench);
     const generation = try scene.generate(&bench, scene.bo);
 
-    _ = try bench.report(generation, delta(0, false, "Good"));
+    _ = try bench.report(generation, delta(0, .open, "Good"));
 
     const failed = try bench.report(generation, .{ .failed = .rate_limited });
     const told = try first(failed, operator, .@"generation.failed");
@@ -473,7 +473,7 @@ test "a failed generation keeps its text and names why it failed" {
     try testing.expectEqual(kept.id, told.node.?);
     try testing.expect(kept.incomplete);
 
-    const late = try bench.report(generation, delta(0, false, " morning."));
+    const late = try bench.report(generation, delta(0, .open, " morning."));
 
     try testing.expectEqual(0, late.deliveries.len);
     try testing.expectEqual(0, late.records.len);
@@ -517,7 +517,7 @@ test "a format that breaks the order of the parts ends the generation" {
 
     const scene = try Scene.set(&bench);
     const generation = try scene.generate(&bench, scene.bo);
-    const broken = try bench.report(generation, delta(3, false, "out of order"));
+    const broken = try bench.report(generation, delta(3, .open, "out of order"));
     const told = try first(broken, operator, .@"generation.failed");
 
     try testing.expectEqual(.invalid_response, told.category);
@@ -721,7 +721,7 @@ test "a reply that the provider cut finishes with its node marked incomplete" {
     // The reply may take what the budget reserves for it.
     try testing.expectEqual(roomy.reserve, started.effects[0].generate.reply);
 
-    _ = try bench.report(generation, delta(0, false, "Good mor"));
+    _ = try bench.report(generation, delta(0, .open, "Good mor"));
 
     const done = try bench.report(generation, .truncated);
     const finished = try first(done, operator, .@"generation.finished");
@@ -748,7 +748,7 @@ test "a delta without text is a fault of the format" {
 
     const scene = try Scene.set(&bench);
     const generation = try scene.generate(&bench, scene.bo);
-    const empty = try bench.report(generation, delta(0, false, ""));
+    const empty = try bench.report(generation, delta(0, .open, ""));
     const told = try first(empty, operator, .@"generation.failed");
 
     try testing.expectEqual(.invalid_response, told.category);
@@ -1074,7 +1074,7 @@ test "a reported input stays with the node its generation leaves" {
     const kept = try scene.generate(&bench, scene.bo);
 
     _ = try bench.report(kept, .{ .input = 40 });
-    _ = try bench.report(kept, delta(0, false, "Good mor"));
+    _ = try bench.report(kept, delta(0, .open, "Good mor"));
 
     const canceled = try bench.send(operator, .{ .@"generation.cancel" = .{ .generation = kept } });
     const node = (try first(canceled, operator, .@"node.added")).node;
@@ -1293,7 +1293,7 @@ test "what a provenance tells of its request reaches an operator and not another
     const said = try scene.annSays(&bench, "Hello.");
     const generation = try scene.generate(&bench, scene.bo);
 
-    _ = try bench.report(generation, delta(0, false, "Hi."));
+    _ = try bench.report(generation, delta(0, .open, "Hi."));
 
     const done = try bench.report(generation, .finished);
 

@@ -195,10 +195,10 @@ const Scene = struct {
     }
 };
 
-fn delta(comptime part: u32, comptime hidden: bool, comptime text: []const u8) transport.Step {
+fn delta(comptime part: u32, comptime kind: enum { hidden, open }, comptime text: []const u8) transport.Step {
     return .{ .chunk = std.fmt.comptimePrint(
         "{{\"delta\":{{\"part\":{d},\"hidden\":{},\"text\":\"{s}\"}}}}\n",
-        .{ part, hidden, text },
+        .{ part, kind == .hidden, text },
     ) };
 }
 
@@ -348,7 +348,7 @@ test "a streamed generation reaches each client as it may see it" {
 
 test "a canceled generation keeps the text it received and none when none arrived" {
     const script = [_]transport.Answer{
-        &.{ delta(0, false, "And "), .hold, delta(0, false, "more") },
+        &.{ delta(0, .open, "And "), .hold, delta(0, .open, "more") },
         &.{.hold},
     };
 
@@ -400,7 +400,7 @@ test "a canceled generation keeps the text it received and none when none arrive
 test "a generation that cannot go on fails by the kind of its fault" {
     const script = [_]transport.Answer{
         &.{.{ .chunk = "not an item\n" }},
-        &.{delta(0, false, "So ")},
+        &.{delta(0, .open, "So ")},
         &.{.{ .fail = .rate_limited }},
     };
 
@@ -587,9 +587,9 @@ test "a change that the storage does not take is refused, and no client hears of
 
 test "a generation whose end the storage does not take is over, and leaves no node" {
     const script = [_]transport.Answer{
-        &.{ delta(0, false, "Good morning."), .{ .chunk = "{\"finished\":{}}\n" } },
-        &.{ delta(0, false, "Good "), .hold },
-        &.{ delta(0, false, "Good evening."), .{ .chunk = "{\"finished\":{}}\n" } },
+        &.{ delta(0, .open, "Good morning."), .{ .chunk = "{\"finished\":{}}\n" } },
+        &.{ delta(0, .open, "Good "), .hold },
+        &.{ delta(0, .open, "Good evening."), .{ .chunk = "{\"finished\":{}}\n" } },
     };
 
     var bench: Bench = .init(.{ .script = &script });
@@ -645,7 +645,7 @@ test "a tree outlives the runtime layer that made it" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const script = [_]transport.Answer{&.{ delta(0, true, "She is early."), delta(1, false, "Good morning."), .{ .chunk = "{\"finished\":{}}\n" } }};
+    const script = [_]transport.Answer{&.{ delta(0, .hidden, "She is early."), delta(1, .open, "Good morning."), .{ .chunk = "{\"finished\":{}}\n" } }};
 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -973,8 +973,8 @@ fn sweepAnswer(run: usize) !Tally {
     const whole = "Good morning.";
 
     const script = [_]transport.Answer{&.{
-        delta(0, false, "Good "),
-        delta(0, false, "morning."),
+        delta(0, .open, "Good "),
+        delta(0, .open, "morning."),
         .{ .chunk = "{\"finished\":{}}\n" },
     }};
 
