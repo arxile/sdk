@@ -119,7 +119,7 @@ fn speakable(
     budget: model.Budget,
 ) HandleError!step_zig.Located {
     const located = try step.locate(role, chat);
-    const speaker = located.tree.participant(as) orelse return error.NotFound;
+    const speaker = located.tree.participants.get(as) orelse return error.NotFound;
 
     // A human writes; only a character is generated.
     if (speaker.kind != .character) return error.InvalidParams;
@@ -224,7 +224,7 @@ fn receive(step: *Step, running: *Generation, delta: effects.Item.Delta) Allocat
 fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!void {
     const kernel = step.kernel;
     const tree = running.tree;
-    const chat = tree.chat(running.chat).?;
+    const chat = tree.chats.getPtr(running.chat).?;
 
     const added: ?step_zig.Composed = if (running.size != 0) try step.compose(.{ .tree = tree, .chat = chat }, .{
         .author = running.speaker,
@@ -345,7 +345,7 @@ fn assemble(
         if (projected.parts.len != 0) {
             const turn: effects.Request.Turn = .{
                 .author = author,
-                .name = tree.participant(author).?.name,
+                .name = tree.participants.get(author).?.name,
                 .incomplete = node.incomplete,
                 .parts = projected.parts,
             };

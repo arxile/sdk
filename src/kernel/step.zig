@@ -218,7 +218,7 @@ pub const Step = struct {
     pub fn locate(step: *Step, role: Role, id: protocol.id.ChatId) Refusal!Located {
         const tree = try admitted(step.kernel.chats.get(id), role);
 
-        return .{ .tree = tree, .chat = tree.chat(id).? };
+        return .{ .tree = tree, .chat = tree.chats.getPtr(id).? };
     }
 
     /// Refuses a change of a chat that is generating, or whose head is not

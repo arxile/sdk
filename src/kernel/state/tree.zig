@@ -28,9 +28,9 @@ pub const Tree = struct {
     seq: u64 = 0,
     /// The bytes of text in the nodes.
     size: usize = 0,
-    participants: std.ArrayList(model.Participant) = .empty,
+    participants: std.array_hash_map.Auto(ParticipantId, model.Participant) = .empty,
     nodes: std.array_hash_map.Auto(NodeId, model.Node) = .empty,
-    chats: std.ArrayList(Chat) = .empty,
+    chats: std.array_hash_map.Auto(ChatId, Chat) = .empty,
 
     pub const Chat = struct {
         chat: model.Chat,
@@ -76,32 +76,16 @@ pub const Tree = struct {
         gpa.destroy(tree);
     }
 
-    pub fn participant(tree: *const Tree, id: ParticipantId) ?model.Participant {
-        for (tree.participants.items) |candidate| {
-            if (candidate.id.eql(id)) return candidate;
-        }
-
-        return null;
-    }
-
     /// `id` comes from the tree itself: a head or the parent of a node.
     pub fn node(tree: *const Tree, id: NodeId) model.Node {
         return tree.nodes.get(id).?;
-    }
-
-    pub fn chat(tree: *Tree, id: ChatId) ?*Chat {
-        for (tree.chats.items) |*candidate| {
-            if (candidate.chat.id.eql(id)) return candidate;
-        }
-
-        return null;
     }
 
     /// An operator sees every tree; a participant sees the tree it is in.
     pub fn admits(tree: *const Tree, role: model.Role) bool {
         return switch (role) {
             .operator => true,
-            .participant => |id| tree.participant(id) != null,
+            .participant => |id| tree.participants.contains(id),
         };
     }
 };

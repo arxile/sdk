@@ -226,13 +226,13 @@ pub const Kernel = struct {
     /// was.
     pub fn adopt(kernel: *Kernel, tree: *Tree) Allocator.Error!void {
         try kernel.trees.ensureUnusedCapacity(kernel.gpa, 1);
-        try kernel.chats.ensureUnusedCapacity(kernel.gpa, tree.chats.items.len);
-        try kernel.participants.ensureUnusedCapacity(kernel.gpa, tree.participants.items.len);
+        try kernel.chats.ensureUnusedCapacity(kernel.gpa, tree.chats.count());
+        try kernel.participants.ensureUnusedCapacity(kernel.gpa, tree.participants.count());
 
         kernel.trees.putAssumeCapacityNoClobber(tree.id, tree);
 
-        for (tree.chats.items) |entry| kernel.chats.putAssumeCapacityNoClobber(entry.chat.id, tree);
-        for (tree.participants.items) |participant| kernel.participants.putAssumeCapacityNoClobber(participant.id, tree);
+        for (tree.chats.keys()) |chat| kernel.chats.putAssumeCapacityNoClobber(chat, tree);
+        for (tree.participants.keys()) |participant| kernel.participants.putAssumeCapacityNoClobber(participant, tree);
     }
 
     /// Tells which versions the storage has of a definition that is not in

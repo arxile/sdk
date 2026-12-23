@@ -55,7 +55,7 @@ pub fn treeCreate(step: *Step, params: Command.TreeCreate) HandleError!Reply.Tre
     for (params.participants, created) |new, *id| {
         id.* = step.fresh(ParticipantId, kernel.participants);
 
-        tree.participants.appendAssumeCapacity(.{
+        tree.participants.putAssumeCapacityNoClobber(id.*, .{
             .id = id.*,
             .kind = new.kind,
             .name = try owned.dupe(u8, new.name),
@@ -68,8 +68,8 @@ pub fn treeCreate(step: *Step, params: Command.TreeCreate) HandleError!Reply.Tre
         .head = tree.root,
     };
 
-    try tree.chats.append(tree.gpa, .{ .chat = chat });
-    try step.emit(tree, .@"tree.created", .{ .participants = tree.participants.items, .root = tree.node(tree.root) });
+    try tree.chats.put(tree.gpa, chat.id, .{ .chat = chat });
+    try step.emit(tree, .@"tree.created", .{ .participants = tree.participants.values(), .root = tree.node(tree.root) });
     try step.emit(tree, .@"chat.created", .{ .chat = chat });
     try kernel.adopt(tree);
 
@@ -111,8 +111,8 @@ pub fn drop(step: *Step, id: protocol.id.TreeId) Allocator.Error!void {
         running.destroy(kernel.gpa);
     }
 
-    for (tree.chats.items) |chat| _ = kernel.chats.orderedRemove(chat.chat.id);
-    for (tree.participants.items) |participant| _ = kernel.participants.orderedRemove(participant.id);
+    for (tree.chats.keys()) |chat| _ = kernel.chats.orderedRemove(chat);
+    for (tree.participants.keys()) |participant| _ = kernel.participants.orderedRemove(participant);
 
     _ = kernel.trees.orderedRemove(id);
     tree.destroy();
@@ -121,11 +121,11 @@ pub fn drop(step: *Step, id: protocol.id.TreeId) Allocator.Error!void {
 pub fn treeRead(step: *Step, role: Role, params: Command.TreeRead) HandleError!Reply.TreeRead {
     const tree = try step.find(role, params.tree);
 
-    const chats = try step.arena.alloc(model.Chat, tree.chats.items.len);
+    const chats = try step.arena.alloc(model.Chat, tree.chats.count());
 
-    for (tree.chats.items, chats) |source, *chat| chat.* = source.chat;
+    for (tree.chats.values(), chats) |source, *chat| chat.* = source.chat;
 
-    return .{ .participants = tree.participants.items, .chats = chats };
+    return .{ .participants = tree.participants.values(), .chats = chats };
 }
 
 pub fn chatRead(step: *Step, role: Role, params: Command.ChatRead) HandleError!Reply.ChatRead {
@@ -175,7 +175,7 @@ pub fn nodeAppend(step: *Step, role: Role, params: Command.NodeAppend) HandleErr
         .participant => |self| if (!self.eql(params.author)) return error.Forbidden,
     }
 
-    if (tree.participant(params.author) == null) return error.NotFound;
+    if (!tree.participants.contains(params.author)) return error.NotFound;
 
     const size = measure(limits, tree, params.parts) orelse return error.InvalidParams;
 
@@ -224,7 +224,7 @@ fn measure(limits: Limits, tree: *const Tree, parts: []const model.Part) ?usize 
                 if (allowed.len == 0 or allowed.len > limits.participants) return null;
 
                 for (allowed) |id| {
-                    if (tree.participant(id) == null) return null;
+                    if (!tree.participants.contains(id)) return null;
                 }
             },
         }

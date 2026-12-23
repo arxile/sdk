@@ -965,7 +965,7 @@ test "a copy of a generated node is passed over for its window" {
 
     try tree.nodes.put(tree.gpa, copy.id, copy);
 
-    tree.chat(scene.chat).?.chat.head = copy.id;
+    tree.chats.getPtr(scene.chat).?.chat.head = copy.id;
 
     // The search goes on past the copy to Bo's fourth answer, whose window
     // began at Ann's third line. A window read off the copy would hold two

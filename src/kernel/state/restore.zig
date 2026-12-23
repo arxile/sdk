@@ -29,11 +29,6 @@ pub const Restore = struct {
     /// Null until the record that creates the tree, and once the kernel
     /// has it.
     tree: ?*Tree = null,
-    /// The participants of the tree, and where each of its chats lies. The
-    /// tree looks through its lists, which the host keeps short and a file
-    /// need not.
-    participants: std.array_hash_map.Auto(ParticipantId, void) = .empty,
-    chats: std.array_hash_map.Auto(ChatId, usize) = .empty,
     /// The records ended, and the tree they make can join the state.
     completed: bool = false,
 
@@ -50,12 +45,7 @@ pub const Restore = struct {
     }
 
     pub fn deinit(restore: *Restore) void {
-        const gpa = restore.kernel.gpa;
-
         if (restore.tree) |tree| tree.destroy();
-
-        restore.chats.deinit(gpa);
-        restore.participants.deinit(gpa);
     }
 
     /// Takes the records of the next step and keeps nothing of them. After
@@ -78,9 +68,9 @@ pub const Restore = struct {
             if (record.seq != tree.seq +| 1) return error.Damaged;
 
             switch (record.body) {
-                .@"chat.created" => |data| try restore.addChat(tree, data.chat),
-                .@"chat.moved" => |data| try restore.moveChat(tree, data.chat, data.head),
-                .@"node.added" => |data| try restore.addNode(tree, data.node),
+                .@"chat.created" => |data| try addChat(tree, data.chat),
+                .@"chat.moved" => |data| try moveChat(tree, data.chat, data.head),
+                .@"node.added" => |data| try addNode(tree, data.node),
                 // A tree is created once, by the first record.
                 .@"tree.created" => return error.Damaged,
                 inline else => |_, name| {
@@ -97,15 +87,17 @@ pub const Restore = struct {
     /// Takes the end of the records and checks what only the whole tree
     /// can tell.
     pub fn complete(restore: *Restore) error{Damaged}!void {
-        if (restore.chats.count() == 0) return error.Damaged;
+        const tree = restore.tree orelse return error.Damaged;
+
+        if (tree.chats.count() == 0) return error.Damaged;
 
         // An id belongs to one tree. A file that was copied by hand and
         // given another name would bring the same ones twice.
-        for (restore.chats.keys()) |id| {
+        for (tree.chats.keys()) |id| {
             if (restore.kernel.chats.contains(id)) return error.Damaged;
         }
 
-        for (restore.participants.keys()) |id| {
+        for (tree.participants.keys()) |id| {
             if (restore.kernel.participants.contains(id)) return error.Damaged;
         }
 
@@ -138,14 +130,11 @@ pub const Restore = struct {
         const owned = tree.arena.allocator();
 
         try tree.participants.ensureTotalCapacity(gpa, data.participants.len);
-        try restore.participants.ensureTotalCapacity(gpa, data.participants.len);
 
         for (data.participants) |participant| {
-            if (!isText(participant.name) or restore.participants.contains(participant.id)) return error.Damaged;
+            if (!isText(participant.name) or tree.participants.contains(participant.id)) return error.Damaged;
 
-            restore.participants.putAssumeCapacityNoClobber(participant.id, {});
-
-            tree.participants.appendAssumeCapacity(.{
+            tree.participants.putAssumeCapacityNoClobber(participant.id, .{
                 .id = participant.id,
                 .kind = participant.kind,
                 .name = try owned.dupe(u8, participant.name),
@@ -155,26 +144,25 @@ pub const Restore = struct {
         tree.seq = 1;
     }
 
-    fn addChat(restore: *Restore, tree: *Tree, chat: model.Chat) Error!void {
-        if (!isText(chat.name) or restore.chats.contains(chat.id)) return error.Damaged;
+    fn addChat(tree: *Tree, chat: model.Chat) Error!void {
+        if (!isText(chat.name) or tree.chats.contains(chat.id)) return error.Damaged;
         if (!tree.nodes.contains(chat.head)) return error.Damaged;
 
         const name = try tree.arena.allocator().dupe(u8, chat.name);
 
-        try restore.chats.put(tree.gpa, chat.id, tree.chats.items.len);
-        try tree.chats.append(tree.gpa, .{ .chat = .{ .id = chat.id, .name = name, .head = chat.head } });
+        try tree.chats.put(tree.gpa, chat.id, .{ .chat = .{ .id = chat.id, .name = name, .head = chat.head } });
     }
 
-    fn moveChat(restore: *const Restore, tree: *Tree, id: ChatId, head: NodeId) error{Damaged}!void {
-        const at = restore.chats.get(id) orelse return error.Damaged;
+    fn moveChat(tree: *Tree, id: ChatId, head: NodeId) error{Damaged}!void {
+        const moved = tree.chats.getPtr(id) orelse return error.Damaged;
 
         if (!tree.nodes.contains(head)) return error.Damaged;
 
-        tree.chats.items[at].chat.head = head;
+        moved.chat.head = head;
     }
 
-    fn addNode(restore: *const Restore, tree: *Tree, node: model.Node) Error!void {
-        if (!restore.sound(tree, node)) return error.Damaged;
+    fn addNode(tree: *Tree, node: model.Node) Error!void {
+        if (!sound(tree, node)) return error.Damaged;
 
         const copy = try tree_zig.copyParts(tree.arena.allocator(), node.parts);
 
@@ -194,12 +182,12 @@ pub const Restore = struct {
 
     /// Whether `node` may join the tree: it is new, all it names is there,
     /// and it holds what the kernel relies on in a node of its own.
-    fn sound(restore: *const Restore, tree: *const Tree, node: model.Node) bool {
+    fn sound(tree: *const Tree, node: model.Node) bool {
         const parent = node.parent orelse return false;
         const author = node.author orelse return false;
 
         if (tree.nodes.contains(node.id) or !tree.nodes.contains(parent)) return false;
-        if (!restore.participants.contains(author) or node.parts.len == 0) return false;
+        if (!tree.participants.contains(author) or node.parts.len == 0) return false;
 
         var seen = false;
 
@@ -214,7 +202,7 @@ pub const Restore = struct {
                     if (allowed.len == 0) return false;
 
                     for (allowed) |id| {
-                        if (!restore.participants.contains(id)) return false;
+                        if (!tree.participants.contains(id)) return false;
                     }
                 },
             }

@@ -48,9 +48,8 @@ fn mixTree(hasher: *Wyhash, tree: *const Tree) void {
     inline for (comptime fields(Tree)) |field| switch (field) {
         .gpa, .arena => {},
         .id, .root, .seq, .size => mix(hasher, @field(tree, @tagName(field))),
-        .participants => mix(hasher, tree.participants.items),
-        .nodes => mix(hasher, tree.nodes.values()),
-        .chats => mix(hasher, tree.chats.items),
+        // Each value holds its key.
+        .participants, .nodes, .chats => mix(hasher, @field(tree, @tagName(field)).values()),
     };
 }
 
