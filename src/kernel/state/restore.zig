@@ -227,6 +227,12 @@ pub const Restore = struct {
             if (!tree.nodes.contains(first)) return false;
         }
 
+        if (made.resumes) |resumed| {
+            const reply = tree.nodes.get(resumed) orelse return false;
+
+            if (!reply.incomplete or !(reply.author orelse return false).eql(author)) return false;
+        }
+
         if (made.carrier) |carrier| {
             if (!tree_zig.soundCarrier(carrier)) return false;
         }

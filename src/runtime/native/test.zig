@@ -1179,6 +1179,13 @@ fn spoken(comptime reason: []const u8) []const u8 {
         "data: {\"type\":\"message_stop\"}\n\n";
 }
 
+/// An answer in that format whose reply is `text`, as JSON writes it.
+fn worded(comptime text: []const u8, comptime reason: []const u8) []const u8 {
+    return "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"" ++ text ++ "\"}}\n\n" ++
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"" ++ reason ++ "\"}}\n\n" ++
+        "data: {\"type\":\"message_stop\"}\n\n";
+}
+
 test "a generation in the format of a provider is read from its stream" {
     const whole = spoken("end_turn");
 
@@ -1261,6 +1268,49 @@ test "a generation in the format of a provider is read from its stream" {
         try testing.expectEqual(0, (try events(arena, refused, .@"node.added")).len);
         try testing.expectEqual(0, bench.runtime.calls.count());
     }
+}
+
+test "a reply that the provider went on in is joined in the place of the whitespace it was not sent" {
+    const script = [_]transport.Answer{
+        &.{.{ .chunk = worded("Good \\n", "max_tokens") }},
+        &.{.{ .chunk = worded(" morning.", "end_turn") }},
+        &.{.{ .chunk = worded("Sit.", "end_turn") }},
+    };
+
+    var bench: Bench = .init(.{ .script = &script, .provider = .{
+        .format = messages.format,
+        .target = .{ .model = "a-model", .quirks = .{ .prefill = true } },
+    } });
+    defer bench.deinit();
+
+    const arena = bench.arena.allocator();
+
+    var operator: Client = try .open(&bench, .operator);
+
+    const scene = try Scene.set(&operator);
+
+    var head = scene.root;
+    var resumes: [script.len]Value = undefined;
+    var nodes: [script.len][]const u8 = undefined;
+
+    for (&nodes, &resumes) |*node, *resumed| {
+        _, const seen = try scene.generate(&operator, head);
+        const added = (try events(arena, seen, .@"node.added"))[0];
+
+        node.* = (try get(added, &.{ "node", "id" })).string;
+        resumed.* = try get(added, &.{ "node", "provenance", "resumes" });
+        head = node.*;
+    }
+
+    // The second request ended with the first reply, and the third holds
+    // the two as one text.
+    const bodies = bench.runtime.ports.transport.scripted.bodies.items;
+
+    try testing.expectEqual(.null, resumes[0]);
+    try testing.expectEqualStrings(nodes[0], resumes[1].string);
+    try testing.expectEqual(.null, resumes[2]);
+    try testing.expectStringEndsWith(bodies[1], "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Good\"}]}]}");
+    try testing.expect(std.mem.find(u8, bodies[2], "[{\"type\":\"text\",\"text\":\"Good morning.\"}]") != null);
 }
 
 test "a stream that ends ends its generation as the format of the provider says" {

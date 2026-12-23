@@ -233,6 +233,7 @@ fn finish(step: *Step, running: *Generation, outcome: Outcome) Allocator.Error!v
         .incomplete = outcome != .finished,
         .provenance = .{
             .assembler = window_zig.version,
+            .resumes = running.resumes,
             .first = running.first,
             .input = running.input,
             .carrier = running.carrier,
@@ -350,9 +351,11 @@ fn assemble(
 
         if (projected.parts.len != 0) {
             const turn: effects.Request.Turn = .{
+                .node = id,
                 .author = author,
                 .name = tree.participants.get(author).?.name,
                 .incomplete = node.incomplete,
+                .resumes = if (projected.provenance) |made| made.resumes else null,
                 .parts = projected.parts,
             };
 

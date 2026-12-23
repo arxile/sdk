@@ -484,6 +484,8 @@ pub const Runtime = struct {
         try runtime.ports.transport.start(&runtime.inbox, generate.generation, call);
 
         runtime.calls.putAssumeCapacityNoClobber(generate.generation, .{ .format = provider.format });
+
+        if (call.resumes) |node| runtime.kernel.resumed(generate.generation, node);
     }
 
     /// Ends a call on this side. One that has ended is passed over.

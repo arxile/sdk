@@ -277,6 +277,18 @@ pub const Kernel = struct {
         entry.value.deinit(kernel.gpa);
     }
 
+    /// Tells that the request of a generation ended with the reply of
+    /// `node`, for the provider to go on in, which the node that it adds
+    /// will say. A generation that has ended is passed over, and so is a
+    /// node that is no reply of the speaker cut short.
+    pub fn resumed(kernel: *Kernel, id: protocol.id.GenerationId, node: protocol.id.NodeId) void {
+        const running = kernel.generations.get(id) orelse return;
+        const reply = running.tree.nodes.get(node) orelse return;
+        const author = reply.author orelse return;
+
+        if (reply.incomplete and author.eql(running.speaker)) running.resumes = node;
+    }
+
     /// A hash of the whole state, by which a test tells that a step
     /// changed nothing.
     pub const fingerprint = @import("fingerprint.zig").fingerprint;

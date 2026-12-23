@@ -60,7 +60,7 @@ The address of an endpoint ends where the path of its format begins: `https://ap
 - The address is `https`, or `http` to the machine itself.
 - The key is read from the environment and is never an argument. An endpoint that asks for none is given none.
 - A call carries the history of the chat as its speaker sees it, the model, and the `reserve` of the budget that the speaker is bound to as the limit of the reply. The thoughts of the speaker stay out of it.
-- A history that ends with a reply of the speaker is closed with a turn that asks for the next message, or to continue when that reply was cut short. With `--quirk prefill` a reply that was cut short ends the request instead, without the whitespace at its end.
+- A history that ends with a reply of the speaker is closed with a turn that asks for the next message, or to continue when that reply was cut short. With `--quirk prefill` a reply that was cut short ends the request instead, without the whitespace at its end, and the `provenance` of the node that comes of it names that reply in `resumes`.
 - A text of whitespace alone is not sent, since a provider may refuse it.
 - A history of which the call carries nothing, an empty chat among them, is opened with a turn that asks to begin.
 - A reply that continues one cut short is sent as one text with it.

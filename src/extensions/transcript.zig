@@ -58,15 +58,6 @@ fn carried(speaker: effects.ParticipantId, turn: Turn, part: effects.Part) ?[]co
     };
 }
 
-/// Whether a character is whitespace, by the set that the Messages API was
-/// seen to count as such.
-fn white(codepoint: u21) bool {
-    return switch (codepoint) {
-        0x09...0x0d, 0x1c...0x20, 0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 => true,
-        else => false,
-    };
-}
-
 /// A text without the whitespace at its end. Bytes that are no text are
 /// not judged.
 fn trimmed(text: []const u8) []const u8 {
@@ -76,7 +67,7 @@ fn trimmed(text: []const u8) []const u8 {
     var end: usize = 0;
 
     while (codepoints.nextCodepoint()) |codepoint| {
-        if (!white(codepoint)) end = codepoints.i;
+        if (!effects.whitespace(codepoint)) end = codepoints.i;
     }
 
     return text[0..end];
@@ -101,7 +92,7 @@ fn blank(text: []const u8) bool {
             else => return false,
         };
 
-        if (!white(codepoint)) return false;
+        if (!effects.whitespace(codepoint)) return false;
 
         rest = rest[len..];
     }
@@ -134,7 +125,7 @@ pub const measure: effects.format.Measure = Common.measure;
 /// The measure of a chat format whose provider takes `rate`.
 pub fn Measured(comptime rate: Rate) type {
     return struct {
-        /// What the format adds to a request is the turn that `messages`
+        /// What the format adds to a request is the turn that `write`
         /// adds: one at most, the opening one or either of the two that
         /// close.
         pub const measure: effects.format.Measure = .{
@@ -170,7 +161,14 @@ pub fn Measured(comptime rate: Rate) type {
     };
 }
 
-/// The messages of a request. Consecutive turns of one role form one
+/// The history of a request as a call carries it.
+pub const Written = struct {
+    messages: []const Message,
+    /// The node of the reply that the request ends with, when it does.
+    resumes: ?effects.NodeId = null,
+};
+
+/// Writes the messages of a request. Consecutive turns of one role form one
 /// message, and a turn of which the call carries nothing forms none. A
 /// blank text is passed over, unless it parts two pieces of a reply cut
 /// short. A turn that continues a reply cut short begins where that reply
@@ -178,10 +176,10 @@ pub fn Measured(comptime rate: Rate) type {
 /// does not part them. A request that would end with a reply of the
 /// speaker is closed with a message of its own. One reply ends its request:
 /// the one cut short, for an endpoint that continues a reply, `prefill`,
-/// and it goes without the whitespace at its end. A request that would
-/// hold no message is opened with one. The result lives in `arena` or in
-/// static memory.
-pub fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Generate) Allocator.Error![]const Message {
+/// and it goes without the whitespace at its end; what the provider then
+/// wrote stands in the place of that. A request that would hold no message
+/// is opened with one. The result lives in `arena` or in static memory.
+pub fn write(arena: Allocator, quirks: effects.format.Quirks, request: Generate) Allocator.Error!Written {
     var list: std.ArrayList(Message) = .empty;
     var texts: std.ArrayList([]const u8) = .empty;
     // The turn that the last text is of.
@@ -206,8 +204,9 @@ pub fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Genera
 
             if (continues) {
                 const cut = texts.lastPtr().?;
+                const resumes = if (turn.resumes) |node| node.eql(request.transcript[spoke.?].node) else false;
 
-                cut.* = try std.mem.concat(arena, u8, &.{ cut.*, pending, text });
+                cut.* = try std.mem.concat(arena, u8, if (resumes) &.{ trimmed(cut.*), text } else &.{ cut.*, pending, text });
                 pending = "";
                 spoke = index;
                 continues = false;
@@ -236,13 +235,14 @@ pub fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Genera
         }
     }
 
-    const ending = request.transcript[spoke orelse return &.{.{ .role = .other, .texts = &.{opening} }}];
+    const ending = request.transcript[spoke orelse return .{ .messages = &.{.{ .role = .other, .texts = &.{opening} }} }];
     const last = role(request.speaker, ending);
     const cut = last == .speaker and ending.incomplete;
+    const resumed = cut and quirks.prefill;
 
     // The endpoint goes on in a reply cut short, and may refuse one that
     // ends with whitespace, which it writes again as it goes on.
-    if (cut and quirks.prefill) {
+    if (resumed) {
         const end = texts.lastPtr().?;
 
         end.* = trimmed(end.*);
@@ -250,11 +250,11 @@ pub fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Genera
 
     try list.append(arena, .{ .role = last, .texts = try texts.toOwnedSlice(arena) });
 
-    if (last == .speaker and !(cut and quirks.prefill)) {
+    if (last == .speaker and !resumed) {
         try list.append(arena, .{ .role = .other, .texts = if (cut) &.{continuing} else &.{closing} });
     }
 
-    return list.items;
+    return .{ .messages = list.items, .resumes = if (resumed) ending.node else null };
 }
 
 /// The participants, the turns, and the request that the tests of the chat
@@ -263,13 +263,20 @@ pub const sample = if (@import("builtin").is_test) struct {
     pub const ann: effects.ParticipantId = .{ .bytes = @splat(0xa1) };
     pub const bo: effects.ParticipantId = .{ .bytes = @splat(0xb0) };
 
+    /// The node of every turn whose test does not ask for it.
+    pub const some_node: effects.NodeId = .{ .bytes = @splat(0x0e) };
+
     pub fn said(author: effects.ParticipantId, comptime text: []const u8) Turn {
-        return .{ .author = author, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
+        return .{ .node = sample.some_node, .author = author, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
     }
 
     /// As `said`, and cut short after it.
     pub fn began(author: effects.ParticipantId, comptime text: []const u8) Turn {
-        return .{ .author = author, .name = "", .incomplete = true, .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
+        var turn = sample.said(author, text);
+
+        turn.incomplete = true;
+
+        return turn;
     }
 
     pub fn asked(speaker: effects.ParticipantId, turns: []const Turn) Generate {
@@ -285,18 +292,23 @@ const cy: effects.ParticipantId = .{ .bytes = @splat(0xc7) };
 const asked = sample.asked;
 const began = sample.began;
 const said = sample.said;
+const some_node = sample.some_node;
+
+fn messages(arena: Allocator, quirks: effects.format.Quirks, request: Generate) Allocator.Error![]const Message {
+    return (try write(arena, quirks, request)).messages;
+}
 
 /// A turn of Bo that begins with a thought.
-const thoughtful: Turn = .{ .author = bo, .name = "Bo", .parts = &.{
+const thoughtful: Turn = .{ .node = some_node, .author = bo, .name = "Bo", .parts = &.{
     .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "She is early." } },
     .{ .visibility = .all, .content = .{ .text = "Good morning." } },
 } };
 
 /// A turn of Bo that is a thought and nothing else.
-const silent: Turn = .{ .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
+const silent: Turn = .{ .node = some_node, .author = bo, .name = "Bo", .parts = thoughtful.parts[0..1] };
 
 /// A turn of Ann that whispers to Bo.
-const whispered: Turn = .{ .author = ann, .name = "Ann", .parts = &.{
+const whispered: Turn = .{ .node = some_node, .author = ann, .name = "Ann", .parts = &.{
     .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "Not a word to Cy." } },
 } };
 
@@ -344,7 +356,7 @@ test "what the speaker hid for some is no thought, and a call carries it" {
     defer arena.deinit();
 
     // Bo whispers to Ann, and keeps a thought to itself.
-    const aside: Turn = .{ .author = bo, .name = "Bo", .parts = &.{
+    const aside: Turn = .{ .node = some_node, .author = bo, .name = "Bo", .parts = &.{
         .{ .visibility = .{ .only = &.{ ann, bo } }, .content = .{ .text = "Meet me at noon." } },
         .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "She will not come." } },
         .{ .visibility = .{ .only = &.{} }, .content = .{ .text = "Nobody sees this." } },
@@ -389,7 +401,7 @@ test "what the measure adds to a request is the longest turn that the format add
         try testing.expectEqual(.other, last.role);
         try expectTexts(&.{text}, last);
 
-        const turn: Turn = .{ .author = ann, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
+        const turn: Turn = .{ .node = some_node, .author = ann, .name = "", .parts = &.{.{ .visibility = .all, .content = .{ .text = text } }} };
 
         most = @max(most, Common.cost(bo, turn).tokens);
     }
@@ -433,7 +445,7 @@ test "a blank text forms no message, and goes on in a reply cut short" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
-    const spaced: Turn = .{ .author = ann, .name = "Ann", .parts = &.{
+    const spaced: Turn = .{ .node = some_node, .author = ann, .name = "Ann", .parts = &.{
         .{ .visibility = .all, .content = .{ .text = " \t\r\n" } },
         .{ .visibility = .all, .content = .{ .text = "Bo?" } },
         .{ .visibility = .all, .content = .{ .text = "\u{a0}\u{3000}\u{2028}\u{85}\x1f" } },
@@ -466,7 +478,7 @@ test "a blank text forms no message, and goes on in a reply cut short" {
     try expectTexts(&.{"Good morning."}, joined[0]);
 
     // So is one that ends the piece cut short, behind a thought.
-    const trailed: Turn = .{ .author = bo, .name = "Bo", .incomplete = true, .parts = &.{
+    const trailed: Turn = .{ .node = some_node, .author = bo, .name = "Bo", .incomplete = true, .parts = &.{
         .{ .visibility = .all, .content = .{ .text = "Let me look." } },
         .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "Where is it?" } },
         .{ .visibility = .all, .content = .{ .text = "\n" } },
@@ -536,7 +548,7 @@ test "a turn that continues a reply cut short goes on in its text" {
     const cut = began(bo, "Good mor");
 
     // The second part of the continuation is a text of its own.
-    const rest: Turn = .{ .author = bo, .name = "Bo", .parts = &.{
+    const rest: Turn = .{ .node = some_node, .author = bo, .name = "Bo", .parts = &.{
         .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "Where was I?" } },
         .{ .visibility = .all, .content = .{ .text = "ning" } },
         .{ .visibility = .all, .content = .{ .text = "You are early." } },
@@ -576,6 +588,57 @@ test "a turn that continues a reply cut short goes on in its text" {
     try expectTexts(&.{"Good mor"}, apart[0]);
     try expectTexts(&.{"Yes?"}, apart[1]);
     try expectTexts(&.{ "Hm.", "Sit." }, apart[2]);
+}
+
+test "a reply that the provider went on in is resumed in the place of the whitespace it was not sent" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const first: effects.NodeId = .{ .bytes = @splat(0x01) };
+    const second: effects.NodeId = .{ .bytes = @splat(0x02) };
+    const third: effects.NodeId = .{ .bytes = @splat(0x03) };
+
+    // Blank texts behind a thought end the first reply.
+    const cut: Turn = .{ .node = first, .author = bo, .name = "Bo", .incomplete = true, .parts = &.{
+        .{ .visibility = .all, .content = .{ .text = "Let me look. " } },
+        .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "Where is it?" } },
+        .{ .visibility = .all, .content = .{ .text = "\n" } },
+    } };
+
+    var rest = began(bo, "\n\nHere, \u{a0}");
+    var last = said(bo, "Ann.");
+
+    rest.node = second;
+    rest.resumes = first;
+    last.node = third;
+    last.resumes = second;
+
+    // Each request names what it ends with, and the next one holds what
+    // that one held and what the provider wrote after it.
+    const turns = [_]Turn{ cut, rest, last };
+    const texts = [_][]const u8{ "Let me look.", "Let me look.\n\nHere,", "Let me look.\n\nHere,Ann." };
+
+    for (texts, [_]?effects.NodeId{ first, second, null }, 1..) |text, resumes, len| {
+        const written = try write(arena.allocator(), .{ .prefill = true }, asked(bo, turns[0..len]));
+
+        try expectTexts(&.{text}, written.messages[0]);
+        try testing.expectEqual(resumes, written.resumes);
+    }
+
+    // A request that is closed, or that ends with a turn of another, ends
+    // with no reply.
+    try testing.expectEqual(null, (try write(arena.allocator(), .{}, asked(bo, turns[0..1]))).resumes);
+    try testing.expectEqual(null, (try write(arena.allocator(), .{ .prefill = true }, asked(cy, turns[0..1]))).resumes);
+
+    // A turn that goes on in the reply by itself, or that resumed another,
+    // stands after the whole of it.
+    for ([_]?effects.NodeId{ null, third }) |resumes| {
+        rest.resumes = resumes;
+
+        const whole = try messages(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ cut, rest }));
+
+        try expectTexts(&.{"Let me look. \n\n\nHere,"}, whole[0]);
+    }
 }
 
 test "an estimate rounds up, and a text too long to count takes more than any window" {

@@ -51,12 +51,7 @@ pub const Message = struct {
 
 /// The messages of a request, each as one string of its texts, which an
 /// empty line parts. The result lives in `arena`.
-pub fn written(
-    arena: Allocator,
-    target: effects.format.Target,
-    request: effects.Request.Generate,
-) Allocator.Error![]const Message {
-    const turns = try transcript.messages(arena, target.quirks, request);
+pub fn joined(arena: Allocator, turns: []const transcript.Message) Allocator.Error![]const Message {
     const messages = try arena.alloc(Message, turns.len);
 
     for (turns, messages) |turn, *message| {
@@ -73,11 +68,13 @@ pub fn written(
 }
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
+    const written = try transcript.write(arena, target.quirks, request);
+
     const body = try std.json.Stringify.valueAlloc(arena, Body{
         .model = target.model,
         .max_completion_tokens = if (target.quirks.max_tokens) null else request.reply,
         .max_tokens = if (target.quirks.max_tokens) request.reply else null,
-        .messages = try written(arena, target, request),
+        .messages = try joined(arena, written.messages),
     }, .{ .emit_null_optional_fields = false });
 
     return .{
@@ -85,6 +82,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         .headers = &.{.json},
         .key = .bearer,
         .body = body,
+        .resumes = written.resumes,
     };
 }
 

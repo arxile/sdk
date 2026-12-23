@@ -52,10 +52,10 @@ const Body = struct {
 };
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
-    const turns = try transcript.messages(arena, target.quirks, request);
-    const messages = try arena.alloc(Body.Message, turns.len);
+    const written = try transcript.write(arena, target.quirks, request);
+    const messages = try arena.alloc(Body.Message, written.messages.len);
 
-    for (turns, messages) |turn, *message| {
+    for (written.messages, messages) |turn, *message| {
         const content = try arena.alloc(Body.Block, turn.texts.len);
 
         for (turn.texts, content) |text, *block| block.* = .{ .text = text };
@@ -80,6 +80,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         .headers = &.{ .{ .name = "anthropic-version", .value = "2026-10-21" }, .json },
         .key = .{ .header = "x-api-key" },
         .body = body,
+        .resumes = written.resumes,
     };
 }
 
@@ -258,7 +259,7 @@ const began = transcript.sample.began;
 const said = transcript.sample.said;
 
 /// A turn of Bo that begins with a thought.
-const thoughtful: effects.Request.Turn = .{ .author = bo, .name = "Bo", .parts = &.{
+const thoughtful: effects.Request.Turn = .{ .node = transcript.sample.some_node, .author = bo, .name = "Bo", .parts = &.{
     .{ .visibility = .{ .only = &.{bo} }, .content = .{ .text = "She is early." } },
     .{ .visibility = .all, .content = .{ .text = "Good \"morning\"." } },
 } };

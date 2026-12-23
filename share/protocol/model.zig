@@ -109,6 +109,15 @@ pub const Budget = struct {
     keep: u32 = 500,
 };
 
+/// Whether a character is whitespace, by the set that the Messages API was
+/// seen to count as such.
+pub fn whitespace(codepoint: u21) bool {
+    return switch (codepoint) {
+        0x09...0x0d, 0x1c...0x20, 0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 => true,
+        else => false,
+    };
+}
+
 /// What carried the request of a generation.
 pub const Carrier = struct {
     /// The name of the wire format.
@@ -128,6 +137,13 @@ pub const Carrier = struct {
 pub const Provenance = struct {
     /// The version of the assembler that made the request.
     assembler: u32,
+    /// The reply cut short that the request ended with, for the provider to
+    /// go on in. It was sent without the `whitespace` at its end, so the
+    /// text of this node goes on in the place of that. Null for a request
+    /// that ended otherwise. A receiver that is neither an operator nor the
+    /// author learns it of the parent of this node alone: of a reply further
+    /// back it would learn that the author saw nothing of what lies between.
+    resumes: ?id.NodeId = null,
     /// The first node of the history the request held. Null when the
     /// speaker saw no node of the path, and for such a receiver.
     first: ?id.NodeId,

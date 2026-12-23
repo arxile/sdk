@@ -45,10 +45,10 @@ const Body = struct {
 };
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
-    const turns = try transcript.messages(arena, target.quirks, request);
-    const contents = try arena.alloc(Body.Content, turns.len);
+    const written = try transcript.write(arena, target.quirks, request);
+    const contents = try arena.alloc(Body.Content, written.messages.len);
 
-    for (turns, contents) |turn, *content| {
+    for (written.messages, contents) |turn, *content| {
         const parts = try arena.alloc(Body.Part, turn.texts.len);
 
         for (turn.texts, parts) |text, *part| part.* = .{ .text = text };
@@ -74,6 +74,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         // server and everything before it may write down.
         .key = .{ .header = "x-goog-api-key" },
         .body = body,
+        .resumes = written.resumes,
     };
 }
 

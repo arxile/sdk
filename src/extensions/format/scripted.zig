@@ -139,6 +139,7 @@ test "a call carries the speaker, the limit of the reply, and the transcript" {
         .speaker = .{ .bytes = @splat(0xb0) },
         .reply = 512,
         .transcript = &.{.{
+            .node = .{ .bytes = @splat(0x0e) },
             .author = .{ .bytes = @splat(0xa1) },
             .name = "Ann",
             .parts = &.{.{ .visibility = .all, .content = .{ .text = "Hello." } }},
@@ -147,7 +148,8 @@ test "a call carries the speaker, the limit of the reply, and the transcript" {
 
     try testing.expectEqualStrings(
         "{\"speaker\":\"b0b0b0b0-b0b0-b0b0-b0b0-b0b0b0b0b0b0\",\"reply\":512,\"transcript\":[{" ++
-            "\"author\":\"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1\",\"name\":\"Ann\",\"incomplete\":false," ++
+            "\"node\":\"0e0e0e0e-0e0e-0e0e-0e0e-0e0e0e0e0e0e\"," ++
+            "\"author\":\"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1\",\"name\":\"Ann\",\"incomplete\":false,\"resumes\":null," ++
             "\"parts\":[{\"visibility\":{\"all\":{}},\"content\":{\"text\":\"Hello.\"}}]}]}",
         call.body,
     );
@@ -157,12 +159,14 @@ test "a call carries the speaker, the limit of the reply, and the transcript" {
 }
 
 test "a turn costs a token to every four bytes of its text" {
-    const none: effects.Request.Turn = .{ .author = .{ .bytes = @splat(0xa1) }, .name = "Ann", .parts = &.{} };
+    const none: effects.Request.Turn = .{ .node = .{ .bytes = @splat(0x0e) }, .author = .{ .bytes = @splat(0xa1) }, .name = "Ann", .parts = &.{} };
 
-    const two: effects.Request.Turn = .{ .author = .{ .bytes = @splat(0xa1) }, .name = "Ann", .parts = &.{
+    var two = none;
+
+    two.parts = &.{
         .{ .visibility = .all, .content = .{ .text = "Hell" } },
         .{ .visibility = .all, .content = .{ .text = "o" } },
-    } };
+    };
 
     try testing.expectEqual(effects.format.Cost{ .tokens = 0, .exact = false }, format.measure.turn(none.author, none));
     try testing.expectEqual(effects.format.Cost{ .tokens = 2, .exact = false }, format.measure.turn(two.author, two));

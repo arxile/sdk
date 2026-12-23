@@ -17,6 +17,9 @@ pub const Generation = struct {
     /// What carries its request, the first node of that, and what it took,
     /// for the provenance of the node the generation will add.
     carrier: protocol.model.Carrier,
+    /// The reply that the request ended with, once the runtime layer tells
+    /// of one.
+    resumes: ?protocol.id.NodeId = null,
     first: ?protocol.id.NodeId,
     input: protocol.model.Provenance.Input,
     parts: std.ArrayList(Building) = .empty,

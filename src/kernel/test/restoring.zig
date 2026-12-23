@@ -195,6 +195,17 @@ fn by(comptime changes: anytype) Body {
     return .{ .@"node.added" = .{ .node = node } };
 }
 
+/// A reply of Bo that goes on in the one of `node`, and lies under it.
+fn resuming(node: NodeId) Body {
+    var reply = said;
+
+    reply.id = .{ .bytes = @splat(0x22) };
+    reply.parent = node;
+    reply.provenance = .{ .assembler = 1, .resumes = node, .first = root_id, .input = null };
+
+    return .{ .@"node.added" = .{ .node = reply } };
+}
+
 /// `root` with other values in the fields that `changes` names.
 fn rooted(comptime changes: anytype) Body {
     var node = root;
@@ -301,6 +312,11 @@ test "records that no kernel wrote are refused and leave the state as it was" {
         &.{ created, chatted, otherwise(.{ .origin = model.Origin{ .copy_of = strange_node } }) },
         &.{ created, chatted, otherwise(.{ .origin = model.Origin{ .edit_of = strange_node } }) },
         &.{ created, chatted, otherwise(.{ .provenance = model.Provenance{ .assembler = 1, .first = strange_node, .input = null } }) },
+        &.{ created, chatted, by(.{ .resumes = strange_node }) },
+        &.{ created, chatted, by(.{ .resumes = root_id }) },
+        // A reply that came to its end, and one of someone else.
+        &.{ created, chatted, added, resuming(node_id) },
+        &.{ created, chatted, otherwise(.{ .author = ann, .incomplete = true }), resuming(node_id) },
         &.{ created, chatted, by(.{ .carrier = model.Carrier{ .format = "\xff", .model = "" } }) },
         &.{ created, chatted, by(.{ .carrier = model.Carrier{ .format = "", .model = "\xff" } }) },
 
@@ -340,6 +356,8 @@ test "records that no kernel wrote are refused and leave the state as it was" {
     });
 
     try restoreBodies(&bench.kernel, &.{ created, chatted, generated });
+    _ = try bench.feed(.{ .dropped = tree_id });
+    try restoreBodies(&bench.kernel, &.{ created, chatted, otherwise(.{ .incomplete = true }), resuming(node_id) });
     _ = try bench.feed(.{ .dropped = tree_id });
     try restoreBodies(&bench.kernel, &.{ created, chatWith(&.{.{ .participant = ann, .seq = 2, .binding = .{ .human = .{} } }}), added, moved, bound });
     try testing.expectEqual(1, bench.kernel.trees.count());

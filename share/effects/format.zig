@@ -96,6 +96,10 @@ pub const Call = struct {
     /// Null for a call that carries no key.
     key: ?Key = null,
     body: []const u8,
+    /// The node of the reply cut short that the request ends with, for the
+    /// provider to go on in, without the `whitespace` at its end. Null for
+    /// a request that ends otherwise.
+    resumes: ?effects.NodeId = null,
 
     /// How the key of the connection travels. A format never holds the key:
     /// the transport writes it after `prefix` as the value of `header`.

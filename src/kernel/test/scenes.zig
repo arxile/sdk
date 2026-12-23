@@ -796,6 +796,49 @@ test "a reply that the provider cut finishes with its node marked incomplete" {
     try testing.expectEqual(scene.bo, transcript[0].author);
 }
 
+test "a node names the reply that its request ended with, and the next request passes that on" {
+    var bench: Bench = .init();
+    defer bench.deinit();
+
+    const scene = try Scene.set(&bench);
+    const said = try scene.annSays(&bench, "Hello.");
+    const cut = try scene.generate(&bench, scene.bo);
+
+    _ = try bench.report(cut, delta(0, .open, "Good mor "));
+
+    const reply = (try first(try bench.report(cut, .truncated), operator, .@"node.added")).node.id;
+    const resumed = try scene.generate(&bench, scene.bo);
+    const before = bench.kernel.fingerprint();
+
+    // None of these is a reply of Bo that was cut short, and the last names
+    // a generation that is over.
+    bench.kernel.resumed(resumed, said);
+    bench.kernel.resumed(resumed, scene.root);
+    bench.kernel.resumed(resumed, .{ .bytes = @splat(0xee) });
+    bench.kernel.resumed(cut, reply);
+
+    try testing.expectEqual(before, bench.kernel.fingerprint());
+
+    bench.kernel.resumed(resumed, reply);
+
+    _ = try bench.report(resumed, delta(0, .open, "ning."));
+
+    const done = try bench.report(resumed, .finished);
+    const node = (try first(done, operator, .@"node.added")).node;
+
+    try testing.expectEqual(reply, node.provenance.?.resumes);
+    try testing.expectEqual(reply, (try first(done, ann_side, .@"node.added")).node.provenance.?.resumes);
+
+    // Cy is told as well how the two go together.
+    const started = try bench.send(operator, scene.start(node.id, scene.cy));
+    const transcript = started.effects[0].generate.transcript;
+
+    try testing.expectEqual(reply, transcript[1].node);
+    try testing.expectEqual(null, transcript[1].resumes);
+    try testing.expectEqual(node.id, transcript[2].node);
+    try testing.expectEqual(reply, transcript[2].resumes);
+}
+
 test "a tree that holds as much as it may refuses more" {
     var bench: Bench = .initWith(.{ .nodes = 3, .tree_len = 16 });
     defer bench.deinit();

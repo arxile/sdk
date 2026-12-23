@@ -108,11 +108,11 @@ fn parse(arena: Allocator, line: []const u8) ReadError![]const Event {
 /// older file.
 const written =
     \\{tree:tree id,seq:u64,body}
-    \\tree.created {participants:[{id:participant id,kind:human|character,name:text}],root:{id:node id,parent:?node id,author:?participant id,parts:[{visibility:<all|only:[participant id]>,content:<text:text>}],created:i64,origin:<plain|copy_of:node id|edit_of:node id>,incomplete:bool,provenance:?{assembler:u32,first:?node id,input:?{estimate:u64,reported:?u64},carrier:?{format:text,model:text},bindings:?[{participant:participant id,seq:u64,binding:<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}]}}}
+    \\tree.created {participants:[{id:participant id,kind:human|character,name:text}],root:{id:node id,parent:?node id,author:?participant id,parts:[{visibility:<all|only:[participant id]>,content:<text:text>}],created:i64,origin:<plain|copy_of:node id|edit_of:node id>,incomplete:bool,provenance:?{assembler:u32,resumes:?node id,first:?node id,input:?{estimate:u64,reported:?u64},carrier:?{format:text,model:text},bindings:?[{participant:participant id,seq:u64,binding:<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}]}}}
     \\chat.created {chat:{id:chat id,name:text,head:node id,bindings:?[{participant:participant id,seq:u64,binding:<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}]}}
     \\chat.moved {chat:chat id,head:node id}
     \\chat.bound {chat:chat id,participant:?participant id,binding:?<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}
-    \\node.added {node:{id:node id,parent:?node id,author:?participant id,parts:[{visibility:<all|only:[participant id]>,content:<text:text>}],created:i64,origin:<plain|copy_of:node id|edit_of:node id>,incomplete:bool,provenance:?{assembler:u32,first:?node id,input:?{estimate:u64,reported:?u64},carrier:?{format:text,model:text},bindings:?[{participant:participant id,seq:u64,binding:<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}]}}}
+    \\node.added {node:{id:node id,parent:?node id,author:?participant id,parts:[{visibility:<all|only:[participant id]>,content:<text:text>}],created:i64,origin:<plain|copy_of:node id|edit_of:node id>,incomplete:bool,provenance:?{assembler:u32,resumes:?node id,first:?node id,input:?{estimate:u64,reported:?u64},carrier:?{format:text,model:text},bindings:?[{participant:participant id,seq:u64,binding:<human:{persona:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}]}|character:{card:?{definition:definition id,version:version id},lorebooks:[{definition:definition id,version:version id}],prompt:?{definition:definition id,version:version id},parameters:?{definition:definition id,version:version id},budget:{window:u32,reserve:u32,keep:u32}}>}]}}}
 ;
 
 comptime {
@@ -153,13 +153,13 @@ const kept = "{\"format\":\"arxile.tree\",\"version\":1}\n" ++ created ++ said;
 
 /// A log of this version.
 const current = opening ++ creation(",\"bindings\":[]") ++
-    saying(",\"carrier\":{\"format\":\"scripted\",\"model\":\"\"},\"bindings\":[{\"participant\":\"" ++ id_text.ann ++
+    saying("\"resumes\":null,", ",\"carrier\":{\"format\":\"scripted\",\"model\":\"\"},\"bindings\":[{\"participant\":\"" ++ id_text.ann ++
         "\",\"seq\":2,\"binding\":{\"human\":{\"persona\":null,\"lorebooks\":[]}}}]") ++
     bound;
 
 /// The steps as the first version wrote them.
 const created = creation("");
-const said = saying("");
+const said = saying("", "");
 
 /// The step that creates the tree, with `more` after the other members of
 /// its chat.
@@ -171,14 +171,14 @@ fn creation(comptime more: []const u8) []const u8 {
         "\",\"name\":\"main\",\"head\":\"" ++ id_text.root ++ "\"" ++ more ++ "}}}}]\n";
 }
 
-/// The step that adds a node, with `more` after the other members of its
-/// provenance.
-fn saying(comptime more: []const u8) []const u8 {
+/// The step that adds a node, with what the second version put `before` and
+/// after the members that its provenance had.
+fn saying(comptime before: []const u8, comptime more: []const u8) []const u8 {
     return "[{\"tree\":\"" ++ id_text.tree ++ "\",\"seq\":3,\"body\":{\"node.added\":{\"node\":{\"id\":\"55555555-5555-5555-5555-555555555555\"," ++
         "\"parent\":\"" ++ id_text.root ++ "\",\"author\":\"" ++ id_text.ann ++
         "\",\"parts\":[{\"visibility\":{\"only\":[\"" ++ id_text.ann ++ "\"]},\"content\":{\"text\":\"One\\ntwo \\u0000 três.\"}}]," ++
         "\"created\":2,\"origin\":{\"plain\":{}},\"incomplete\":true," ++
-        "\"provenance\":{\"assembler\":1,\"first\":null,\"input\":{\"estimate\":3,\"reported\":null}" ++ more ++ "}}}}}," ++
+        "\"provenance\":{\"assembler\":1," ++ before ++ "\"first\":null,\"input\":{\"estimate\":3,\"reported\":null}" ++ more ++ "}}}}}," ++
         "{\"tree\":\"" ++ id_text.tree ++ "\",\"seq\":4,\"body\":{\"chat.moved\":{\"chat\":\"" ++ id_text.chat ++
         "\",\"head\":\"55555555-5555-5555-5555-555555555555\"}}}]\n";
 }
@@ -240,7 +240,7 @@ test "a log of the first version holds the tree that the same steps make now" {
     defer expected.kernel.deinit();
 
     // Such a log does not say what carried a request, nor what made it.
-    _ = try expected.read(comptime opening ++ creation(",\"bindings\":[]") ++ saying(",\"carrier\":null,\"bindings\":null"));
+    _ = try expected.read(comptime opening ++ creation(",\"bindings\":[]") ++ saying("\"resumes\":null,", ",\"carrier\":null,\"bindings\":null"));
 
     // The second has got its first step after it changed hands.
     for ([_][]const u8{ kept, opening ++ created ++ said }) |older| {

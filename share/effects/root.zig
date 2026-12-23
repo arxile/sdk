@@ -10,8 +10,10 @@ pub const format = @import("format.zig");
 
 /// The kind of a fault that ends a generation.
 pub const Category = protocol.event.Body.GenerationFailed.Category;
+pub const NodeId = protocol.id.NodeId;
 pub const Part = protocol.model.Part;
 pub const ParticipantId = protocol.id.ParticipantId;
+pub const whitespace = protocol.model.whitespace;
 
 const GenerationId = protocol.id.GenerationId;
 
@@ -32,11 +34,16 @@ pub const Request = union(enum) {
     };
 
     pub const Turn = struct {
+        /// The node that the turn is of.
+        node: NodeId,
         author: ParticipantId,
         name: []const u8,
         /// The node did not come to its own end, and what its author says
         /// in the next turn continues it.
         incomplete: bool = false,
+        /// The node of the reply that this one was made to go on in, which
+        /// its request held without the `whitespace` at its end.
+        resumes: ?NodeId = null,
         parts: []const Part,
     };
 

@@ -52,7 +52,8 @@ const Entry = struct {
 };
 
 fn encode(arena: Allocator, target: effects.format.Target, request: effects.Request.Generate) Allocator.Error!Call {
-    const messages = try chat.written(arena, target, request);
+    const written = try transcript.write(arena, target.quirks, request);
+    const messages = try chat.joined(arena, written.messages);
     const input = try arena.alloc(Entry, messages.len);
 
     for (messages, input) |message, *entry| entry.* = .{ .role = message.role, .content = message.content };
@@ -68,6 +69,7 @@ fn encode(arena: Allocator, target: effects.format.Target, request: effects.Requ
         .headers = &.{.json},
         .key = .bearer,
         .body = body,
+        .resumes = written.resumes,
     };
 }
 

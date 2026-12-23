@@ -162,7 +162,7 @@ pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.E
         .created = node.created,
         .origin = node.origin,
         .incomplete = node.incomplete,
-        .provenance = if (node.provenance) |made| projectProvenance(made, viewer.eql(node.author.?)) else null,
+        .provenance = if (node.provenance) |made| projectProvenance(node, made, viewer) else null,
     };
 }
 
@@ -170,14 +170,20 @@ pub fn project(arena: Allocator, node: model.Node, role: model.Role) Allocator.E
 /// measure what its speaker sees, hidden parts included, and where its
 /// window begins depends on them, so another could take the size of what is
 /// hidden from it out of either. What the speaker is bound to is no more for
-/// another to know. What carries the calls is the operator's alone.
-fn projectProvenance(made: model.Provenance, own_node: bool) model.Provenance {
+/// another to know. Of a reply that goes on across other nodes it would
+/// learn that the speaker saw nothing of those. What carries the calls is
+/// the operator's alone.
+fn projectProvenance(node: model.Node, made: model.Provenance, viewer: ParticipantId) model.Provenance {
+    const spoke = viewer.eql(node.author.?);
+    const follows = if (made.resumes) |reply| reply.eql(node.parent.?) else false;
+
     return .{
         .assembler = made.assembler,
-        .first = if (own_node) made.first else null,
-        .input = if (own_node) made.input else null,
+        .resumes = if (spoke or follows) made.resumes else null,
+        .first = if (spoke) made.first else null,
+        .input = if (spoke) made.input else null,
         .carrier = null,
-        .bindings = if (own_node) made.bindings else null,
+        .bindings = if (spoke) made.bindings else null,
     };
 }
 
@@ -436,6 +442,7 @@ test "what is hidden in a node and what its provenance tells reach its author an
     const author: ParticipantId = .{ .bytes = @splat(1) };
     const other: ParticipantId = .{ .bytes = @splat(2) };
     const first: NodeId = .{ .bytes = @splat(8) };
+    const other_node: NodeId = .{ .bytes = @splat(7) };
     const bindings: []const model.Bound = &.{.{ .participant = other, .seq = 3, .binding = .{ .human = .{} } }};
 
     const node: model.Node = .{
@@ -451,6 +458,7 @@ test "what is hidden in a node and what its provenance tells reach its author an
         .incomplete = true,
         .provenance = .{
             .assembler = 1,
+            .resumes = other_node,
             .first = first,
             .input = .{ .estimate = 40, .reported = 44 },
             .carrier = .{ .format = "bytes", .model = "a-model" },
@@ -474,6 +482,14 @@ test "what is hidden in a node and what its provenance tells reach its author an
     try testing.expectEqualDeep(node, for_operator);
     try testing.expectEqualDeep(uncarried, for_author);
     try testing.expectEqualDeep(withheld, for_other);
+
+    // Everyone finds the parent of a node by itself, and may know that the
+    // node goes on in it.
+    var following = node;
+
+    following.provenance.?.resumes = first;
+
+    try testing.expectEqual(first, (try project(arena.allocator(), following, .{ .participant = other })).provenance.?.resumes);
 }
 
 test "a node counts for its text and for what it says of how it was made" {
