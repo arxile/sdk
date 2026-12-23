@@ -477,12 +477,12 @@ const Task = struct {
         const reader = response.reader(&transfer);
 
         if (!success) {
-            const buffer = try gpa.alloc(u8, http.limits.refusal_len);
-            defer gpa.free(buffer);
+            const body = reader.readAllocShort(gpa, http.limits.refusal_len) catch |err| switch (err) {
+                error.ReadFailed => return response.bodyErr() orelse error.ReadFailed,
+                else => |other| return other,
+            };
 
-            const len = reader.readSliceShort(buffer) catch return response.bodyErr() orelse error.ReadFailed;
-
-            return .{ .refused = .{ .status = status, .body = try gpa.dupe(u8, buffer[0..len]) } };
+            return .{ .refused = .{ .status = status, .body = body } };
         }
 
         while (true) {

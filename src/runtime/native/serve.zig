@@ -32,7 +32,7 @@ pub fn serve(runtime: *Runtime, role: protocol.model.Role, reader: *Io.Reader, w
 
     var feed: Feed = .{ .inbox = &runtime.inbox, .connection = connection, .reader = reader };
 
-    var reading = io.concurrent(Feed.run, .{&feed}) catch |err| {
+    var reading = io.concurrent(Feed.read, .{&feed}) catch |err| {
         try runtime.close(connection);
 
         return err;
@@ -41,9 +41,9 @@ pub fn serve(runtime: *Runtime, role: protocol.model.Role, reader: *Io.Reader, w
     const conversed = converse(runtime, connection);
 
     // The task ends before the reader and the feed go away. The word to
-    // stop goes first, as the inbox asks.
+    // stop goes first, as the inbox asks, and is all that the task fails by.
     feed.stop.set(io);
-    reading.cancel(io);
+    reading.cancel(io) catch {};
 
     // The connection closes however the conversation ended, and the first
     // failure is the one told.
@@ -85,11 +85,6 @@ const Feed = struct {
     connection: ConnectionId,
     reader: *Io.Reader,
     stop: inbox_zig.Stop = .unset,
-
-    fn run(feed: *Feed) void {
-        // The task was told to stop.
-        feed.read() catch {};
-    }
 
     /// Hands over each line until the stream ends.
     fn read(feed: *Feed) Io.Cancelable!void {

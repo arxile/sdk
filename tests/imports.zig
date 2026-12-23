@@ -24,18 +24,12 @@ pub fn main(init: std.process.Init) !void {
     const module = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .limited(module_len));
     const count = try importCount(module);
 
-    if (count != 0) {
-        std.debug.print("{s} imports {d} symbols from its host\n", .{ args[1], count });
-
-        return error.ModuleImports;
-    }
+    if (count != 0) std.process.fatal("{s} imports {d} symbols from its host", .{ args[1], count });
 }
 
 /// The number of imports the module declares.
 fn importCount(module: []const u8) Malformed!u32 {
-    if (!std.mem.startsWith(u8, module, &header)) return error.Malformed;
-
-    var rest = module[header.len..];
+    var rest = std.mem.cutPrefix(u8, module, &header) orelse return error.Malformed;
 
     while (rest.len != 0) {
         const id = rest[0];
