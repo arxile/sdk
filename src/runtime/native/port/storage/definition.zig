@@ -17,7 +17,7 @@ const ReadError = log_zig.ReadError;
 const Version = protocol.definition.Version;
 const VersionId = protocol.id.VersionId;
 
-const form: log_zig.Form = .{ .name = "arxile.definition", .version = 1 };
+const form: log_zig.Form = .{ .format = "arxile.definition", .version = 1 };
 
 /// A version, as a storage writes it.
 pub const Step = struct {
@@ -29,7 +29,7 @@ pub const Step = struct {
     }
 
     pub fn write(step: Step, writer: *Io.Writer) Io.Writer.Error!void {
-        if (step.opens()) try writer.writeAll(comptime form.opening());
+        if (step.opens()) try form.write(writer);
 
         try std.json.Stringify.value(step.version, .{}, writer);
         try writer.writeByte('\n');
@@ -141,7 +141,7 @@ pub const Without = struct {
         defer scratch.deinit();
 
         try form.expect(scratch.allocator(), lines);
-        try writer.writeAll(comptime form.opening());
+        try form.write(writer);
 
         while (try lines.next()) |line| {
             if (try holds(&scratch, line, without.removed)) continue;

@@ -223,14 +223,14 @@ fn transport(init: std.process.Init, arguments: Arguments) std.mem.Allocator.Err
         const endpoint = native.transport.http.Endpoint.init(address, key, arguments.travels()) catch |err| switch (err) {
             // The address is not repeated: what is wrong with it may be a
             // password written into it.
-            error.InvalidAddress => std.process.fatal("--endpoint takes an address such as https://host/path", .{}),
+            error.InvalidAddress => std.process.fatal("{t} takes an address such as https://host/path", .{Flag.@"--endpoint"}),
             error.PlainAddress => std.process.fatal("{s} is plain HTTP to another machine; use https", .{address}),
             error.InvalidKey => std.process.fatal("the variable {s} holds what is no key, such as the end of a line", .{
                 arguments.key_env.?,
             }),
             // The value is not repeated: a header written out whole holds
             // the key.
-            error.InvalidHeader => std.process.fatal("--key-header takes the name of a header alone, such as api-key", .{}),
+            error.InvalidHeader => std.process.fatal("{t} takes the name of a header alone, such as api-key", .{Flag.@"--key-header"}),
         };
 
         return .{ .http = .init(init.gpa, init.io, endpoint, .{}) };

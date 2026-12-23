@@ -17,7 +17,7 @@ const ReadError = log_zig.ReadError;
 const TreeId = protocol.id.TreeId;
 const TreeList = protocol.command.Reply.TreeList;
 
-const form: log_zig.Form = .{ .name = "arxile.tree", .version = 1 };
+const form: log_zig.Form = .{ .format = "arxile.tree", .version = 1 };
 
 /// The records of one step, as a storage writes them.
 pub const Step = struct {
@@ -28,7 +28,7 @@ pub const Step = struct {
     }
 
     pub fn write(step: Step, writer: *Io.Writer) Io.Writer.Error!void {
-        if (step.opens()) try writer.writeAll(comptime form.opening());
+        if (step.opens()) try form.write(writer);
 
         try std.json.Stringify.value(step.records, .{}, writer);
         try writer.writeByte('\n');

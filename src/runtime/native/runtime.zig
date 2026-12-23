@@ -50,6 +50,9 @@ pub const Options = struct {
         // What a client read it can put again, and the storage can hold.
         std.debug.assert(options.limits.definition_len < options.line_len);
         std.debug.assert(options.line_len < storage_zig.line_len);
+
+        // A reply that the storage does not hold is lost at its end.
+        std.debug.assert(options.limits.generated_len * storage_zig.escape_len < storage_zig.line_len);
     }
 };
 

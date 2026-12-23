@@ -11,9 +11,12 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
 /// The bytes of one line at most. A step that takes more is not stored,
-/// because it could not be read back. A text grows by up to six times when
-/// it is written.
+/// because it could not be read back.
 pub const line_len: usize = 64 << 20;
+
+/// The bytes that one byte of a text takes at most when it is written: a
+/// control character becomes its code.
+pub const escape_len: usize = "\\u0001".len;
 
 /// What the memory of one line keeps for the next.
 pub const retained_len: usize = 1 << 20;
@@ -33,35 +36,34 @@ pub const ReadError = error{
     NotFound,
 } || Allocator.Error;
 
-/// What the first line of a log says.
+/// What the first line of a log says, as its JSON has it.
 pub const Form = struct {
-    name: []const u8,
+    format: []const u8,
     /// Counts the forms of one kind of log. It is not the version of the
     /// protocol.
     version: u32,
 
-    pub fn opening(comptime form: Form) []const u8 {
-        return std.fmt.comptimePrint("{{\"format\":\"{s}\",\"version\":{d}}}\n", .{ form.name, form.version });
+    pub fn write(form: Form, writer: *Io.Writer) Io.Writer.Error!void {
+        try std.json.Stringify.value(form, .{}, writer);
+        try writer.writeByte('\n');
     }
 
     /// Fails the build when `now`, the shape of what the log holds, is not
     /// `written`, the one its files have. Such a change is a new version.
     pub fn expectShape(comptime form: Form, comptime written: []const u8, comptime now: []const u8) void {
         if (!std.mem.eql(u8, written, now)) {
-            @compileError("`" ++ form.name ++ "` is no longer written in the form of its version, and is now\n" ++ now);
+            @compileError("`" ++ form.format ++ "` is no longer written in the form of its version, and is now\n" ++ now);
         }
     }
 
     /// Takes the first line, which has to be of this form.
     pub fn expect(form: Form, arena: Allocator, lines: *Lines) ReadError!void {
-        const Opening = struct { format: []const u8, version: u32 };
-
         const line = try lines.next() orelse return error.Damaged;
 
         // A newer version may say more in its first line.
-        const opened = try parse(Opening, arena, line, .{ .ignore_unknown_fields = true });
+        const opened = try parse(Form, arena, line, .{ .ignore_unknown_fields = true });
 
-        if (!std.mem.eql(u8, opened.format, form.name) or opened.version == 0) return error.Damaged;
+        if (!std.mem.eql(u8, opened.format, form.format) or opened.version == 0) return error.Damaged;
         if (opened.version > form.version) return error.Newer;
     }
 };

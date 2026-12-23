@@ -9,6 +9,7 @@ const effects = @import("effects");
 const protocol = @import("protocol");
 
 const kernel_zig = @import("../kernel.zig");
+const scenes = @import("scenes.zig");
 
 const Command = protocol.command.Command;
 const ConnectionId = kernel_zig.ConnectionId;
@@ -16,12 +17,12 @@ const GenerationId = protocol.id.GenerationId;
 const Input = kernel_zig.Input;
 const NodeId = protocol.id.NodeId;
 const Output = kernel_zig.Output;
+const ann_side = scenes.ann_side;
+const operator = scenes.operator;
+const roomy = scenes.roomy;
 const testing = std.testing;
 
-const never = std.math.maxInt(usize);
-
-const operator: ConnectionId = @fromBackingInt(1);
-const ann_side: ConnectionId = @fromBackingInt(2);
+const never: usize = std.math.maxInt(usize);
 
 /// Which allocator the failures are placed in.
 const Sweep = enum { none, step, state };
@@ -29,12 +30,6 @@ const Sweep = enum { none, step, state };
 /// A text long enough that a copy of it left behind shows in the size of
 /// an arena.
 const long: [1 << 16]u8 = @splat('a');
-
-/// A token to a byte of text.
-const measure = @import("scenes.zig").byByte;
-
-/// Holds everything the scenario says.
-const roomy: protocol.model.Budget = .{ .window = 1 << 20, .reserve = 1 << 10 };
 
 const Rig = struct {
     /// The kernel allocates its state from this one.
@@ -56,7 +51,7 @@ const Rig = struct {
             .sweep = sweep,
         };
 
-        rig.kernel = .init(rig.state.allocator(), .{}, .{ .turn = measure, .added = .nothing });
+        rig.kernel = .init(rig.state.allocator(), .{}, .{ .turn = scenes.byByte, .added = .nothing });
     }
 
     fn tearDown(rig: *Rig) void {

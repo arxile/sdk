@@ -16,6 +16,7 @@ pub const Memory = @import("storage/memory.zig").Memory;
 
 pub const AppendError = log_zig.AppendError;
 pub const ReadError = log_zig.ReadError;
+pub const escape_len = log_zig.escape_len;
 pub const line_len = log_zig.line_len;
 
 const Allocator = std.mem.Allocator;
