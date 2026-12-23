@@ -588,6 +588,11 @@ test "a turn that continues a reply cut short goes on in its text" {
     try expectTexts(&.{"Good mor"}, apart[0]);
     try expectTexts(&.{"Yes?"}, apart[1]);
     try expectTexts(&.{ "Hm.", "Sit." }, apart[2]);
+
+    // To Cy both speak in the same role, and Ann does not go on for Bo.
+    const heard = try messages(arena.allocator(), .{}, asked(cy, &.{ cut, said(ann, "Yes?") }));
+
+    try expectTexts(&.{ "Good mor", "Yes?" }, heard[0]);
 }
 
 test "a reply that the provider went on in is resumed in the place of the whitespace it was not sent" {
@@ -624,6 +629,9 @@ test "a reply that the provider went on in is resumed in the place of the whites
         try expectTexts(&.{text}, written.messages[0]);
         try testing.expectEqual(resumes, written.resumes);
     }
+
+    // The reply is named and not the thought that stands behind it.
+    try testing.expectEqual(first, (try write(arena.allocator(), .{ .prefill = true }, asked(bo, &.{ cut, silent }))).resumes);
 
     // A request that is closed, or that ends with a turn of another, ends
     // with no reply.

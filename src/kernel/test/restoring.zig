@@ -38,8 +38,9 @@ fn restoreInto(kernel: *kernel_zig.Kernel, id: TreeId, steps: []const []const Ev
 }
 
 /// A session that leaves one of everything a record can hold: a hidden
-/// part, a reported input, a reply cut short, a branch, a binding in the
-/// place of another, and a head that does not lie on the last node.
+/// part, a reported input, a reply cut short and one that goes on in it, a
+/// branch, a binding in the place of another, and a head that does not lie
+/// on the last node.
 fn play(bench: *Bench, scene: Scene) !void {
     const book: model.Reference = .{ .definition = .{ .bytes = @splat(1) }, .version = .{ .bytes = @splat(2) } };
 
@@ -62,6 +63,14 @@ fn play(bench: *Bench, scene: Scene) !void {
 
     _ = try bench.report(canceled, delta(0, .open, "And "));
     _ = try bench.reply(operator, .{ .@"generation.cancel" = .{ .generation = canceled } });
+
+    const cut = try bench.head(scene);
+    const resumed = try scene.generate(bench, scene.cy);
+
+    bench.kernel.resumed(resumed, cut);
+
+    _ = try bench.report(resumed, delta(0, .open, "so it rains."));
+    _ = try bench.report(resumed, .finished);
 
     _ = try bench.reply(operator, .{ .@"chat.move" = .{ .chat = scene.chat, .expect = try bench.head(scene), .to = hello } });
     _ = try scene.annSays(bench, "Anyone?");

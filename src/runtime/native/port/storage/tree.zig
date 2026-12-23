@@ -242,7 +242,8 @@ test "a log of the first version holds the tree that the same steps make now" {
     // Such a log does not say what carried a request, nor what made it.
     _ = try expected.read(comptime opening ++ creation(",\"bindings\":[]") ++ saying("\"resumes\":null,", ",\"carrier\":null,\"bindings\":null"));
 
-    // The second has got its first step after it changed hands.
+    // The second was given its new first line, and the step that this was
+    // done for never came: it was refused, or the core stopped.
     for ([_][]const u8{ kept, opening ++ created ++ said }) |older| {
         var bench: Bench = .init(testing.allocator);
         defer bench.kernel.deinit();

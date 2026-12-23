@@ -1230,6 +1230,8 @@ test "a generation in the format of a provider is read from its stream" {
     try testing.expect((try get(parts[1], &.{"visibility"})).object.get("all") != null);
     try testing.expect(!(try get(added[0], &.{ "node", "incomplete" })).bool);
     try testing.expectEqual(42, (try get(added[0], &.{ "node", "provenance", "input", "reported" })).integer);
+    try testing.expectEqualStrings("anthropic", (try get(added[0], &.{ "node", "provenance", "carrier", "format" })).string);
+    try testing.expectEqualStrings("a-model", (try get(added[0], &.{ "node", "provenance", "carrier", "model" })).string);
     try testing.expectEqual(1, (try events(arena, seen, .@"generation.finished")).len);
 
     // The call names its model, takes the reserve of the budget as the

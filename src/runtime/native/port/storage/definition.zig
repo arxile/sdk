@@ -296,6 +296,12 @@ test "a body is read when its version is wanted, and then has to be whole" {
     try testing.expectEqual(2, found.labels.len);
     try testing.expectEqual(two, (try read(arena.allocator(), .latest, torn))[0].version.?.id);
     try testing.expectError(error.Damaged, read(arena.allocator(), .{ .one = one }, torn));
+
+    // A name is shown whatever is wanted, and one that is written as its
+    // bytes need not hold characters.
+    const nameless = opening ++ "{\"id\":\"11111111-1111-1111-1111-111111111111\",\"parent\":null,\"created\":1,\"name\":[255,254],\"body\":{\"persona\":{}}}\n";
+
+    try testing.expectError(error.Damaged, read(arena.allocator(), .none, nameless));
 }
 
 test "a log without a version is the rest of it" {

@@ -608,7 +608,8 @@ test "a stale head is a conflict and a generating chat is busy" {
         scene.say(said, scene.ann, "Wait."),
         .{ .@"chat.move" = .{ .chat = scene.chat, .expect = said, .to = scene.root } },
         scene.start(said, scene.cy),
-        scene.bind(scene.ann, null, .{ .human = .{} }),
+        // Bo has a binding, so this one conflicts as well.
+        scene.bind(scene.bo, null, .{ .character = .{ .budget = roomy } }),
     };
 
     for (busy) |command| {
@@ -801,7 +802,12 @@ test "a node names the reply that its request ended with, and the next request p
     defer bench.deinit();
 
     const scene = try Scene.set(&bench);
-    const said = try scene.annSays(&bench, "Hello.");
+    const whole = (try scene.answer(&bench, scene.bo, roomy, "Hello.")).node;
+    const other = try scene.generate(&bench, scene.cy);
+
+    _ = try bench.report(other, delta(0, .open, "Goo"));
+
+    const foreign = (try first(try bench.report(other, .truncated), operator, .@"node.added")).node.id;
     const cut = try scene.generate(&bench, scene.bo);
 
     _ = try bench.report(cut, delta(0, .open, "Good mor "));
@@ -810,9 +816,10 @@ test "a node names the reply that its request ended with, and the next request p
     const resumed = try scene.generate(&bench, scene.bo);
     const before = bench.kernel.fingerprint();
 
-    // None of these is a reply of Bo that was cut short, and the last names
-    // a generation that is over.
-    bench.kernel.resumed(resumed, said);
+    // A reply of Bo that came to its end, one of Cy that was cut short, the
+    // root, a node that is not there, and a generation that is over.
+    bench.kernel.resumed(resumed, whole);
+    bench.kernel.resumed(resumed, foreign);
     bench.kernel.resumed(resumed, scene.root);
     bench.kernel.resumed(resumed, .{ .bytes = @splat(0xee) });
     bench.kernel.resumed(cut, reply);
@@ -833,10 +840,10 @@ test "a node names the reply that its request ended with, and the next request p
     const started = try bench.send(operator, scene.start(node.id, scene.cy));
     const transcript = started.effects[0].generate.transcript;
 
-    try testing.expectEqual(reply, transcript[1].node);
-    try testing.expectEqual(null, transcript[1].resumes);
-    try testing.expectEqual(node.id, transcript[2].node);
-    try testing.expectEqual(reply, transcript[2].resumes);
+    try testing.expectEqual(reply, transcript[2].node);
+    try testing.expectEqual(null, transcript[2].resumes);
+    try testing.expectEqual(node.id, transcript[3].node);
+    try testing.expectEqual(reply, transcript[3].resumes);
 }
 
 test "a tree that holds as much as it may refuses more" {
@@ -1121,15 +1128,18 @@ test "the input a provider reported stands for the estimates in the next total" 
 }
 
 test "a reported input counts for the next request while the same format and model carry it" {
-    const cases = [_]struct { model.Carrier, u64 }{
+    // What the node says of the request before, and what carries the next.
+    const cases = [_]struct { ?model.Carrier, model.Carrier, u64 }{
         // What the provider took, the answer, and what Ann said since.
-        .{ carrier.named, 30 + 10 + 20 },
-        .{ .{ .format = "words", .model = "a-model" }, 20 + 10 + 20 },
-        .{ .{ .format = "bytes", .model = "another" }, 20 + 10 + 20 },
+        .{ carrier.named, carrier.named, 30 + 10 + 20 },
+        .{ carrier.named, .{ .format = "words", .model = "a-model" }, 20 + 10 + 20 },
+        .{ carrier.named, .{ .format = "bytes", .model = "another" }, 20 + 10 + 20 },
+        // A node of an older core says nothing.
+        .{ null, carrier.named, 20 + 10 + 20 },
     };
 
     for (cases) |case| {
-        const named, const expected = case;
+        const remembered, const named, const expected = case;
 
         var bench: Bench = .init();
         defer bench.deinit();
@@ -1137,9 +1147,12 @@ test "a reported input counts for the next request while the same format and mod
         const scene = try Scene.set(&bench);
 
         _ = try scene.annSays(&bench, filled('a', 20));
-        _ = try scene.answerReporting(&bench, scene.bo, roomy, ten, &.{30});
+
+        const answered = try scene.answerReporting(&bench, scene.bo, roomy, ten, &.{30});
+
         _ = try scene.annSays(&bench, filled('b', 20));
 
+        bench.kernel.trees.get(scene.tree).?.nodes.getPtr(answered.node).?.provenance.?.carrier = remembered;
         bench.carrier.named = named;
 
         const next = try scene.answer(&bench, scene.bo, roomy, ten);
